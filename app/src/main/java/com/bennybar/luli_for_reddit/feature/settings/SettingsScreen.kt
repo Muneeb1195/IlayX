@@ -7,6 +7,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -18,11 +19,14 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Code
 import androidx.compose.material.icons.rounded.ColorLens
+import androidx.compose.material.icons.rounded.DeleteSweep
+import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.FilterAlt
 import androidx.compose.material.icons.rounded.HealthAndSafety
 import androidx.compose.material.icons.rounded.Info
@@ -33,6 +37,7 @@ import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Save
 import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material.icons.rounded.Translate
+import androidx.compose.material.icons.rounded.Upload
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.AlertDialog
@@ -68,14 +73,19 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.bennybar.luli_for_reddit.app
+import com.bennybar.luli_for_reddit.core.Backup
 import com.bennybar.luli_for_reddit.core.XConstants
 import com.bennybar.luli_for_reddit.core.net.GitHubReleaseChecker
 import com.bennybar.luli_for_reddit.core.relativeTime
 import com.bennybar.luli_for_reddit.feature.feed.BloomTopBar
+import com.bennybar.luli_for_reddit.feature.feed.collapsingHeader
+import com.bennybar.luli_for_reddit.feature.feed.rememberPageHeader
 import com.bennybar.luli_for_reddit.feature.post.validateAiBaseUrl
 import com.bennybar.luli_for_reddit.feature.inbox.InboxNotifications
 import com.bennybar.luli_for_reddit.nav.LocalNavigator
 import com.bennybar.luli_for_reddit.nav.Route
+import com.bennybar.luli_for_reddit.settings.AppFont
+import com.bennybar.luli_for_reddit.settings.AutoplayMode
 import com.bennybar.luli_for_reddit.settings.CornerRoundness
 import com.bennybar.luli_for_reddit.settings.HeaderHeight
 import com.bennybar.luli_for_reddit.settings.HomeFab
@@ -83,6 +93,7 @@ import com.bennybar.luli_for_reddit.settings.PostDisplay
 import com.bennybar.luli_for_reddit.settings.ReadDim
 import com.bennybar.luli_for_reddit.settings.SwipeAction
 import com.bennybar.luli_for_reddit.settings.ThemeMode
+import com.bennybar.luli_for_reddit.settings.autoplayMode
 import com.bennybar.luli_for_reddit.settings.readDim
 import kotlinx.coroutines.launch
 
@@ -95,12 +106,38 @@ import kotlinx.coroutines.launch
 fun SettingsScreen() {
     val nav = LocalNavigator.current
     val scope = rememberCoroutineScope()
+    val listState = rememberLazyListState()
+    val collapsing = rememberPageHeader(listState)
     val settings by app.settings.state.collectAsStateWithLifecycle()
     val diagnostics by app.endpointRegistry.diagnostics.collectAsStateWithLifecycle()
     val rateLimit by app.rateLimit.collectAsStateWithLifecycle()
 
     var refreshingEndpoints by remember { mutableStateOf(false) }
     var showAiDialog by remember { mutableStateOf(false) }
+
+    val exportBackupLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("application/json"),
+    ) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        runCatching {
+            val json = Backup.export(app.prefs)
+            app.context.contentResolver.openOutputStream(uri)?.use { it.write(json.toByteArray()) }
+        }.onSuccess { nav.showSnackbar("Settings backup exported") }
+            .onFailure { nav.showSnackbar("Export failed: ${it.message}") }
+    }
+    val importBackupLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument(),
+    ) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        runCatching {
+            val json = app.context.contentResolver.openInputStream(uri)?.use { it.readBytes().decodeToString() }
+                ?: error("Could not read file")
+            val count = Backup.import(app.prefs, json)
+            app.settings.reload()
+            count
+        }.onSuccess { count -> nav.showSnackbar("Imported $count settings") }
+            .onFailure { nav.showSnackbar("Import failed: ${it.message}") }
+    }
 
     val notifPermLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission(),
@@ -114,8 +151,12 @@ fun SettingsScreen() {
         }
     }
 
-    Scaffold(topBar = { BloomTopBar("Settings") }) { pad ->
+    Scaffold(
+        topBar = { BloomTopBar("Settings", collapsing = collapsing) },
+        modifier = Modifier.collapsingHeader(collapsing),
+    ) { pad ->
         LazyColumn(
+            state = listState,
             contentPadding = PaddingValues(14.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
             modifier = Modifier.fillMaxSize().padding(pad),
@@ -189,6 +230,9 @@ fun SettingsScreen() {
             // 2. Appearance & Bloom Theme
             item(key = "appearance") {
                 SettingsGroup("Appearance") {
+                    Box(Modifier.padding(horizontal = 12.dp, vertical = 6.dp)) {
+                        AppearancePreview()
+                    }
                     SettingsActionRow(
                         title = "Theme & Bloom Colors",
                         subtitle = if (settings.amoled) "AMOLED True Black enabled" else "Dynamic Material 3 & Bloom palettes",
@@ -329,10 +373,48 @@ fun SettingsScreen() {
                         )
                         Slider(
                             value = settings.postTextScale.toFloat(),
-                            onValueChange = { v -> app.settings.update { copy(postTextScale = v.toDouble()) } },
+                            onValueChange = { v -> app.settings.setPostTextScale(v.toDouble()) },
                             valueRange = 0.85f..1.35f,
                         )
+                        Spacer(Modifier.height(6.dp))
+                        Text(
+                            "UI text size (${(settings.textScale * 100).toInt()}%)",
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.Medium,
+                        )
+                        Slider(
+                            value = settings.textScale.toFloat(),
+                            onValueChange = { v -> app.settings.setTextScale(v.toDouble()) },
+                            valueRange = 0.85f..1.25f,
+                        )
+                        Spacer(Modifier.height(6.dp))
+                        Text("Font", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                        Spacer(Modifier.height(6.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            AppFont.entries.forEach { font ->
+                                if (settings.appFont == font) {
+                                    FilledTonalButton(onClick = {}, contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)) {
+                                        Text(font.label.substringBefore(' '))
+                                    }
+                                } else {
+                                    OutlinedButton(onClick = { app.settings.setAppFont(font) }, contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)) {
+                                        Text(font.label.substringBefore(' '))
+                                    }
+                                }
+                            }
+                        }
                     }
+
+                    SettingsSwitchRow(
+                        title = "Show navigation bar labels",
+                        subtitle = "Show the active tab label inside the pill bar",
+                        checked = settings.navLabels,
+                    ) { v -> app.settings.setNavLabels(v) }
+                    SettingsSwitchRow(
+                        title = "Navigation bar outline",
+                        subtitle = "Subtle border around the floating pill bar",
+                        checked = settings.navOutline,
+                    ) { v -> app.settings.setNavOutline(v) }
                 }
             }
 
@@ -352,10 +434,64 @@ fun SettingsScreen() {
                         checked = settings.blurSensitive,
                     ) { v -> app.settings.update { copy(blurSensitive = v) } }
                     SettingsSwitchRow(
-                        title = "Autoplay inline videos",
-                        subtitle = "Play X videos and GIFs directly in the feed",
-                        checked = settings.autoplayMedia,
-                    ) { v -> app.settings.update { copy(autoplayMedia = v) } }
+                        title = "Gallery carousel in feeds",
+                        subtitle = "Swipeable Material 3 carousel for multi-photo posts",
+                        checked = settings.feedGalleryCarousel,
+                    ) { v -> app.settings.setFeedGalleryCarousel(v) }
+
+                    Column(Modifier.padding(horizontal = 16.dp, vertical = 6.dp)) {
+                        val currentAutoplay = autoplayMode(settings.autoplayMedia, settings.autoplayWifiOnly)
+                        Text("Video autoplay", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                        Spacer(Modifier.height(6.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            AutoplayMode.entries.forEach { m ->
+                                if (currentAutoplay == m) {
+                                    FilledTonalButton(onClick = {}, contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)) { Text(m.label) }
+                                } else {
+                                    OutlinedButton(onClick = { app.settings.setAutoplayMode(m) }, contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)) { Text(m.label) }
+                                }
+                            }
+                        }
+                    }
+
+                    SettingsSwitchRow(
+                        title = "Loop videos",
+                        subtitle = "Continuously replay short videos",
+                        checked = settings.loopVideos,
+                    ) { v -> app.settings.setLoopVideos(v) }
+
+                    SettingsSwitchRow(
+                        title = "Data saver",
+                        subtitle = "Prefer lower-bitrate media on cellular connections",
+                        checked = settings.dataSaver,
+                    ) { v -> app.settings.setDataSaver(v) }
+
+                    SettingsSwitchRow(
+                        title = "New posts pill",
+                        subtitle = "Show floating indicator when newer posts arrive",
+                        checked = settings.newPostsPill,
+                    ) { v -> app.settings.setNewPostsPill(v) }
+
+                    SettingsSwitchRow(
+                        title = "Re-tap tab scrolls to top",
+                        subtitle = "Jump to the top when tapping the active tab",
+                        checked = settings.backScrollsToTop,
+                    ) { v -> app.settings.setBackScrollsToTop(v) }
+
+                    Column(Modifier.padding(horizontal = 16.dp, vertical = 6.dp)) {
+                        Text("Home floating button", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                        Spacer(Modifier.height(6.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            listOf(HomeFab.NEW_POST, HomeFab.SEARCH, HomeFab.SCROLL_TOP, HomeFab.REFRESH, HomeFab.OFF).forEach { f ->
+                                if (settings.homeFab == f) {
+                                    FilledTonalButton(onClick = {}, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)) { Text(f.label.substringBefore(' ')) }
+                                } else {
+                                    OutlinedButton(onClick = { app.settings.setHomeFab(f) }, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)) { Text(f.label.substringBefore(' ')) }
+                                }
+                            }
+                        }
+                    }
+
                     SettingsSwitchRow(
                         title = "Show view counts",
                         subtitle = "Display post impression counts on feed cards",
@@ -498,6 +634,30 @@ fun SettingsScreen() {
                                 checkingUpdates = false
                             }
                         }
+                    }
+
+                    SettingsActionRow(
+                        title = "Export settings backup",
+                        subtitle = "Save preferences & filters to JSON (excludes secrets)",
+                        icon = Icons.Rounded.Upload,
+                        tag = "settings_export_backup",
+                    ) { exportBackupLauncher.launch("ilay-for-x-backup.json") }
+
+                    SettingsActionRow(
+                        title = "Import settings backup",
+                        subtitle = "Restore preferences from a previously exported JSON file",
+                        icon = Icons.Rounded.Download,
+                        tag = "settings_import_backup",
+                    ) { importBackupLauncher.launch(arrayOf("application/json")) }
+
+                    SettingsActionRow(
+                        title = "Clear feed cache",
+                        subtitle = "Clear cached timelines, threads, and profiles",
+                        icon = Icons.Rounded.DeleteSweep,
+                        tag = "settings_clear_cache",
+                    ) {
+                        app.repository.clearCaches()
+                        nav.showSnackbar("Feed cache cleared")
                     }
 
                     SettingsActionRow(

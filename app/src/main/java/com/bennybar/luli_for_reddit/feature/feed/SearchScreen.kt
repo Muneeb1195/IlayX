@@ -74,7 +74,7 @@ fun SearchScreen(initialQuery: String = "", fromHandle: String? = null) {
     var activeTab by remember { mutableStateOf(SearchTab.TOP) }
 
     var suggestions by remember { mutableStateOf(UniversalSearchSuggestions()) }
-    var tweets by remember { mutableStateOf<List<Tweet>>(emptyList()) }
+    var peopleHeader by remember { mutableStateOf<List<XUser>>(emptyList()) }
     var users by remember { mutableStateOf<List<XUser>>(emptyList()) }
     var loading by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<Throwable?>(null) }
@@ -95,10 +95,20 @@ fun SearchScreen(initialQuery: String = "", fromHandle: String? = null) {
             scope.launch {
                 loading = true
                 error = null
-                runCatching { users = app.repository.searchPeople(clean) }
+                runCatching { app.repository.searchPeople(clean) }
+                    .onSuccess { users = it }
                     .onFailure { error = it }
                 loading = false
             }
+        } else if (tab == SearchTab.TOP) {
+            peopleHeader = emptyList()
+            scope.launch {
+                val found = runCatching { app.repository.searchPeople(clean) }.getOrNull().orEmpty()
+                peopleHeader = if (found.isNotEmpty()) found.take(3)
+                else runCatching { app.repository.searchTypeahead(clean).users.take(3) }.getOrDefault(emptyList())
+            }
+        } else {
+            peopleHeader = emptyList()
         }
     }
 
@@ -139,7 +149,7 @@ fun SearchScreen(initialQuery: String = "", fromHandle: String? = null) {
                                 IconButton(onClick = {
                                     input = ""
                                     submittedQuery = ""
-                                    tweets = emptyList()
+                                    peopleHeader = emptyList()
                                     users = emptyList()
                                 }) {
                                     Icon(Icons.Rounded.Close, "Clear query")
@@ -147,6 +157,14 @@ fun SearchScreen(initialQuery: String = "", fromHandle: String? = null) {
                             }
                         },
                     )
+                    if (input.isNotBlank()) {
+                        IconButton(
+                            onClick = { executeSearch(input, activeTab) },
+                            modifier = Modifier.testTag("search_submit_button"),
+                        ) {
+                            Icon(Icons.Rounded.Search, "Search")
+                        }
+                    }
                     if (submittedQuery.isNotBlank()) {
                         IconButton(
                             onClick = {
@@ -275,6 +293,25 @@ fun SearchScreen(initialQuery: String = "", fromHandle: String? = null) {
                     controller = searchController,
                     modifier = Modifier.padding(pad),
                     emptyMessage = "No posts found for \"$submittedQuery\".",
+                    header = if (activeTab == SearchTab.TOP && peopleHeader.isNotEmpty()) {
+                        {
+                            Column(
+                                Modifier.fillMaxWidth().padding(bottom = 10.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                Text(
+                                    "People",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    fontWeight = FontWeight.SemiBold,
+                                    modifier = Modifier.padding(horizontal = 4.dp),
+                                )
+                                peopleHeader.forEach { person ->
+                                    UserRowCard(person) { nav.openUser(person.handle) }
+                                }
+                            }
+                        }
+                    } else null,
                 )
             }
         }

@@ -16,7 +16,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 
 private val ENTITY_REGEX = Regex(
-    """(https?://[^\s<>()]+)|(@[A-Za-z0-9_]{1,20})|(#[A-Za-z0-9_\p{L}]{1,64})|(\$[A-Za-z]{1,6}\b)""",
+    """((?:https?://|www\.)[^\s<>()]+)|(@[A-Za-z0-9_]{1,20})|(#[A-Za-z0-9_\p{L}]{1,64})|(\$[A-Za-z]{1,6}\b)""",
 )
 
 private const val TAG_URL = "url"
@@ -77,7 +77,12 @@ internal fun buildTweetAnnotatedString(text: String, linkColor: Color): Annotate
             else -> TAG_CASHTAG to raw
         }
         val trailing = raw.removePrefix(cleanValue)
-        pushStringAnnotation(tag = tag, annotation = cleanValue)
+        val href = if (tag == TAG_URL && cleanValue.startsWith("www.", ignoreCase = true)) {
+            "https://$cleanValue"
+        } else {
+            cleanValue
+        }
+        pushStringAnnotation(tag = tag, annotation = href)
         withStyle(
             SpanStyle(
                 color = linkColor,

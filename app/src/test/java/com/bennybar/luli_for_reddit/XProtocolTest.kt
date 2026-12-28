@@ -321,4 +321,25 @@ class XProtocolTest {
         assertEquals("https://x.com/jack/highlights", fn("jack", "UserHighlightsTweets"))
         assertEquals("https://x.com/jack/likes", fn("jack", "Likes"))
     }
+
+    @Test
+    fun `release checker compares 1_0_1 against v1_0_2 accurately`() {
+        val checker = com.bennybar.luli_for_reddit.core.net.GitHubReleaseChecker
+        assertTrue(checker.isNewerVersion("1.0.1", "v1.0.2"))
+        assertFalse(checker.isNewerVersion("1.0.1", "v1.0.1"))
+        assertFalse(checker.isNewerVersion("1.0.2", "v1.0.1"))
+    }
+
+    @Test
+    fun `buildTweetAnnotatedString normalizes www links to https`() {
+        val annotated = com.bennybar.luli_for_reddit.feature.feed.buildTweetAnnotatedString(
+            text = "Visit www.example.com/docs and @ilayforx #Bloom",
+            linkColor = androidx.compose.ui.graphics.Color.Blue,
+        )
+        val urlAnnotation = annotated.getStringAnnotations("url", 0, annotated.length).firstOrNull()
+        assertNotNull(urlAnnotation)
+        assertEquals("https://www.example.com/docs", urlAnnotation!!.item)
+        assertEquals("ilayforx", annotated.getStringAnnotations("mention", 0, annotated.length).firstOrNull()?.item?.removePrefix("@"))
+        assertEquals("#Bloom", annotated.getStringAnnotations("hashtag", 0, annotated.length).firstOrNull()?.item)
+    }
 }

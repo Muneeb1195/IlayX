@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.List
@@ -48,6 +49,9 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.bennybar.luli_for_reddit.app
+import com.bennybar.luli_for_reddit.feature.feed.CollapsingTitleBar
+import com.bennybar.luli_for_reddit.feature.feed.collapsingHeader
+import com.bennybar.luli_for_reddit.feature.feed.rememberCollapsingTitle
 import com.bennybar.luli_for_reddit.model.TrendItem
 import com.bennybar.luli_for_reddit.nav.LocalNavigator
 import com.bennybar.luli_for_reddit.nav.Route
@@ -80,9 +84,21 @@ fun ExploreTab(bottomBarSpace: Dp) {
         }
     }
 
+    val listState = rememberLazyListState()
+    val collapsing = rememberCollapsingTitle {
+        listState.firstVisibleItemIndex == 0 && listState.firstVisibleItemScrollOffset == 0
+    }
+
     LaunchedEffect(Unit) { load() }
 
-    Column(Modifier.fillMaxSize().statusBarsPadding()) {
+    Column(Modifier.fillMaxSize().collapsingHeader(collapsing)) {
+        CollapsingTitleBar(
+            state = collapsing,
+            title = "Explore",
+            hasNavigation = LocalSideBar.current != null,
+            navigation = { if (LocalSideBar.current != null) SideBarButton() },
+            actions = {},
+        )
         // Search pill
         Surface(
             onClick = { nav.openSearch() },
@@ -90,7 +106,7 @@ fun ExploreTab(bottomBarSpace: Dp) {
             color = MaterialTheme.colorScheme.surfaceContainerHigh,
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 14.dp, vertical = 10.dp)
+                .padding(horizontal = 14.dp, vertical = 6.dp)
                 .testTag("explore_search_pill"),
         ) {
             Row(
@@ -113,6 +129,7 @@ fun ExploreTab(bottomBarSpace: Dp) {
             modifier = Modifier.fillMaxSize(),
         ) {
             LazyColumn(
+                state = listState,
                 contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 4.dp, bottom = bottomBarSpace + 16.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
                 modifier = Modifier.fillMaxSize(),

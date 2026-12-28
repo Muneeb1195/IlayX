@@ -189,7 +189,7 @@ class XEndpointRegistry(
         val hintUrl = contextHint?.takeIf { it.startsWith("http://") || it.startsWith("https://") }
         val pageUrl = when (operationName) {
             "HomeTimeline", "HomeLatestTimeline", "Viewer" -> "${XConstants.BASE_URL}/home"
-            "SearchTimeline" -> "${XConstants.BASE_URL}/explore"
+            "SearchTimeline" -> hintUrl ?: "${XConstants.BASE_URL}/search?q=x&src=typed_query"
             "Bookmarks", "CreateBookmark", "DeleteBookmark" -> "${XConstants.BASE_URL}/i/bookmarks"
             "ListsManagementPageTimeline", "ListLatestTweetsTimeline",
             "CreateList", "DeleteList", "ListAddMember", "ListRemoveMember",

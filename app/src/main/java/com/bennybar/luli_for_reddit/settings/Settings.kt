@@ -132,6 +132,7 @@ data class Settings(
     val autoplayMedia: Boolean = true,
     val autoplayWifiOnly: Boolean = false,
     val autoplaySound: Boolean = false,
+    val feedGalleryCarousel: Boolean = true,
     val viewerMuted: Boolean = false,
     val viewerControlsHidden: Boolean = false,
     val loopVideos: Boolean = true,

@@ -17,6 +17,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AlternateEmail
@@ -52,7 +53,12 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.bennybar.luli_for_reddit.app
 import com.bennybar.luli_for_reddit.core.relativeTime
 import com.bennybar.luli_for_reddit.feature.feed.BloomTopBar
+import com.bennybar.luli_for_reddit.feature.feed.CollapsingTitleBar
 import com.bennybar.luli_for_reddit.feature.feed.XAvatar
+import com.bennybar.luli_for_reddit.feature.feed.collapsingHeader
+import com.bennybar.luli_for_reddit.feature.feed.rememberCollapsingTitle
+import com.bennybar.luli_for_reddit.feature.home.LocalSideBar
+import com.bennybar.luli_for_reddit.feature.home.SideBarButton
 import com.bennybar.luli_for_reddit.model.DmConversation
 import com.bennybar.luli_for_reddit.model.NotificationType
 import com.bennybar.luli_for_reddit.model.XNotification
@@ -88,14 +94,20 @@ fun InboxScreen(
         if (activeTab == 0) app.inbox.clearBadge()
     }
 
+    val listState = rememberLazyListState()
+    val collapsing = if (!pushed) {
+        rememberCollapsingTitle { listState.firstVisibleItemIndex == 0 && listState.firstVisibleItemScrollOffset == 0 }
+    } else null
+
     val body: @Composable (Modifier) -> Unit = { mod ->
-        Column(mod.fillMaxSize()) {
-            if (!pushed) {
-                Text(
-                    "Inbox",
-                    style = MaterialTheme.typography.titleLarge,
-                    fontWeight = FontWeight.Bold,
-                    modifier = Modifier.padding(start = 18.dp, top = 12.dp, bottom = 4.dp),
+        Column(mod.fillMaxSize().collapsingHeader(collapsing)) {
+            if (collapsing != null) {
+                CollapsingTitleBar(
+                    state = collapsing,
+                    title = "Inbox",
+                    hasNavigation = LocalSideBar.current != null,
+                    navigation = { if (LocalSideBar.current != null) SideBarButton() },
+                    actions = {},
                 )
             }
             LazyRow(
@@ -128,6 +140,7 @@ fun InboxScreen(
                             Text("No Direct Messages yet.", color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                         else -> LazyColumn(
+                            state = listState,
                             contentPadding = listPad,
                             verticalArrangement = Arrangement.spacedBy(8.dp),
                             modifier = Modifier.fillMaxSize(),
@@ -152,6 +165,7 @@ fun InboxScreen(
                             Text("Nothing here yet.", color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                         else -> LazyColumn(
+                            state = listState,
                             contentPadding = listPad,
                             verticalArrangement = Arrangement.spacedBy(8.dp),
                             modifier = Modifier.fillMaxSize(),
@@ -184,7 +198,7 @@ fun InboxScreen(
     if (pushed) {
         Scaffold(topBar = { BloomTopBar("Inbox") }) { pad -> body(Modifier.padding(pad)) }
     } else {
-        body(Modifier.statusBarsPadding())
+        body(Modifier)
     }
 }
 

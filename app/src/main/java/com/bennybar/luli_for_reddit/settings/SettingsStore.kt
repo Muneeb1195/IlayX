@@ -53,6 +53,7 @@ class SettingsStore(private val p: Prefs) {
             autoplayMedia = b("autoplayMedia", d.autoplayMedia),
             autoplayWifiOnly = b("autoplayWifiOnly", d.autoplayWifiOnly),
             autoplaySound = b("autoplaySound", d.autoplaySound),
+            feedGalleryCarousel = b("feedGalleryCarousel", d.feedGalleryCarousel),
             viewerMuted = b("viewerMuted", d.viewerMuted),
             viewerControlsHidden = b("viewerControlsHidden", d.viewerControlsHidden),
             loopVideos = b("loopVideos", d.loopVideos),
@@ -174,6 +175,7 @@ class SettingsStore(private val p: Prefs) {
         }
     }
     fun setAutoplaySound(v: Boolean) { p.setBool("autoplaySound", v); set { it.copy(autoplaySound = v) } }
+    fun setFeedGalleryCarousel(v: Boolean) { p.setBool("feedGalleryCarousel", v); set { it.copy(feedGalleryCarousel = v) } }
     fun setViewerMuted(v: Boolean) { p.setBool("viewerMuted", v); set { it.copy(viewerMuted = v) } }
     fun setViewerControlsHidden(v: Boolean) { p.setBool("viewerControlsHidden", v); set { it.copy(viewerControlsHidden = v) } }
     fun setLoopVideos(v: Boolean) { p.setBool("loopVideos", v); set { it.copy(loopVideos = v) } }
@@ -281,6 +283,13 @@ class SettingsStore(private val p: Prefs) {
         if (next.swipeActions != prev.swipeActions) p.setBool("swipeActions", next.swipeActions)
         if (next.defaultHomeFollowing != prev.defaultHomeFollowing) p.setBool("x_defaultHomeFollowing", next.defaultHomeFollowing)
         if (next.autoplayMedia != prev.autoplayMedia) p.setBool("autoplayMedia", next.autoplayMedia)
+        if (next.feedGalleryCarousel != prev.feedGalleryCarousel) p.setBool("feedGalleryCarousel", next.feedGalleryCarousel)
+        if (next.loopVideos != prev.loopVideos) p.setBool("loopVideos", next.loopVideos)
+        if (next.newPostsPill != prev.newPostsPill) p.setBool("newPostsPill", next.newPostsPill)
+        if (next.backScrollsToTop != prev.backScrollsToTop) p.setBool("backScrollsToTop", next.backScrollsToTop)
+        if (next.textScale != prev.textScale) p.setDouble("textScale", next.textScale)
+        if (next.postTextScale != prev.postTextScale) p.setDouble("postTextScale", next.postTextScale)
+        if (next.appFont != prev.appFont) p.setString("appFont", next.appFont.key)
         if (next.notifyInbox != prev.notifyInbox) p.setBool("notifyInbox", next.notifyInbox)
         if (next.inboxCheckMinutes != prev.inboxCheckMinutes) p.setInt("inboxCheckMinutes", next.inboxCheckMinutes)
         if (next.appLock != prev.appLock) p.setBool("appLock", next.appLock)

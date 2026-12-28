@@ -25,8 +25,8 @@ android {
         // Must exceed every Flutter build's code: its per-ABI APKs were
         // abi*1000 + build (arm64 v1.0.51 = 2051, x86_64 = 4051). Scheme:
         // 20000 + build, the same for every ABI.
-        versionCode = 20249
-        versionName = "2.0.208"
+        versionCode = providers.gradleProperty("appVersionCode").map(String::toInt).orElse(20249).get()
+        versionName = providers.gradleProperty("appVersionName").orElse("1.0.1").get()
     }
 
     dependenciesInfo {

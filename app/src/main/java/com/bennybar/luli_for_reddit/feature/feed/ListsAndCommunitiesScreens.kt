@@ -456,7 +456,14 @@ fun CommunityFeedScreen(communityId: String, communityName: String) {
                     ) {
                         Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             if (c.description.isNotBlank()) {
-                                Text(c.description, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                TweetRichText(
+                                    text = c.description,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    onMentionClick = { nav.openUser(it) },
+                                    onHashtagClick = { nav.openSearch(it) },
+                                    onUrlClick = { nav.openLink(it) },
+                                )
                             }
                             Row(
                                 Modifier.fillMaxWidth(),

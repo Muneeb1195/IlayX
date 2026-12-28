@@ -5,7 +5,7 @@ package com.bennybar.luli_for_reddit.core
  * desktop/mobile user agents, default GraphQL operation hashes, feature flags, and field toggles.
  */
 object XConstants {
-    const val APP_VERSION = "3.0.0"
+    val APP_VERSION: String get() = com.bennybar.luli_for_reddit.BuildConfig.VERSION_NAME
     const val BASE_URL = "https://x.com"
     const val API_BASE = "https://x.com/i/api"
     const val UPLOAD_URL = "https://upload.x.com/i/media/upload.json"

@@ -70,8 +70,11 @@ fun BookmarksScreen() {
         )
     }
 
+    val listState = androidx.compose.foundation.lazy.rememberLazyListState()
+    val collapsing = rememberPageHeader(listState)
     Scaffold(
-        topBar = { BloomTopBar("Bookmarks") },
+        topBar = { BloomTopBar("Bookmarks", collapsing = collapsing) },
+        modifier = Modifier.collapsingHeader(collapsing),
     ) { pad ->
         Column(Modifier.fillMaxSize().padding(pad)) {
             if (state.tweets.isNotEmpty() || filterQuery.isNotBlank()) {
@@ -122,6 +125,7 @@ fun BookmarksScreen() {
             } else {
                 TweetListView(
                     controller = controller,
+                    listState = listState,
                     emptyMessage = "No bookmarked posts yet.",
                 )
             }

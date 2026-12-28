@@ -1,5 +1,6 @@
 package com.bennybar.luli_for_reddit.feature.feed
 
+import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
@@ -97,6 +98,8 @@ import com.bennybar.luli_for_reddit.core.Translate
 import com.bennybar.luli_for_reddit.core.formatCount
 import com.bennybar.luli_for_reddit.core.net.AdaptiveImageQualitySelector
 import com.bennybar.luli_for_reddit.core.relativeTime
+import com.bennybar.luli_for_reddit.feature.media.GalleryCarousel
+import com.bennybar.luli_for_reddit.feature.media.GalleryM3Carousel
 import com.bennybar.luli_for_reddit.feature.media.InlineVideo
 import com.bennybar.luli_for_reddit.feature.media.NsfwBlur
 import com.bennybar.luli_for_reddit.feature.media.Unmetered
@@ -107,6 +110,7 @@ import com.bennybar.luli_for_reddit.feature.media.mediaSource
 import com.bennybar.luli_for_reddit.feature.media.playableVideoUrl
 import com.bennybar.luli_for_reddit.feature.media.playsInline
 import com.bennybar.luli_for_reddit.feature.media.shareAsMedia
+import com.bennybar.luli_for_reddit.feature.media.toGalleryImage
 import com.bennybar.luli_for_reddit.model.CommunityNote
 import com.bennybar.luli_for_reddit.model.LinkPreview
 import com.bennybar.luli_for_reddit.model.MediaAttachment
@@ -138,7 +142,22 @@ private val LocalReadTextDim = staticCompositionLocalOf { false }
 
 private fun Modifier.readTextAlpha(): Modifier = this.alpha(0.62f)
 
-private const val LONG_TWEET_COLLAPSE_CHARS = 320
+private const val LONG_TWEET_COLLAPSE_CHARS = 240
+private const val LONG_TWEET_COLLAPSE_LINES = 5
+
+private fun truncateLongTweet(text: String): String {
+    val lines = text.split('\n')
+    val lineClamped = if (lines.size > LONG_TWEET_COLLAPSE_LINES) {
+        lines.take(LONG_TWEET_COLLAPSE_LINES).joinToString("\n")
+    } else {
+        text
+    }
+    return if (lineClamped.length > LONG_TWEET_COLLAPSE_CHARS) {
+        lineClamped.take(LONG_TWEET_COLLAPSE_CHARS).trimEnd() + "…"
+    } else {
+        lineClamped.trimEnd() + "…"
+    }
+}
 
 /**
  * Primary Bloom Material 3 Expressive Tweet Card supporting Calm, Cards, and Compact
@@ -204,8 +223,9 @@ fun TweetCard(
     } else Modifier
 
     val rawBody = translatedText ?: effective.text
-    val isLongText = !isFocal && rawBody.length > LONG_TWEET_COLLAPSE_CHARS && !textExpanded
-    val shownBody = if (isLongText) rawBody.take(LONG_TWEET_COLLAPSE_CHARS).trimEnd() + "…" else rawBody
+    val isCollapsible = !isFocal && (rawBody.length > LONG_TWEET_COLLAPSE_CHARS || rawBody.count { it == '\n' } >= LONG_TWEET_COLLAPSE_LINES)
+    val isLongText = isCollapsible && !textExpanded
+    val shownBody = if (isLongText) truncateLongTweet(rawBody) else rawBody
 
     val cardContent: @Composable () -> Unit = {
         CompositionLocalProvider(LocalReadTextDim provides (dimMode == ReadDim.TEXT)) {
@@ -331,7 +351,10 @@ fun TweetCard(
                         if (rawBody.isNotBlank()) {
                             Spacer(Modifier.height(8.dp))
                             ScaledText(TextKind.POST_TEXT) {
-                                Column(if (dimText) Modifier.readTextAlpha() else Modifier) {
+                                Column(
+                                    (if (dimText) Modifier.readTextAlpha() else Modifier)
+                                        .animateContentSize(),
+                                ) {
                                     TweetRichText(
                                         text = shownBody,
                                         style = if (isFocal) MaterialTheme.typography.bodyLarge.copy(lineHeight = 24.sp)
@@ -341,15 +364,15 @@ fun TweetCard(
                                         onUrlClick = { nav.openLink(it) },
                                         onBodyClick = if (isFocal) null else openThread,
                                     )
-                                    if (isLongText) {
+                                    if (isCollapsible) {
                                         Text(
-                                            "Show more",
+                                            if (textExpanded) "Show less" else "Show more",
                                             style = MaterialTheme.typography.labelMedium,
                                             fontWeight = FontWeight.SemiBold,
                                             color = cs.primary,
                                             modifier = Modifier
                                                 .padding(top = 4.dp)
-                                                .clickable { textExpanded = true },
+                                                .clickable { textExpanded = !textExpanded },
                                         )
                                     }
                                 }
@@ -377,22 +400,46 @@ fun TweetCard(
                             )
                         }
 
-                        // Media attachments (1-4 photos, GIF, or video)
+                        // Media attachments (1-4 photos via M3 Gallery Carousel, GIF, video, or mixed grid)
                         if (effective.media.isNotEmpty()) {
                             Spacer(Modifier.height(10.dp))
-                            NsfwBlur(
-                                blur = blursSensitive(effective, settings),
-                                shape = RoundedCornerShape(corner(16.dp)),
-                                revealKey = effective.id,
-                            ) {
-                                TweetMediaSection(
-                                    tweet = effective,
-                                    settings = settings,
-                                    onOpenMedia = { idx ->
-                                        app.forYou.learner.viewMedia(effective)
-                                        nav.openTweetMedia(effective, idx)
-                                    },
-                                )
+                            val allPhotosGallery = effective.media.size > 1 && effective.media.all { it.type == MediaType.PHOTO }
+                            if (allPhotosGallery) {
+                                val galleryImages = remember(effective.media) { effective.media.map { it.toGalleryImage() } }
+                                val cover = if (blursSensitive(effective, settings)) "Sensitive media" else null
+                                if (settings.feedGalleryCarousel) {
+                                    GalleryM3Carousel(
+                                        images = galleryImages,
+                                        title = "@${effective.author.handle}",
+                                        height = 270.dp,
+                                        cover = cover,
+                                        revealKey = effective.id,
+                                    )
+                                } else {
+                                    GalleryCarousel(
+                                        images = galleryImages,
+                                        title = "@${effective.author.handle}",
+                                        height = 260.dp,
+                                        shape = RoundedCornerShape(corner(16.dp)),
+                                        cover = cover,
+                                        revealKey = effective.id,
+                                    )
+                                }
+                            } else {
+                                NsfwBlur(
+                                    blur = blursSensitive(effective, settings),
+                                    shape = RoundedCornerShape(corner(16.dp)),
+                                    revealKey = effective.id,
+                                ) {
+                                    TweetMediaSection(
+                                        tweet = effective,
+                                        settings = settings,
+                                        onOpenMedia = { idx ->
+                                            app.forYou.learner.viewMedia(effective)
+                                            nav.openTweetMedia(effective, idx)
+                                        },
+                                    )
+                                }
                             }
                         }
 
@@ -1208,7 +1255,17 @@ fun QuotedTweetCard(quoted: QuotedTweet, onClick: () -> Unit) {
             }
             if (quoted.text.isNotBlank()) {
                 Spacer(Modifier.height(6.dp))
-                Text(quoted.text, style = MaterialTheme.typography.bodySmall, maxLines = 5, overflow = TextOverflow.Ellipsis)
+                val nav = LocalNavigator.current
+                TweetRichText(
+                    text = quoted.text,
+                    style = MaterialTheme.typography.bodySmall,
+                    maxLines = 5,
+                    overflow = TextOverflow.Ellipsis,
+                    onMentionClick = { nav.openUser(it) },
+                    onHashtagClick = { nav.openSearch(it) },
+                    onUrlClick = { nav.openLink(it) },
+                    onBodyClick = onClick,
+                )
             }
             quoted.media.firstOrNull()?.let { m ->
                 Spacer(Modifier.height(8.dp))

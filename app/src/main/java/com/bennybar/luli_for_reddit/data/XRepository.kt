@@ -212,11 +212,15 @@ class XRepository(
         val primary = client.searchTimeline(acct, query, tab.product, cursor).mapCatching { raw ->
             withContext(Dispatchers.Default) { XGraphqlParser.parseTimelinePage(raw) }
         }
-        if (primary.isSuccess) return primary
-        // First-party fallback: REST v2 adaptive search
-        return client.searchAdaptiveFallback(acct, query, tab.product, cursor).mapCatching { raw ->
+        val primaryTweets = primary.getOrNull()?.tweets
+        if (primary.isSuccess && (!primaryTweets.isNullOrEmpty() || !cursor.isNullOrBlank())) return primary
+        // First-party fallback: REST v2 adaptive search when GraphQL fails or returns empty on page 1
+        val fallback = client.searchAdaptiveFallback(acct, query, tab.product, cursor).mapCatching { raw ->
             withContext(Dispatchers.Default) { XGraphqlParser.parseAdaptiveSearch(raw).first }
         }
+        return if (fallback.isSuccess && !fallback.getOrNull()?.tweets.isNullOrEmpty()) fallback
+        else if (primary.isSuccess) primary
+        else fallback
     }
 
     suspend fun searchUsers(query: String, cursor: String? = null): Result<List<XUser>> {

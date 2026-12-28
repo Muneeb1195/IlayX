@@ -1,5 +1,6 @@
 package com.bennybar.luli_for_reddit.feature.home
 
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.PredictiveBackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
@@ -80,6 +81,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -403,6 +405,7 @@ fun HomeScreen() {
     val tabIndex by app.feed.openTab.collectAsStateWithLifecycle()
     val unread by app.inbox.unreadCount.collectAsStateWithLifecycle()
     val scrollToTop = remember { MutableSharedFlow<Int>(extraBufferCapacity = 1) }
+    val tabHistory = remember { mutableStateListOf<Int>() }
 
     val showBottomBar = settings.navStyle != 1 // 0 = bottom bar, 1 = drawer only, 2 = both
     val drawerEnabled = settings.navStyle != 0
@@ -429,13 +432,30 @@ fun HomeScreen() {
         }
     }
 
-    fun selectTab(idx: Int) {
-        if (idx == tabIndex && settings.backScrollsToTop) {
+    fun selectTab(idx: Int, recordHistory: Boolean = true) {
+        val current = tabIndex.coerceIn(0, 3)
+        if (idx == current && settings.backScrollsToTop) {
             scrollToTop.tryEmit(idx)
         } else {
+            if (recordHistory) {
+                if (idx == 0) {
+                    tabHistory.clear()
+                } else if (current != idx) {
+                    tabHistory.remove(current)
+                    tabHistory.add(current)
+                    while (tabHistory.size > 8) tabHistory.removeAt(0)
+                }
+            }
             app.feed.openTab.value = idx
         }
         barVisible = true
+    }
+
+    val safeTab = tabIndex.coerceIn(0, 3)
+    // Back on Explore / Inbox / Profile always steps back through tabHistory to Home instead of exiting.
+    BackHandler(enabled = safeTab != 0) {
+        val prev = if (tabHistory.isNotEmpty()) tabHistory.removeAt(tabHistory.lastIndex) else 0
+        selectTab(prev, recordHistory = false)
     }
 
     DisposableEffect(nav, showBottomBar) {
@@ -443,13 +463,12 @@ fun HomeScreen() {
         onDispose { nav.snackbarBottomPadding = 0.dp }
     }
 
-    val safeTab = tabIndex.coerceIn(0, 3)
     val bottomSpace = if (showBottomBar) 96.dp else 20.dp
 
     SideBarPage(
         route = Route.Home,
         enabled = drawerEnabled,
-        onTab = ::selectTab,
+        onTab = { selectTab(it) },
         selectedTab = safeTab,
     ) {
         CompositionLocalProvider(LocalScrollToTop provides scrollToTop) {
@@ -482,7 +501,7 @@ fun HomeScreen() {
                         unread = unread,
                         showLabels = settings.navLabels,
                         outlined = settings.navOutline,
-                        onSelect = ::selectTab,
+                        onSelect = { selectTab(it) },
                     )
                 }
             }

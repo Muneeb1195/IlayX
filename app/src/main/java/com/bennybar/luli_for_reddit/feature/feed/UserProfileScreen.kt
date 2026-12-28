@@ -347,7 +347,14 @@ private fun ProfileHeaderCard(
                 )
                 if (user.bio.isNotBlank()) {
                     Spacer(Modifier.height(8.dp))
-                    Text(user.bio, style = MaterialTheme.typography.bodyMedium)
+                    val nav = LocalNavigator.current
+                    TweetRichText(
+                        text = user.bio,
+                        style = MaterialTheme.typography.bodyMedium,
+                        onMentionClick = { nav.openUser(it) },
+                        onHashtagClick = { nav.openSearch(it) },
+                        onUrlClick = { nav.openLink(it) },
+                    )
                 }
                 Spacer(Modifier.height(8.dp))
                 Row(

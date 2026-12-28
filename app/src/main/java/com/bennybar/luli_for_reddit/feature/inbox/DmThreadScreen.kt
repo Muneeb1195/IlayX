@@ -54,6 +54,7 @@ import coil3.compose.AsyncImage
 import com.bennybar.luli_for_reddit.app
 import com.bennybar.luli_for_reddit.core.relativeTime
 import com.bennybar.luli_for_reddit.feature.feed.BloomTopBar
+import com.bennybar.luli_for_reddit.feature.feed.TweetRichText
 import com.bennybar.luli_for_reddit.model.DmMessage
 import com.bennybar.luli_for_reddit.nav.LocalNavigator
 import com.bennybar.luli_for_reddit.ui.ErrorView
@@ -259,10 +260,15 @@ private fun DmBubble(msg: DmMessage, mine: Boolean, onOpenImage: (String) -> Uni
                     if (msg.text.isNotBlank()) Spacer(Modifier.height(6.dp))
                 }
                 if (msg.text.isNotBlank()) {
-                    Text(
-                        msg.text,
+                    val nav = LocalNavigator.current
+                    TweetRichText(
+                        text = msg.text,
                         style = MaterialTheme.typography.bodyMedium,
                         color = if (mine) cs.onPrimaryContainer else cs.onSurface,
+                        linkColor = if (mine) cs.primary else cs.primary,
+                        onMentionClick = { nav.openUser(it) },
+                        onHashtagClick = { nav.openSearch(it) },
+                        onUrlClick = { nav.openLink(it) },
                     )
                 }
             }

@@ -292,7 +292,7 @@ class XClient(
             operationName = "SearchTimeline",
             variables = vars,
             account = account,
-            refererOverride = "${XConstants.BASE_URL}/search",
+            refererOverride = "${XConstants.BASE_URL}/search?q=${java.net.URLEncoder.encode(query, "UTF-8")}&src=typed_query",
         )
     }
 
