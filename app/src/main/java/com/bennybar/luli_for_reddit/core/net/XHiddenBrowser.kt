@@ -34,11 +34,12 @@ data class XDomSnapshot(
     val ondemandUrl: String,
 )
 
-/** Live GraphQL operation hash + optional features captured from real `x.com` traffic. */
+/** Live GraphQL operation hash + optional features & HTTP method captured from real `x.com` traffic. */
 data class CapturedXOperation(
     val operationName: String,
     val queryId: String,
     val featuresJson: String? = null,
+    val httpMethod: String? = null,
 )
 
 /**
@@ -78,6 +79,7 @@ class XHiddenBrowser(private val appContext: Context) {
         cookieHeader: String? = null,
         targetUrl: String = "${XConstants.BASE_URL}/home",
         timeoutMs: Long = 12_000L,
+        waitForOperation: String? = null,
     ): Pair<XDomSnapshot?, Map<String, CapturedXOperation>> = mutex.withLock {
         if (!cookieHeader.isNullOrBlank()) {
             WebSessionCookies.loadIntoWebView(cookieHeader)
@@ -100,9 +102,22 @@ class XHiddenBrowser(private val appContext: Context) {
                     view.loadUrl(targetUrl)
                 }
 
-                // Wait for initial load or up to 5s, then poll DOM until verification key & SVG anims appear
+                // Wait for initial load or up to 5s, then poll DOM / intercepted GraphQL requests
                 withTimeoutOrNull(5_000L) { loaded.await() }
                 var dom: XDomSnapshot? = null
+                if (!waitForOperation.isNullOrBlank()) {
+                    // Wait specifically until React fires the target operation (e.g., SearchTimeline / UserTweetsAndReplies)
+                    val deadline = System.currentTimeMillis() + (timeoutMs - 500L).coerceAtLeast(3_000L)
+                    while (System.currentTimeMillis() < deadline) {
+                        if (capturedOps.containsKey(waitForOperation)) {
+                            dom = evaluateDomSnapshot(view)
+                            return@withTimeoutOrNull dom
+                        }
+                        delay(300L)
+                    }
+                    dom = evaluateDomSnapshot(view)
+                    return@withTimeoutOrNull dom
+                }
                 repeat(12) {
                     dom = evaluateDomSnapshot(view)
                     if (dom != null && dom!!.verificationKey.isNotBlank() && dom!!.svgPaths.size >= 4) {
@@ -126,17 +141,27 @@ class XHiddenBrowser(private val appContext: Context) {
     }
 
     /**
-     * Navigates the headless WebView to a specific X page (e.g., `/explore`, `/notifications`,
-     * `/i/bookmarks`, or a tweet URL) solely to sniff its live GraphQL `queryId` + `features`.
+     * Navigates the headless WebView to a specific X page (e.g., `/search?q=...`, `/i/bookmarks`,
+     * or `/<handle>/with_replies`) solely to sniff its live GraphQL `queryId`, `features`, and HTTP method.
      */
     suspend fun sniffOperation(
         operationName: String,
         pageUrl: String,
         cookieHeader: String?,
-        timeoutMs: Long = 10_000L,
+        timeoutMs: Long = 12_000L,
+        forceRefresh: Boolean = false,
     ): CapturedXOperation? {
-        capturedOps[operationName]?.let { return it }
-        captureDomAndEndpoints(cookieHeader = cookieHeader, targetUrl = pageUrl, timeoutMs = timeoutMs)
+        if (forceRefresh) {
+            capturedOps.remove(operationName)
+        } else {
+            capturedOps[operationName]?.let { return it }
+        }
+        captureDomAndEndpoints(
+            cookieHeader = cookieHeader,
+            targetUrl = pageUrl,
+            timeoutMs = timeoutMs,
+            waitForOperation = operationName,
+        )
         return capturedOps[operationName]
     }
 
@@ -187,11 +212,13 @@ class XHiddenBrowser(private val appContext: Context) {
                 val queryId = match.groupValues[1]
                 val opName = match.groupValues[2]
                 val features = extractQueryParam(url, "features")
+                val method = request.method?.uppercase()
                 if (queryId.isNotBlank() && opName.isNotBlank()) {
                     capturedOps[opName] = CapturedXOperation(
                         operationName = opName,
                         queryId = queryId,
                         featuresJson = features,
+                        httpMethod = method,
                     )
                 }
             }

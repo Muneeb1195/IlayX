@@ -10,8 +10,18 @@ object AdaptiveImageQualitySelector {
 
     enum class Usage { THUMBNAIL, FEED_CARD, FULLSCREEN }
 
-    fun avatarUrl(rawUrl: String): String =
-        if (rawUrl.isBlank()) "" else rawUrl.replace("_normal.", "_400x400.")
+    fun avatarUrl(rawUrl: String, highRes: Boolean = false, dataSaver: Boolean = false): String {
+        if (rawUrl.isBlank()) return ""
+        val target = when {
+            dataSaver -> "_bigger."
+            highRes -> "_400x400."
+            else -> "_200x200."
+        }
+        return rawUrl
+            .replace("_normal.", target)
+            .replace("_400x400.", target)
+            .replace("_200x200.", target)
+    }
 
     fun imageUrlFor(rawUrl: String, fullScreen: Boolean = false, dataSaver: Boolean = false): String =
         selectImageUrl(
@@ -24,11 +34,12 @@ object AdaptiveImageQualitySelector {
     fun selectImageUrl(rawUrl: String, usage: Usage, dataSaver: Boolean): String {
         if (rawUrl.isBlank() || !rawUrl.contains("pbs.twimg.com/media/")) return rawUrl
         val targetName = when {
+            usage == Usage.FULLSCREEN && dataSaver -> "large"
             usage == Usage.FULLSCREEN -> "orig"
-            dataSaver && usage == Usage.THUMBNAIL -> "small"
-            dataSaver -> "medium"
-            usage == Usage.THUMBNAIL -> "medium"
-            else -> "large"
+            usage == Usage.THUMBNAIL && dataSaver -> "thumb"
+            usage == Usage.THUMBNAIL -> "small"
+            dataSaver -> "small"
+            else -> "medium"
         }
         val base = rawUrl.substringBefore('?')
         val ext = base.substringAfterLast('.', "jpg").lowercase()

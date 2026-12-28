@@ -94,27 +94,36 @@ data class GalleryImage(
     val caption: String? = null,
     val width: Int? = null,
     val height: Int? = null,
+    val fullUrl: String = url,
 )
 
-fun MediaAttachment.toGalleryImage(): GalleryImage =
+fun MediaAttachment.toGalleryImage(fullScreen: Boolean = true, dataSaver: Boolean = false): GalleryImage =
     GalleryImage(
-        url = AdaptiveImageQualitySelector.imageUrlFor(url, fullScreen = true),
+        url = AdaptiveImageQualitySelector.imageUrlFor(url, fullScreen = fullScreen, dataSaver = dataSaver),
         caption = altText,
         width = width.takeIf { it > 0 },
         height = height.takeIf { it > 0 },
+        fullUrl = AdaptiveImageQualitySelector.imageUrlFor(url, fullScreen = true, dataSaver = dataSaver),
     )
 
-fun MediaAttachment.playableVideoUrl(): String? {
-    val primary = videoUrl ?: hlsUrl ?: return null
-    val fallbacks = listOfNotNull(hlsUrl, videoUrl).filter { it != primary }
+fun MediaAttachment.playableVideoUrl(dataSaver: Boolean = false): String? {
+    val primary = if (dataSaver && dataSaverVideoUrl.isNotBlank()) {
+        dataSaverVideoUrl
+    } else {
+        videoUrl.ifBlank { dataSaverVideoUrl.ifBlank { hlsUrl.orEmpty() } }
+    }.takeIf { it.isNotBlank() } ?: return null
+    val fallbacks = listOfNotNull(videoUrl.takeIf { it.isNotBlank() }, dataSaverVideoUrl.takeIf { it.isNotBlank() }, hlsUrl)
+        .filter { it != primary }
+        .distinct()
     if (fallbacks.isNotEmpty()) VideoFallbacks.remember(primary, fallbacks)
     return primary
 }
 
 /** Opens a tweet's video or GIF attachment in the full-screen Media3 viewer. */
 fun openTweetVideo(nav: AppNavigator, tweet: Tweet, attachment: MediaAttachment, thumb: String? = null) {
-    val src = attachment.playableVideoUrl() ?: return
-    val download = attachment.videoUrl ?: src
+    val dataSaver = app.settings.value.dataSaver
+    val src = attachment.playableVideoUrl(dataSaver) ?: return
+    val download = attachment.videoUrl.ifBlank { src }
     nav.openVideo(
         url = src,
         title = "@${tweet.author.handle}",
@@ -219,7 +228,7 @@ fun GalleryM3Carousel(
                     .mediaSource(revealKey?.let { "$it#$i" }, RoundedCornerShape(corner(24.dp)), inner = { carouselItemDrawInfo.maskRect })
                     .maskClip(RoundedCornerShape(corner(24.dp)))
                     .background(cs.surfaceContainerHighest)
-                    .clickable { nav.openGallery(images, title, i, source = revealKey) },
+                    .clickable { nav.openGallery(images.map { it.copy(url = it.fullUrl) }, title, i, source = revealKey) },
                 contentAlignment = Alignment.Center,
             ) {
                 AsyncImage(
@@ -274,7 +283,7 @@ fun GalleryCarousel(
         HorizontalPager(pager, Modifier.fillMaxSize(), key = { it }) { i ->
             var failed by remember { mutableStateOf(false) }
             Box(
-                Modifier.fillMaxSize().background(cs.surfaceContainerHighest).clickable { nav.openGallery(images, title, i, source = revealKey) },
+                Modifier.fillMaxSize().background(cs.surfaceContainerHighest).clickable { nav.openGallery(images.map { it.copy(url = it.fullUrl) }, title, i, source = revealKey) },
                 contentAlignment = Alignment.Center,
             ) {
                 AsyncImage(

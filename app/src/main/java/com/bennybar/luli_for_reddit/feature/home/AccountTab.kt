@@ -186,6 +186,7 @@ fun AccountTab(bottomBarSpace: Dp) {
                     AccountMenuRow("Communities", Icons.Rounded.Groups, "menu_communities") { nav.push(Route.Communities) }
                     AccountMenuRow("Daily Digest", Icons.Rounded.Newspaper, "menu_digest") { nav.push(Route.Digest) }
                     AccountMenuRow("AI Summaries", Icons.Rounded.AutoAwesome, "menu_summaries") { nav.push(Route.Summaries) }
+                    AccountMenuRow("Browse Media", Icons.Rounded.Newspaper, "menu_media_browser") { nav.push(Route.MediaBrowser("home_mix")) }
                     AccountMenuRow("Saved Offline", Icons.Rounded.OfflinePin, "menu_offline") { nav.push(Route.Offline) }
                     AccountMenuRow("Reading History", Icons.Rounded.History, "menu_history") { nav.push(Route.History) }
                     AccountMenuRow("Drafts", Icons.Rounded.Drafts, "menu_drafts") { nav.push(Route.Drafts) }

@@ -1,0 +1,268 @@
+package com.bennybar.luli_for_reddit.feature.feed
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.pager.VerticalPager
+import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.outlined.BookmarkBorder
+import androidx.compose.material.icons.outlined.ChatBubbleOutline
+import androidx.compose.material.icons.outlined.FavoriteBorder
+import androidx.compose.material.icons.rounded.Bookmark
+import androidx.compose.material.icons.rounded.Favorite
+import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Share
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import coil3.compose.AsyncImage
+import com.bennybar.luli_for_reddit.app
+import com.bennybar.luli_for_reddit.core.formatCount
+import com.bennybar.luli_for_reddit.core.net.AdaptiveImageQualitySelector
+import com.bennybar.luli_for_reddit.model.MediaType
+import com.bennybar.luli_for_reddit.model.Tweet
+import com.bennybar.luli_for_reddit.nav.LocalNavigator
+import com.bennybar.luli_for_reddit.settings.BrowseMediaKind
+import kotlinx.coroutines.launch
+
+/**
+ * Full-screen swipeable Media Browser (ported from Ilay for Reddit's `MediaBrowser.kt`,
+ * adapted to X media tweets with All / Images / Videos & GIFs filtering).
+ */
+@Composable
+fun MediaBrowserScreen(feedKey: String = "home") {
+    val nav = LocalNavigator.current
+    val scope = rememberCoroutineScope()
+    val settings by app.settings.state.collectAsStateWithLifecycle()
+    val overrides by app.tweetOverrides.state.collectAsStateWithLifecycle()
+    val kind = settings.browseMediaKind
+
+    var items by remember(feedKey) { mutableStateOf<List<Tweet>>(emptyList()) }
+    var loading by remember(feedKey) { mutableStateOf(true) }
+    var error by remember(feedKey) { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(feedKey) {
+        loading = true
+        error = null
+        val cached = app.feed.controller(feedKey) { app.repository.homeTimeline(forYou = true, cursor = it) }.state.value.tweets
+            .filter { it.media.isNotEmpty() }
+        if (cached.isNotEmpty()) {
+            items = cached
+            loading = false
+        } else {
+            runCatching { app.repository.homeTimeline(forYou = true, cursor = null).tweets.filter { it.media.isNotEmpty() } }
+                .onSuccess { items = it }
+                .onFailure { error = it.message ?: "Couldn't load media" }
+            loading = false
+        }
+    }
+
+    val filtered = remember(items, kind, overrides) {
+        items
+            .filter { overrides[it.id]?.deleted != true }
+            .filter { t ->
+                when (kind) {
+                    BrowseMediaKind.ALL -> t.media.isNotEmpty()
+                    BrowseMediaKind.IMAGES -> t.media.any { it.type == MediaType.PHOTO }
+                    BrowseMediaKind.VIDEOS -> t.media.any { it.type == MediaType.VIDEO || it.type == MediaType.GIF }
+                }
+            }
+    }
+
+    Box(Modifier.fillMaxSize().background(Color.Black)) {
+        when {
+            loading -> CircularProgressIndicator(Modifier.align(Alignment.Center), color = Color.White)
+            error != null -> Text(error!!, color = Color.White, modifier = Modifier.align(Alignment.Center).padding(24.dp))
+            filtered.isEmpty() -> Text("No matching media posts found.", color = Color.White.copy(alpha = 0.78f), modifier = Modifier.align(Alignment.Center))
+            else -> {
+                val pager = rememberPagerState(pageCount = { filtered.size })
+                VerticalPager(state = pager, modifier = Modifier.fillMaxSize()) { page ->
+                    val raw = filtered[page]
+                    val tweet = remember(raw, overrides) { app.tweetOverrides.apply(raw) }
+                    val media = tweet.media.first()
+                    val isVideo = media.type == MediaType.VIDEO || media.type == MediaType.GIF
+                    val imgUrl = AdaptiveImageQualitySelector.imageUrlFor(
+                        media.previewUrl.ifBlank { media.url },
+                        fullScreen = true,
+                        dataSaver = settings.dataSaver,
+                    )
+                    Box(
+                        Modifier
+                            .fillMaxSize()
+                            .clickable { nav.openTweetMedia(tweet, 0) },
+                    ) {
+                        AsyncImage(
+                            model = imgUrl,
+                            contentDescription = media.altText.ifBlank { "Media post" },
+                            contentScale = ContentScale.Fit,
+                            modifier = Modifier.fillMaxSize(),
+                        )
+                        if (isVideo) {
+                            Box(
+                                Modifier
+                                    .align(Alignment.Center)
+                                    .size(64.dp)
+                                    .clip(CircleShape)
+                                    .background(Color.Black.copy(alpha = 0.58f)),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(Icons.Rounded.PlayArrow, "Play", tint = Color.White, modifier = Modifier.size(38.dp))
+                            }
+                        }
+
+                        // Bottom gradient metadata & quick actions
+                        Box(
+                            Modifier
+                                .align(Alignment.BottomCenter)
+                                .fillMaxWidth()
+                                .background(Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = 0.85f))))
+                                .navigationBarsPadding()
+                                .padding(horizontal = 16.dp, vertical = 14.dp),
+                        ) {
+                            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Bottom) {
+                                Column(
+                                    Modifier
+                                        .weight(1f)
+                                        .clickable { nav.openTweet(tweet) },
+                                ) {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        XAvatar(tweet.author, size = 32.dp) { nav.openUser(tweet.author.handle) }
+                                        Spacer(Modifier.width(8.dp))
+                                        Text(
+                                            "@${tweet.author.handle}",
+                                            color = Color.White,
+                                            style = MaterialTheme.typography.titleSmall,
+                                            fontWeight = FontWeight.Bold,
+                                        )
+                                    }
+                                    if (tweet.text.isNotBlank()) {
+                                        Spacer(Modifier.height(6.dp))
+                                        Text(
+                                            tweet.text,
+                                            color = Color.White.copy(alpha = 0.92f),
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            maxLines = 3,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                }
+                                Spacer(Modifier.width(12.dp))
+                                Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    MediaOverlayAction(
+                                        icon = if (tweet.viewerState.liked) Icons.Rounded.Favorite else Icons.Outlined.FavoriteBorder,
+                                        label = if (tweet.metrics.likes > 0) formatCount(tweet.metrics.likes.toInt()) else null,
+                                        tint = if (tweet.viewerState.liked) Color(0xFFFF4D6D) else Color.White,
+                                    ) {
+                                        val next = !tweet.viewerState.liked
+                                        app.tweetOverrides.setLiked(tweet, next)
+                                        scope.launch { runCatching { app.repository.setLike(tweet.id, next) } }
+                                    }
+                                    MediaOverlayAction(
+                                        icon = Icons.Outlined.ChatBubbleOutline,
+                                        label = if (tweet.metrics.replies > 0) formatCount(tweet.metrics.replies.toInt()) else null,
+                                    ) { nav.openTweet(tweet) }
+                                    MediaOverlayAction(
+                                        icon = if (tweet.viewerState.bookmarked) Icons.Rounded.Bookmark else Icons.Outlined.BookmarkBorder,
+                                        tint = if (tweet.viewerState.bookmarked) Color(0xFFFFD166) else Color.White,
+                                    ) {
+                                        val next = !tweet.viewerState.bookmarked
+                                        app.tweetOverrides.setBookmarked(tweet, next)
+                                        scope.launch { runCatching { app.repository.setBookmark(tweet.id, next) } }
+                                    }
+                                    MediaOverlayAction(icon = Icons.Rounded.Share) {
+                                        nav.share(tweet.permalink, "@${tweet.author.handle}")
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Top overlay bar with back button & media kind chips
+        Row(
+            Modifier
+                .align(Alignment.TopCenter)
+                .fillMaxWidth()
+                .background(Brush.verticalGradient(listOf(Color.Black.copy(alpha = 0.65f), Color.Transparent)))
+                .statusBarsPadding()
+                .padding(horizontal = 8.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            IconButton(onClick = { nav.pop() }) {
+                Icon(Icons.AutoMirrored.Rounded.ArrowBack, "Back", tint = Color.White)
+            }
+            BrowseMediaKind.entries.forEach { k ->
+                FilterChip(
+                    selected = kind == k,
+                    onClick = { app.settings.setBrowseMediaKind(k) },
+                    label = { Text(k.label, style = MaterialTheme.typography.labelSmall) },
+                    colors = FilterChipDefaults.filterChipColors(
+                        selectedContainerColor = Color.White,
+                        selectedLabelColor = Color.Black,
+                        containerColor = Color.Black.copy(alpha = 0.45f),
+                        labelColor = Color.White,
+                    ),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun MediaOverlayAction(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    label: String? = null,
+    tint: Color = Color.White,
+    onClick: () -> Unit,
+) {
+    Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.clickable(onClick = onClick)) {
+        Box(
+            Modifier.size(42.dp).clip(CircleShape).background(Color.Black.copy(alpha = 0.45f)),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(icon, null, tint = tint, modifier = Modifier.size(22.dp))
+        }
+        if (!label.isNullOrBlank()) {
+            Text(label, color = Color.White, style = MaterialTheme.typography.labelSmall)
+        }
+    }
+}

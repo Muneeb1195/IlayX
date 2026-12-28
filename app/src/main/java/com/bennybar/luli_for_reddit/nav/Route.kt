@@ -46,13 +46,14 @@ sealed interface Route {
     @Serializable data class Inbox(val initialTab: Int = 0) : Route
     @Serializable data class DmThread(val conversationId: String, val title: String) : Route
 
-    /** Bookmarks, Reading History, Offline Read Later, Drafts, Daily Digest, AI Summaries. */
+    /** Bookmarks, Reading History, Offline Read Later, Drafts, Daily Digest, AI Summaries, Browse Media. */
     @Serializable data object Bookmarks : Route
     @Serializable data object History : Route
     @Serializable data object Offline : Route
     @Serializable data object Drafts : Route
     @Serializable data object Digest : Route
     @Serializable data object Summaries : Route
+    @Serializable data class MediaBrowser(val feedKey: String = "home_mix") : Route
 
     /** Settings & sub-screens. */
     @Serializable data object Settings : Route

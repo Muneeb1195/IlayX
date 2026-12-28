@@ -8,16 +8,30 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.PlayCircleOutline
+import androidx.compose.material.icons.outlined.VideoLibrary
+import androidx.compose.material.icons.rounded.DarkMode
+import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material.icons.rounded.VisibilityOff
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import com.bennybar.luli_for_reddit.feature.feed.MenuGroup
+import com.bennybar.luli_for_reddit.feature.feed.MenuLabel
+import com.bennybar.luli_for_reddit.settings.PostDisplay
+import com.bennybar.luli_for_reddit.settings.ThemeMode
+import com.bennybar.luli_for_reddit.ui.Overlays
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -120,8 +134,8 @@ fun FrontpageTab(bottomBarSpace: Dp) {
                     IconButton(onClick = { nav.openSearch() }, modifier = Modifier.testTag("home_search_button")) {
                         Icon(Icons.Rounded.Search, "Search X")
                     }
-                    IconButton(onClick = { nav.push(Route.Settings) }, modifier = Modifier.testTag("home_settings_button")) {
-                        Icon(Icons.Rounded.Settings, "Settings")
+                    IconButton(onClick = { showHomeQuickMenu(nav) }, modifier = Modifier.testTag("home_menu_button")) {
+                        Icon(Icons.Rounded.MoreVert, "Quick menu")
                     }
                 },
             )
@@ -163,14 +177,63 @@ fun FrontpageTab(bottomBarSpace: Dp) {
                 onSearch = { nav.openSearch() },
                 onTop = { scope.launch { listState.animateScrollToItem(0) } },
                 onRefresh = { controller.refresh() },
-                onHideRead = {},
-                onBrowseMedia = {},
+                onHideRead = {
+                    val next = !settings.hideReadPosts
+                    app.settings.setHideReadPosts(next)
+                    nav.showSnackbar(if (next) "Hiding read posts" else "Showing all posts")
+                },
+                onBrowseMedia = { nav.push(Route.MediaBrowser("home_mix")) },
                 modifier = Modifier
                     .align(Alignment.BottomEnd)
                     .navigationBarsPadding()
                     .padding(end = 18.dp, bottom = bottomBarSpace - 6.dp)
                     .testTag("home_compose_fab"),
             )
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+private fun showHomeQuickMenu(nav: com.bennybar.luli_for_reddit.nav.AppNavigator) {
+    app.scope.launch {
+        Overlays.show<Unit> { done ->
+            ModalBottomSheet(onDismissRequest = { done(null) }) {
+                val s by app.settings.state.collectAsStateWithLifecycle()
+                Column(Modifier.fillMaxWidth().navigationBarsPadding().padding(bottom = 14.dp)) {
+                    MenuLabel("Quick actions")
+                    MenuGroup {
+                        item("Browse media", Icons.Outlined.VideoLibrary) {
+                            done(null)
+                            nav.push(Route.MediaBrowser("home_mix"))
+                        }
+                        item("Autoplay media", Icons.Outlined.PlayCircleOutline, trailing = {
+                            Switch(checked = s.autoplayMedia, onCheckedChange = { app.settings.setAutoplayMedia(it) })
+                        }) { app.settings.setAutoplayMedia(!s.autoplayMedia) }
+                        item("Dark mode", Icons.Rounded.DarkMode, trailing = {
+                            Switch(
+                                checked = s.themeMode == ThemeMode.DARK,
+                                onCheckedChange = { app.settings.setThemeMode(if (it) ThemeMode.DARK else ThemeMode.SYSTEM) },
+                            )
+                        }) { app.settings.setThemeMode(if (s.themeMode == ThemeMode.DARK) ThemeMode.SYSTEM else ThemeMode.DARK) }
+                        item("Hide read posts", Icons.Rounded.VisibilityOff, trailing = {
+                            Switch(checked = s.hideReadPosts, onCheckedChange = { app.settings.setHideReadPosts(it) })
+                        }) { app.settings.setHideReadPosts(!s.hideReadPosts) }
+                        item("Settings", Icons.Rounded.Settings) {
+                            done(null)
+                            nav.push(Route.Settings)
+                        }
+                    }
+                    MenuLabel("Layout")
+                    MenuGroup {
+                        PostDisplay.entries.forEach { d ->
+                            item(d.label, d.icon, selected = s.postDisplay == d) {
+                                app.settings.setPostDisplay(d)
+                                done(null)
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
 }

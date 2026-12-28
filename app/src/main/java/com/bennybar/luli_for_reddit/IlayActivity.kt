@@ -79,6 +79,7 @@ import com.bennybar.luli_for_reddit.feature.feed.BookmarksScreen
 import com.bennybar.luli_for_reddit.feature.feed.CommunitiesScreen
 import com.bennybar.luli_for_reddit.feature.feed.CommunityFeedScreen
 import com.bennybar.luli_for_reddit.feature.feed.HistoryScreen
+import com.bennybar.luli_for_reddit.feature.feed.MediaBrowserScreen
 import com.bennybar.luli_for_reddit.feature.feed.ListFeedScreen
 import com.bennybar.luli_for_reddit.feature.feed.ListsScreen
 import com.bennybar.luli_for_reddit.feature.feed.OfflineScreen
@@ -344,6 +345,9 @@ private fun AppRoot(pendingLink: MutableStateFlow<Uri?>) {
                             screen<Route.Drafts> { DraftsScreen() }
                             screen<Route.Digest> { DigestScreen() }
                             screen<Route.Summaries> { SummariesScreen() }
+                            screen<Route.MediaBrowser> {
+                                MediaBrowserScreen(it.toRoute<Route.MediaBrowser>().feedKey)
+                            }
                             screen<Route.Settings> { SettingsScreen() }
                             screen<Route.ThemeColors> { ThemeColorsScreen() }
                             screen<Route.ContentFilters> { ContentFiltersScreen() }

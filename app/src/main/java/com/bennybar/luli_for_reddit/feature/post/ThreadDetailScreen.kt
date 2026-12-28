@@ -80,7 +80,24 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.bennybar.luli_for_reddit.app
 import com.bennybar.luli_for_reddit.core.formatCount
 import com.bennybar.luli_for_reddit.core.relativeTime
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.focusable
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.material.icons.rounded.Share
+import androidx.compose.material.icons.rounded.Translate
+import androidx.compose.material.icons.rounded.UnfoldLess
+import androidx.compose.material3.FabPosition
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import com.bennybar.luli_for_reddit.feature.feed.BloomTopBar
+import com.bennybar.luli_for_reddit.feature.feed.MenuGroup
 import com.bennybar.luli_for_reddit.feature.feed.SwipeActions
 import com.bennybar.luli_for_reddit.feature.feed.SwipeSpec
 import com.bennybar.luli_for_reddit.feature.feed.TweetCard
@@ -93,7 +110,11 @@ import com.bennybar.luli_for_reddit.model.ThreadConversation
 import com.bennybar.luli_for_reddit.model.Tweet
 import com.bennybar.luli_for_reddit.nav.LocalNavigator
 import com.bennybar.luli_for_reddit.nav.NavCache
+import com.bennybar.luli_for_reddit.settings.SwipeAction
+import com.bennybar.luli_for_reddit.settings.ThreadFabPosition
+import com.bennybar.luli_for_reddit.settings.commentsCalm
 import com.bennybar.luli_for_reddit.ui.ErrorView
+import com.bennybar.luli_for_reddit.ui.Overlays
 import com.bennybar.luli_for_reddit.ui.theme.LocalActionColors
 import com.bennybar.luli_for_reddit.ui.theme.corner
 import kotlinx.coroutines.launch
@@ -243,7 +264,39 @@ fun ThreadDetailScreen(tweetId: String, authorHandle: String = "") {
         scope.launch { listState.animateScrollToItem(target) }
     }
 
+    val settings by app.settings.state.collectAsStateWithLifecycle()
+    val focusRequester = remember { FocusRequester() }
+    LaunchedEffect(thread?.replyBranches) {
+        if (settings.collapseTopLevel && collapsedIds.isEmpty()) {
+            val topIds = thread?.replyBranches.orEmpty().mapNotNull { it.tweets.firstOrNull()?.id }.toSet()
+            if (topIds.isNotEmpty()) collapsedIds = topIds
+        }
+    }
+    LaunchedEffect(settings.volumeKeyNavigation) {
+        if (settings.volumeKeyNavigation) runCatching { focusRequester.requestFocus() }
+    }
+
+    val fabVisible = activeTab == 0 && flatNodes.size > 3 && quickReply.isEmpty() &&
+        (!settings.threadButtonsHideOnScroll || !listState.isScrollInProgress)
+    val fabPos = when (settings.threadFabPosition) {
+        ThreadFabPosition.LEFT -> FabPosition.Start
+        ThreadFabPosition.MIDDLE -> FabPosition.Center
+        ThreadFabPosition.RIGHT -> FabPosition.End
+    }
+
     Scaffold(
+        modifier = Modifier
+            .focusRequester(focusRequester)
+            .focusable()
+            .onPreviewKeyEvent { ev ->
+                if (!settings.volumeKeyNavigation || ev.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                when (ev.key) {
+                    Key.VolumeDown -> { jumpBranch(forward = true); true }
+                    Key.VolumeUp -> { jumpBranch(forward = false); true }
+                    else -> false
+                }
+            },
+        floatingActionButtonPosition = fabPos,
         topBar = {
             BloomTopBar(
                 title = "Post",
@@ -267,7 +320,7 @@ fun ThreadDetailScreen(tweetId: String, authorHandle: String = "") {
         },
         floatingActionButton = {
             AnimatedVisibility(
-                visible = activeTab == 0 && flatNodes.size > 3 && quickReply.isEmpty(),
+                visible = fabVisible,
                 enter = scaleIn() + fadeIn(),
                 exit = scaleOut() + fadeOut(),
             ) {
@@ -493,6 +546,7 @@ fun ThreadDetailScreen(tweetId: String, authorHandle: String = "") {
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class, androidx.compose.material3.ExperimentalMaterial3Api::class)
 @Composable
 private fun ConnectedReplyRow(
     node: ReplyNode,
@@ -505,10 +559,13 @@ private fun ConnectedReplyRow(
     val cs = MaterialTheme.colorScheme
     val actions = LocalActionColors.current
     val scope = rememberCoroutineScope()
+    val settings by app.settings.state.collectAsStateWithLifecycle()
     val overrides by app.tweetOverrides.state.collectAsStateWithLifecycle()
     val tweet = remember(node.tweet, overrides) { app.tweetOverrides.apply(node.tweet) }
 
-    val outerRadius = corner(20.dp)
+    val commentCornerFactor = settings.commentCornerRoundness.factor
+    val outerRadius = (20f * commentCornerFactor).dp
+    val calmComments = settings.commentsCalm
     val shape = RoundedCornerShape(
         topStart = if (node.isFirstInBranch) outerRadius else 0.dp,
         topEnd = if (node.isFirstInBranch) outerRadius else 0.dp,
@@ -516,15 +573,48 @@ private fun ConnectedReplyRow(
         bottomEnd = if (node.isLastInBranch) outerRadius else 0.dp,
     )
     val railColor = DEPTH_RAIL_COLORS[node.depth % DEPTH_RAIL_COLORS.size].copy(alpha = 0.55f)
+    val rowBg = if (calmComments) cs.surface else cs.surfaceContainerLow
+
+    val openReplyMenu: () -> Unit = {
+        app.scope.launch {
+            Overlays.show<Unit> { done ->
+                ModalBottomSheet(onDismissRequest = { done(null) }) {
+                    Column(Modifier.fillMaxWidth().navigationBarsPadding().padding(bottom = 14.dp)) {
+                        MenuGroup {
+                            item("Reply", Icons.AutoMirrored.Rounded.Reply) {
+                                done(null)
+                                nav.openComposer(replyToTweetId = tweet.id, replyToHandle = tweet.author.handle)
+                            }
+                            item(if (node.isCollapsed) "Expand replies" else "Collapse replies", Icons.Rounded.UnfoldLess) {
+                                done(null)
+                                onToggleCollapse()
+                            }
+                            item("Share as image", Icons.Rounded.Share) {
+                                done(null)
+                                shareTweetAsImage(tweet)
+                            }
+                            item("Open reply as thread", Icons.Rounded.QuestionAnswer) {
+                                done(null)
+                                nav.openTweet(tweet)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
 
     val rowContent: @Composable () -> Unit = {
         Surface(
             shape = shape,
-            color = cs.surfaceContainerLow,
+            color = rowBg,
             modifier = Modifier
                 .fillMaxWidth()
                 .animateContentSize()
-                .clickable { onToggleCollapse() }
+                .combinedClickable(
+                    onClick = { if (settings.tapToCollapse) onToggleCollapse() else nav.openTweet(tweet) },
+                    onLongClick = openReplyMenu,
+                )
                 .testTag("reply_node_${tweet.id}"),
         ) {
             Column {
@@ -534,27 +624,36 @@ private fun ConnectedReplyRow(
                         .height(IntrinsicSize.Min)
                         .padding(start = 12.dp, end = 12.dp, top = 10.dp, bottom = if (node.isLastInBranch) 12.dp else 6.dp),
                 ) {
-                    // Avatar column + continuous vertical thread rail
-                    Column(
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        modifier = Modifier.width(34.dp).fillMaxHeight(),
-                    ) {
-                        XAvatar(
-                            user = tweet.author,
-                            size = 32.dp,
-                            onClick = { nav.openUser(tweet.author.handle) },
-                        )
-                        if (!node.isLastInBranch || node.hiddenChildCount > 0) {
-                            Spacer(Modifier.height(4.dp))
-                            Box(
-                                Modifier
-                                    .width(2.dp)
-                                    .weight(1f)
-                                    .background(railColor),
+                    if (settings.commentAvatars) {
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            modifier = Modifier.width(34.dp).fillMaxHeight(),
+                        ) {
+                            XAvatar(
+                                user = tweet.author,
+                                size = 32.dp,
+                                onClick = { nav.openUser(tweet.author.handle) },
                             )
+                            if (!node.isLastInBranch || node.hiddenChildCount > 0) {
+                                Spacer(Modifier.height(4.dp))
+                                Box(
+                                    Modifier
+                                        .width(2.dp)
+                                        .weight(1f)
+                                        .background(railColor),
+                                )
+                            }
                         }
+                        Spacer(Modifier.width(10.dp))
+                    } else if (!node.isLastInBranch || node.hiddenChildCount > 0) {
+                        Box(
+                            Modifier
+                                .width(2.dp)
+                                .fillMaxHeight()
+                                .background(railColor),
+                        )
+                        Spacer(Modifier.width(10.dp))
                     }
-                    Spacer(Modifier.width(10.dp))
                     Column(Modifier.weight(1f)) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Text(
@@ -602,7 +701,10 @@ private fun ConnectedReplyRow(
                                 Spacer(Modifier.height(4.dp))
                                 TweetRichText(
                                     text = tweet.text,
-                                    style = MaterialTheme.typography.bodyMedium.copy(lineHeight = 20.sp),
+                                    style = MaterialTheme.typography.bodyMedium.copy(
+                                        fontSize = (14.5f * settings.commentTextScale).sp,
+                                        lineHeight = (20f * settings.commentTextScale).sp,
+                                    ),
                                     onMentionClick = { nav.openUser(it) },
                                     onHashtagClick = { nav.openSearch(it) },
                                     onUrlClick = { nav.openLink(it) },
@@ -687,8 +789,9 @@ private fun ConnectedReplyRow(
         }
     }
 
-    SwipeActions(
-        start = SwipeSpec(
+    fun swipeSpecFor(action: SwipeAction): SwipeSpec? = when (action) {
+        SwipeAction.NONE -> null
+        SwipeAction.LIKE -> SwipeSpec(
             icon = if (tweet.viewerState.liked) Icons.Rounded.Favorite else Icons.Outlined.FavoriteBorder,
             color = actions.like,
             onTrigger = {
@@ -696,15 +799,52 @@ private fun ConnectedReplyRow(
                 app.tweetOverrides.setLiked(tweet, target)
                 scope.launch { runCatching { app.repository.setLike(tweet.id, target) } }
             },
-        ),
-        end = SwipeSpec(
+        )
+        SwipeAction.REPOST -> SwipeSpec(
+            icon = Icons.Rounded.Repeat,
+            color = actions.repost,
+            onTrigger = {
+                val target = !tweet.viewerState.reposted
+                app.tweetOverrides.setReposted(tweet, target)
+                scope.launch { runCatching { app.repository.setRepost(tweet.id, target) } }
+            },
+        )
+        SwipeAction.BOOKMARK -> SwipeSpec(
+            icon = if (tweet.viewerState.bookmarked) Icons.Rounded.Bookmark else Icons.Outlined.BookmarkBorder,
+            color = actions.bookmark,
+            onTrigger = {
+                val target = !tweet.viewerState.bookmarked
+                app.tweetOverrides.setBookmarked(tweet, target)
+                scope.launch { runCatching { app.repository.setBookmark(tweet.id, target) } }
+            },
+        )
+        SwipeAction.REPLY -> SwipeSpec(
             icon = Icons.AutoMirrored.Rounded.Reply,
             color = cs.primary,
             onTrigger = { nav.openComposer(replyToTweetId = tweet.id, replyToHandle = tweet.author.handle) },
-        ),
-        corner = if (node.isFirstInBranch && node.isLastInBranch) outerRadius else 0.dp,
-    ) {
+        )
+        SwipeAction.COLLAPSE -> SwipeSpec(
+            icon = Icons.Rounded.UnfoldLess,
+            color = cs.secondary,
+            onTrigger = onToggleCollapse,
+        )
+        SwipeAction.TRANSLATE -> SwipeSpec(
+            icon = Icons.Rounded.Translate,
+            color = cs.tertiary,
+            onTrigger = openReplyMenu,
+        )
+    }
+
+    if (!settings.swipeActionsEnabled) {
         rowContent()
+    } else {
+        SwipeActions(
+            start = swipeSpecFor(settings.swipeCommentStart),
+            end = swipeSpecFor(settings.swipeCommentEnd),
+            corner = if (node.isFirstInBranch && node.isLastInBranch) outerRadius else 0.dp,
+        ) {
+            rowContent()
+        }
     }
 }
 

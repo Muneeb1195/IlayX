@@ -321,7 +321,13 @@ fun ComposerScreen(
                     unfocusedIndicatorColor = Color.Transparent,
                 ),
                 textStyle = MaterialTheme.typography.bodyLarge,
-                modifier = Modifier.fillMaxWidth().heightIn(min = 160.dp).testTag("composer_text_input"),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 160.dp)
+                    .receiveKeyboardMedia { uri ->
+                        if (pickedUris.size < 4) pickedUris.add(uri)
+                    }
+                    .testTag("composer_text_input"),
             )
 
             if (pickedUris.isNotEmpty()) {

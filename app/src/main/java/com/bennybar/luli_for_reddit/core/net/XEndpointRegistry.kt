@@ -20,6 +20,7 @@ data class ResolvedXEndpoint(
     val operationName: String,
     val queryId: String,
     val featuresJson: String,
+    val httpMethod: String? = null,
 )
 
 data class XEndpointDiagnostics(
@@ -51,6 +52,7 @@ class XEndpointRegistry(
 ) {
     private val queryIds = ConcurrentHashMap<String, String>()
     private val perOpFeatures = ConcurrentHashMap<String, String>()
+    private val perOpMethods = ConcurrentHashMap<String, String>()
     private val globalPatchedFlags = ConcurrentHashMap<String, Boolean>()
     private val refreshMutex = Mutex()
     @Volatile private var lastRefreshAttemptMs = 0L
@@ -73,6 +75,7 @@ class XEndpointRegistry(
             operationName = operationName,
             queryId = qid,
             featuresJson = mergedFeatures,
+            httpMethod = perOpMethods[operationName],
         )
     }
 
@@ -112,6 +115,9 @@ class XEndpointRegistry(
             }
             if (!cap.featuresJson.isNullOrBlank()) {
                 perOpFeatures[op] = cap.featuresJson
+            }
+            if (!cap.httpMethod.isNullOrBlank()) {
+                perOpMethods[op] = cap.httpMethod.uppercase()
             }
         }
         if (updated > 0) {
@@ -185,6 +191,7 @@ class XEndpointRegistry(
         operationName: String,
         cookieHeader: String?,
         contextHint: String? = null,
+        forceRefresh: Boolean = true,
     ): Boolean {
         val hintUrl = contextHint?.takeIf { it.startsWith("http://") || it.startsWith("https://") }
         val pageUrl = when (operationName) {
@@ -203,7 +210,7 @@ class XEndpointRegistry(
             -> hintUrl ?: "${XConstants.BASE_URL}/home"
             else -> "${XConstants.BASE_URL}/home"
         }
-        val cap = hiddenBrowser.sniffOperation(operationName, pageUrl, cookieHeader)
+        val cap = hiddenBrowser.sniffOperation(operationName, pageUrl, cookieHeader, forceRefresh = forceRefresh)
         val all = hiddenBrowser.capturedOperationsSnapshot()
         if (all.isNotEmpty()) recordCapturedOperations(all, source = "Headless WebView self-heal")
         return cap != null
@@ -243,7 +250,11 @@ class XEndpointRegistry(
      * Extracts `main.<hash>.js` and prioritizes webpack lazy chunks matching `api`, `endpoints.*`,
      * and the domain of [targetOperation] (e.g., `Bookmarks`, `Lists`, `Communities`, `Profile`).
      */
-    internal fun selectBundleUrlsFromHtml(html: String, targetOperation: String? = null, maxChunks: Int = 10): List<String> {
+    internal fun selectBundleUrlsFromHtml(
+        html: String,
+        targetOperation: String? = null,
+        maxChunks: Int = if (targetOperation != null) 16 else 10,
+    ): List<String> {
         val ordered = LinkedHashSet<String>()
         MAIN_SCRIPT_REGEX.findAll(html).forEach { ordered.add(it.value) }
 
@@ -283,9 +294,10 @@ class XEndpointRegistry(
             op.contains("list") -> listOf("list")
             op.contains("communit") -> listOf("communit")
             op.contains("like") || op.contains("highlight") || op.contains("usertweet") ||
-                op.contains("usermedia") || op.contains("userby") -> listOf("profile", "user", op)
+                op.contains("replies") || op.contains("usermedia") || op.contains("userby") ->
+                listOf("profile", "user", "replies", "tweet", op)
             op.contains("tweet") -> listOf("tweet", "detail")
-            op.contains("search") -> listOf("search", "explore")
+            op.contains("search") -> listOf("search", "explore", "timeline")
             else -> listOf(op)
         }
     }
@@ -340,6 +352,15 @@ class XEndpointRegistry(
                     if (v.isNotBlank()) perOpFeatures[k] = v
                 }
             }
+            prefs.getString(PREF_PER_OP_METHODS)?.let { raw ->
+                val obj = JSONObject(raw)
+                val keys = obj.keys()
+                while (keys.hasNext()) {
+                    val k = keys.next()
+                    val v = obj.optString(k)
+                    if (v.isNotBlank()) perOpMethods[k] = v.uppercase()
+                }
+            }
             val lastSync = prefs.getLong(PREF_LAST_SYNC) ?: 0L
             val source = prefs.getString(PREF_LAST_SOURCE) ?: "Bundled 2026 defaults"
             _diagnostics.value = XEndpointDiagnostics(
@@ -365,6 +386,10 @@ class XEndpointRegistry(
             val opFeatObj = JSONObject()
             perOpFeatures.forEach { (k, v) -> opFeatObj.put(k, v) }
             prefs.setString(PREF_PER_OP_FEATURES, opFeatObj.toString())
+
+            val opMethodObj = JSONObject()
+            perOpMethods.forEach { (k, v) -> opMethodObj.put(k, v) }
+            prefs.setString(PREF_PER_OP_METHODS, opMethodObj.toString())
         }
     }
 
@@ -389,6 +414,7 @@ class XEndpointRegistry(
         private const val PREF_QUERY_IDS = "x_endpoint_query_ids"
         private const val PREF_PATCHED_FLAGS = "x_endpoint_patched_flags"
         private const val PREF_PER_OP_FEATURES = "x_endpoint_per_op_features"
+        private const val PREF_PER_OP_METHODS = "x_endpoint_per_op_methods"
         private const val PREF_LAST_SYNC = "x_endpoint_last_sync_ms"
         private const val PREF_LAST_SOURCE = "x_endpoint_last_source"
 

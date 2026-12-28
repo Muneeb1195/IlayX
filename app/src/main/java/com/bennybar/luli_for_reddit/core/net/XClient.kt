@@ -802,10 +802,15 @@ class XClient(
             return@withContext Result.failure(XApiException.NotFoundOrInvalidTxId(operationName, 404))
         }
         val path = "/i/api/graphql/${resolved.queryId}/${resolved.operationName}"
-        val method = if (isPost) "POST" else "GET"
+        val usePost = when (resolved.httpMethod?.uppercase()) {
+            "POST" -> true
+            "GET" -> false
+            else -> isPost
+        }
+        val method = if (usePost) "POST" else "GET"
         val txId = txIdProvider.generate(method, path, activeAcct.cookieHeader)
 
-        val req = if (isPost) {
+        val req = if (usePost) {
             val featuresObj = runCatching { JSONObject(resolved.featuresJson) }.getOrElse { JSONObject() }
             val payload = JSONObject()
                 .put("variables", variables)
@@ -926,6 +931,7 @@ class XClient(
                             operationName = operationName,
                             cookieHeader = updatedAcct.cookieHeader,
                             contextHint = refererOverride,
+                            forceRefresh = true,
                         )
                     } else {
                         false

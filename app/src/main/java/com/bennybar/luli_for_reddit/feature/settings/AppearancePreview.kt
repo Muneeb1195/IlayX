@@ -18,7 +18,9 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.bennybar.luli_for_reddit.R
+import com.bennybar.luli_for_reddit.app
 import com.bennybar.luli_for_reddit.feature.feed.TweetCard
 import com.bennybar.luli_for_reddit.model.MediaAttachment
 import com.bennybar.luli_for_reddit.model.MediaType
@@ -27,6 +29,7 @@ import com.bennybar.luli_for_reddit.model.TweetMetrics
 import com.bennybar.luli_for_reddit.model.VerifiedType
 import com.bennybar.luli_for_reddit.model.ViewerState
 import com.bennybar.luli_for_reddit.model.XUser
+import com.bennybar.luli_for_reddit.settings.PostDisplay
 
 /**
  * Live, local-only, inert card preview inside Settings › Appearance — mirrors Ilay for Reddit's
@@ -62,6 +65,8 @@ fun AppearancePreview(modifier: Modifier = Modifier) {
         )
     }
 
+    val settings = app.settings.state.collectAsStateWithLifecycle().value
+    val isCompact = settings.postDisplay == PostDisplay.COMPACT
     Box(
         modifier
             .fillMaxWidth()
@@ -76,7 +81,7 @@ fun AppearancePreview(modifier: Modifier = Modifier) {
                     }
                 }
             }
-            .padding(vertical = 8.dp),
+            .padding(horizontal = if (isCompact) 0.dp else 8.dp, vertical = if (isCompact) 6.dp else 10.dp),
     ) {
         TweetCard(tweet = sample, onClick = {})
     }

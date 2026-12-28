@@ -2,6 +2,10 @@ package com.bennybar.luli_for_reddit.settings
 
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Reply
+import androidx.compose.material.icons.automirrored.rounded.ViewList
+import androidx.compose.material.icons.outlined.Spa
+import androidx.compose.material.icons.outlined.ViewAgenda
+import androidx.compose.material.icons.outlined.ViewDay
 import androidx.compose.material.icons.rounded.Block
 import androidx.compose.material.icons.rounded.Bookmark
 import androidx.compose.material.icons.rounded.CalendarViewDay
@@ -10,6 +14,7 @@ import androidx.compose.material.icons.rounded.Repeat
 import androidx.compose.material.icons.rounded.Spa
 import androidx.compose.material.icons.rounded.TableRows
 import androidx.compose.material.icons.rounded.Translate
+import androidx.compose.material.icons.rounded.UnfoldLess
 import androidx.compose.runtime.Immutable
 import androidx.compose.ui.graphics.vector.ImageVector
 import com.bennybar.luli_for_reddit.feature.post.SummaryPrompt
@@ -75,12 +80,51 @@ enum class HomeFab(val label: String) {
     REFRESH("Refresh"),
 }
 
-enum class PostDisplay(val label: String, val icon: ImageVector) {
-    CALM("Calm", Icons.Rounded.Spa),
-    CARD("Cards", Icons.Rounded.CalendarViewDay),
-    COMPACT("Compact", Icons.Rounded.TableRows);
+enum class BrowseMediaKind(val label: String) {
+    ALL("All media"),
+    IMAGES("Images"),
+    VIDEOS("Videos & GIFs"),
+}
 
-    val isCalm: Boolean get() = this == CALM
+enum class ThreadFabPosition(val label: String) {
+    LEFT("Left"),
+    MIDDLE("Middle"),
+    RIGHT("Right"),
+}
+
+enum class CommentStyle(val label: String) {
+    SAME("Same as posts"),
+    CARDS("Cards"),
+    CALM("Calm"),
+}
+
+enum class PostDisplay(val label: String, val icon: ImageVector) {
+    LARGE("Classic", Icons.Outlined.ViewAgenda),
+    CARD("Cards", Icons.Rounded.CalendarViewDay),
+    MINI("Mini cards", Icons.AutoMirrored.Rounded.ViewList),
+    CALM("Calm", Icons.Rounded.Spa),
+    CALM_CARDS("Calm cards", Icons.Outlined.Spa),
+    COMPACT("Compact", Icons.Rounded.TableRows),
+    COMPACT_CARDS("Compact cards", Icons.Outlined.ViewDay),
+    ;
+
+    val isCalm: Boolean get() = this == CALM || this == CALM_CARDS
+    val readToggleOnCard: Boolean get() = this == LARGE || this == CARD || this == MINI
+
+    companion object {
+        /** Parse from persisted enum name, falling back to legacy 3-item ordinal (0=CALM, 1=CARD, 2=COMPACT). */
+        fun fromStored(name: String?, legacyOrdinal: Int?): PostDisplay {
+            if (!name.isNullOrBlank()) {
+                entries.firstOrNull { it.name == name }?.let { return it }
+            }
+            return when (legacyOrdinal) {
+                0 -> CALM
+                1 -> CARD
+                2 -> COMPACT
+                else -> CALM
+            }
+        }
+    }
 }
 
 enum class SwipeAction(val key: String, val label: String, val icon: ImageVector) {
@@ -89,6 +133,7 @@ enum class SwipeAction(val key: String, val label: String, val icon: ImageVector
     REPOST("repost", "Repost", Icons.Rounded.Repeat),
     BOOKMARK("bookmark", "Bookmark", Icons.Rounded.Bookmark),
     REPLY("reply", "Reply", Icons.AutoMirrored.Rounded.Reply),
+    COLLAPSE("collapse", "Collapse", Icons.Rounded.UnfoldLess),
     TRANSLATE("translate", "Translate", Icons.Rounded.Translate);
 
     companion object {
@@ -112,6 +157,25 @@ data class Settings(
     val cornerRoundness: CornerRoundness = CornerRoundness.ROUND,
     val commentCornerRoundness: CornerRoundness = CornerRoundness.ROUND,
     val postDisplay: PostDisplay = PostDisplay.CALM,
+    val miniThumbLeft: Boolean = false,
+    val voteGlow: Boolean = true,
+    val postTextLines: Int = 0, // 0 = layout default
+    val postTitleWeight: Int = 0, // 0 = layout default, 1 = bold, 2 = regular
+    val markReadOnScroll: Boolean = false,
+    val hideReadPosts: Boolean = false,
+    val commentStyle: CommentStyle = CommentStyle.SAME,
+    val commentTextScale: Double = 1.0,
+    val commentAvatars: Boolean = true,
+    val tapToCollapse: Boolean = true,
+    val collapseTopLevel: Boolean = false,
+    val volumeKeyNavigation: Boolean = false,
+    val swipeCommentStart: SwipeAction = SwipeAction.LIKE,
+    val swipeCommentEnd: SwipeAction = SwipeAction.COLLAPSE,
+    val threadFabPosition: ThreadFabPosition = ThreadFabPosition.RIGHT,
+    val threadButtonsHideOnScroll: Boolean = true,
+    val browseMediaKind: BrowseMediaKind = BrowseMediaKind.ALL,
+    val checkUpdates: Boolean = true,
+    val installUpdatesInApp: Boolean = true,
     val headerHeight: HeaderHeight = HeaderHeight.MEDIUM,
     val inAppBrowser: Boolean = true,
     val dataSaver: Boolean = false,
@@ -162,6 +226,9 @@ data class Settings(
     val digestNotify: Boolean = false,
     val digestTime: Int = 480, // 08:00 local
     val digestLanguage: String? = null,
+    val digestOrder: Int = 0, // 0 default, 1 newest, 2 most popular
+    val digestShowRead: Boolean = false,
+    val digestSwipe: Boolean = true,
     // AI Summaries & Ask
     val aiModel: String = "gpt-5.4-mini",
     val aiSummaryStyle: Int = 1,
@@ -202,3 +269,10 @@ fun Settings.colorChoice(dark: Boolean): ColorChoice =
 
 val Settings.readDim: ReadDim
     get() = if (!dimRead) ReadDim.OFF else if (dimReadTextOnly) ReadDim.TEXT else ReadDim.CARD
+
+val Settings.commentsCalm: Boolean
+    get() = when (commentStyle) {
+        CommentStyle.SAME -> postDisplay.isCalm
+        CommentStyle.CALM -> true
+        CommentStyle.CARDS -> false
+    }

@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -204,8 +205,10 @@ fun UserProfileScreen(handle: String) {
             user != null && feedController != null -> {
                 val profile = user!!
                 val myId = app.session.session?.userId.orEmpty()
+                val profileListState = rememberLazyListState()
                 TweetListView(
                     controller = feedController,
+                    listState = profileListState,
                     modifier = Modifier.padding(pad),
                     contentPadding = PaddingValues(start = 12.dp, end = 12.dp, bottom = 24.dp),
                     emptyMessage = "No ${activeTab.label.lowercase()} to show.",
@@ -213,6 +216,7 @@ fun UserProfileScreen(handle: String) {
                         Column(Modifier.fillMaxWidth().padding(bottom = 10.dp)) {
                             ProfileHeaderCard(
                                 user = profile,
+                                listState = profileListState,
                                 isSelf = isSelf,
                                 following = following,
                                 onToggleFollow = {
@@ -259,6 +263,7 @@ fun UserProfileScreen(handle: String) {
 @Composable
 private fun ProfileHeaderCard(
     user: XUser,
+    listState: androidx.compose.foundation.lazy.LazyListState,
     isSelf: Boolean,
     following: Boolean,
     onToggleFollow: () -> Unit,
@@ -273,33 +278,13 @@ private fun ProfileHeaderCard(
         modifier = Modifier.fillMaxWidth(),
     ) {
         Column {
-            // Banner
-            Box(
-                Modifier
-                    .fillMaxWidth()
-                    .height(118.dp)
-                    .background(cs.primaryContainer),
-            ) {
-                if (!user.bannerUrl.isNullOrBlank()) {
-                    AsyncImage(
-                        model = user.bannerUrl,
-                        contentDescription = "Profile banner",
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier.fillMaxSize(),
-                    )
-                }
-            }
-            Column(Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
+            UserBannerHeader(user = user, listState = listState, onOpenAvatar = onOpenAvatar)
+            Column(Modifier.padding(horizontal = 16.dp, vertical = 10.dp)) {
                 Row(
                     Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
+                    horizontalArrangement = Arrangement.End,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    XAvatar(
-                        user = user,
-                        size = 68.dp,
-                        onClick = { user.avatarUrl?.let(onOpenAvatar) },
-                    )
                     if (!isSelf) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,

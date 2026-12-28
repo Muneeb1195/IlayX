@@ -342,4 +342,36 @@ class XProtocolTest {
         assertEquals("ilayforx", annotated.getStringAnnotations("mention", 0, annotated.length).firstOrNull()?.item?.removePrefix("@"))
         assertEquals("#Bloom", annotated.getStringAnnotations("hashtag", 0, annotated.length).firstOrNull()?.item)
     }
+
+    @Test
+    fun `AdaptiveImageQualitySelector respects usage slots and dataSaver`() {
+        val sel = com.bennybar.luli_for_reddit.core.net.AdaptiveImageQualitySelector
+        val base = "https://pbs.twimg.com/media/abc123.jpg"
+        assertTrue(sel.selectImageUrl(base, com.bennybar.luli_for_reddit.core.net.AdaptiveImageQualitySelector.Usage.THUMBNAIL, dataSaver = true).endsWith("name=thumb"))
+        assertTrue(sel.selectImageUrl(base, com.bennybar.luli_for_reddit.core.net.AdaptiveImageQualitySelector.Usage.THUMBNAIL, dataSaver = false).endsWith("name=small"))
+        assertTrue(sel.selectImageUrl(base, com.bennybar.luli_for_reddit.core.net.AdaptiveImageQualitySelector.Usage.FEED_CARD, dataSaver = true).endsWith("name=small"))
+        assertTrue(sel.selectImageUrl(base, com.bennybar.luli_for_reddit.core.net.AdaptiveImageQualitySelector.Usage.FEED_CARD, dataSaver = false).endsWith("name=medium"))
+        assertTrue(sel.selectImageUrl(base, com.bennybar.luli_for_reddit.core.net.AdaptiveImageQualitySelector.Usage.FULLSCREEN, dataSaver = true).endsWith("name=large"))
+        assertTrue(sel.selectImageUrl(base, com.bennybar.luli_for_reddit.core.net.AdaptiveImageQualitySelector.Usage.FULLSCREEN, dataSaver = false).endsWith("name=orig"))
+
+        val av = "https://pbs.twimg.com/profile_images/1/pic_normal.jpg"
+        assertTrue(sel.avatarUrl(av, highRes = false, dataSaver = true).contains("_bigger."))
+        assertTrue(sel.avatarUrl(av, highRes = false, dataSaver = false).contains("_200x200."))
+        assertTrue(sel.avatarUrl(av, highRes = true, dataSaver = false).contains("_400x400."))
+    }
+
+    @Test
+    fun `PostDisplay restores all 7 layouts and migrates legacy ordinals`() {
+        val pd = com.bennybar.luli_for_reddit.settings.PostDisplay.entries
+        assertEquals(7, pd.size)
+        assertEquals(com.bennybar.luli_for_reddit.settings.PostDisplay.CALM, com.bennybar.luli_for_reddit.settings.PostDisplay.fromStored(null, 0))
+        assertEquals(com.bennybar.luli_for_reddit.settings.PostDisplay.CARD, com.bennybar.luli_for_reddit.settings.PostDisplay.fromStored(null, 1))
+        assertEquals(com.bennybar.luli_for_reddit.settings.PostDisplay.COMPACT, com.bennybar.luli_for_reddit.settings.PostDisplay.fromStored(null, 2))
+        pd.forEach { layout ->
+            assertEquals(layout, com.bennybar.luli_for_reddit.settings.PostDisplay.fromStored(layout.name, 0))
+        }
+        assertTrue(com.bennybar.luli_for_reddit.settings.PostDisplay.CALM.isCalm)
+        assertTrue(com.bennybar.luli_for_reddit.settings.PostDisplay.CALM_CARDS.isCalm)
+        assertFalse(com.bennybar.luli_for_reddit.settings.PostDisplay.COMPACT_CARDS.isCalm)
+    }
 }

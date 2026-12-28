@@ -3,8 +3,10 @@ package com.bennybar.luli_for_reddit.feature.settings
 import android.Manifest
 import android.net.Uri
 import android.os.Build
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -20,37 +22,47 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Code
 import androidx.compose.material.icons.rounded.ColorLens
 import androidx.compose.material.icons.rounded.DeleteSweep
 import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.DynamicFeed
 import androidx.compose.material.icons.rounded.FilterAlt
 import androidx.compose.material.icons.rounded.HealthAndSafety
 import androidx.compose.material.icons.rounded.Info
-import androidx.compose.material.icons.rounded.Lock
-import androidx.compose.material.icons.rounded.Notifications
 import androidx.compose.material.icons.rounded.OpenInBrowser
+import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.Refresh
-import androidx.compose.material.icons.rounded.Save
+import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.SystemUpdate
-import androidx.compose.material.icons.rounded.Translate
+import androidx.compose.material.icons.rounded.TouchApp
+import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.Upload
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.ListItem
+import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SegmentedButton
+import androidx.compose.material3.SegmentedButtonDefaults
+import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
@@ -62,9 +74,12 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
@@ -73,19 +88,25 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.bennybar.luli_for_reddit.app
+import com.bennybar.luli_for_reddit.core.AppIcon
 import com.bennybar.luli_for_reddit.core.Backup
 import com.bennybar.luli_for_reddit.core.XConstants
 import com.bennybar.luli_for_reddit.core.net.GitHubReleaseChecker
 import com.bennybar.luli_for_reddit.core.relativeTime
+import com.bennybar.luli_for_reddit.feature.about.showWhatsNewSheet
+import com.bennybar.luli_for_reddit.feature.about.startInAppUpdate
 import com.bennybar.luli_for_reddit.feature.feed.BloomTopBar
 import com.bennybar.luli_for_reddit.feature.feed.collapsingHeader
 import com.bennybar.luli_for_reddit.feature.feed.rememberPageHeader
-import com.bennybar.luli_for_reddit.feature.post.validateAiBaseUrl
 import com.bennybar.luli_for_reddit.feature.inbox.InboxNotifications
+import com.bennybar.luli_for_reddit.feature.media.MediaFolderSettingRow
+import com.bennybar.luli_for_reddit.feature.post.validateAiBaseUrl
 import com.bennybar.luli_for_reddit.nav.LocalNavigator
 import com.bennybar.luli_for_reddit.nav.Route
 import com.bennybar.luli_for_reddit.settings.AppFont
 import com.bennybar.luli_for_reddit.settings.AutoplayMode
+import com.bennybar.luli_for_reddit.settings.BrowseMediaKind
+import com.bennybar.luli_for_reddit.settings.CommentStyle
 import com.bennybar.luli_for_reddit.settings.CornerRoundness
 import com.bennybar.luli_for_reddit.settings.HeaderHeight
 import com.bennybar.luli_for_reddit.settings.HomeFab
@@ -93,27 +114,43 @@ import com.bennybar.luli_for_reddit.settings.PostDisplay
 import com.bennybar.luli_for_reddit.settings.ReadDim
 import com.bennybar.luli_for_reddit.settings.SwipeAction
 import com.bennybar.luli_for_reddit.settings.ThemeMode
+import com.bennybar.luli_for_reddit.settings.ThreadFabPosition
 import com.bennybar.luli_for_reddit.settings.autoplayMode
 import com.bennybar.luli_for_reddit.settings.readDim
+import com.bennybar.luli_for_reddit.ui.AppIconPreview
+import com.bennybar.luli_for_reddit.ui.groupRowClip
 import kotlinx.coroutines.launch
 
+private enum class SettingsCategory(val title: String, val subtitle: String, val icon: ImageVector) {
+    APPEARANCE("Appearance", "Live preview, Calm / Cards / Compact, colors & fonts", Icons.Rounded.Palette),
+    FEED_MEDIA("Feed & Media", "Gallery carousel, autoplay, Data Saver & timelines", Icons.Rounded.DynamicFeed),
+    GESTURES("Gestures & Controls", "Swipe actions & floating action button", Icons.Rounded.TouchApp),
+    MIX_FILTERS("Ilay Mix & Filters", "On-device For You ranking & muted words/tags", Icons.Rounded.Tune),
+    NOTIF_AI("Notifications & AI", "Background alerts, AI summaries & translation", Icons.Rounded.AutoAwesome),
+    DATA_HEALTH("Data, Backup & X Health", "Endpoint diagnostics, backup & cache", Icons.Rounded.HealthAndSafety),
+    PRIVACY_ABOUT("Privacy & About", "App lock, updates & version info", Icons.Rounded.Info),
+}
+
 /**
- * Ilay for X Settings screen including the live X Connection & Endpoint Health diagnostics panel,
- * Bloom Material 3 appearance controls, media/autoplay settings, AI & Translation keys,
- * notifications, content filters, and security.
+ * Organized Bloom Settings Hub modeled on original Ilay for Reddit:
+ * a clean category list with tinted circular icons opening focused sub-pages.
  */
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SettingsScreen() {
     val nav = LocalNavigator.current
     val scope = rememberCoroutineScope()
-    val listState = rememberLazyListState()
-    val collapsing = rememberPageHeader(listState)
     val settings by app.settings.state.collectAsStateWithLifecycle()
     val diagnostics by app.endpointRegistry.diagnostics.collectAsStateWithLifecycle()
     val rateLimit by app.rateLimit.collectAsStateWithLifecycle()
 
-    var refreshingEndpoints by remember { mutableStateOf(false) }
+    var activeCategoryName by rememberSaveable { mutableStateOf<String?>(null) }
+    val activeCategory = activeCategoryName?.let { n -> SettingsCategory.entries.firstOrNull { it.name == n } }
+    var searchQuery by rememberSaveable { mutableStateOf("") }
     var showAiDialog by remember { mutableStateOf(false) }
+    var refreshingEndpoints by remember { mutableStateOf(false) }
+
+    BackHandler(enabled = activeCategory != null) { activeCategoryName = null }
 
     val exportBackupLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.CreateDocument("application/json"),
@@ -151,527 +188,681 @@ fun SettingsScreen() {
         }
     }
 
+    val hubListState = rememberLazyListState()
+    val hubCollapsing = rememberPageHeader(hubListState)
+    val subListState = rememberLazyListState()
+
     Scaffold(
-        topBar = { BloomTopBar("Settings", collapsing = collapsing) },
-        modifier = Modifier.collapsingHeader(collapsing),
+        topBar = {
+            if (activeCategory == null) {
+                BloomTopBar("Settings", collapsing = hubCollapsing)
+            } else {
+                BloomTopBar(
+                    title = activeCategory.title,
+                    navigation = {
+                        IconButton(onClick = { activeCategoryName = null }) {
+                            Icon(Icons.AutoMirrored.Rounded.ArrowBack, "Back to Settings")
+                        }
+                    },
+                )
+            }
+        },
+        modifier = if (activeCategory == null) Modifier.collapsingHeader(hubCollapsing) else Modifier,
     ) { pad ->
-        LazyColumn(
-            state = listState,
-            contentPadding = PaddingValues(14.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-            modifier = Modifier.fillMaxSize().padding(pad),
-        ) {
-            // 1. X Connection & Endpoint Health
-            item(key = "x_health") {
-                Surface(
-                    shape = RoundedCornerShape(24.dp),
-                    color = MaterialTheme.colorScheme.surfaceContainerLow,
-                    modifier = Modifier.fillMaxWidth().testTag("settings_x_health_card"),
-                ) {
-                    Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Icon(Icons.Rounded.HealthAndSafety, null, tint = MaterialTheme.colorScheme.primary)
-                            Text("X Connection & Endpoint Health", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                        }
-                        Text(
-                            buildString {
-                                append("Direct X Protocol · ${diagnostics.syncedEndpointCount} GraphQL IDs active")
-                                append("\nSource: ${diagnostics.lastSyncSource}")
-                                if (diagnostics.lastSyncTimestampMs > 0L) {
-                                    append(" (${relativeTime(diagnostics.lastSyncTimestampMs / 1000.0)})")
-                                }
-                                append("\nTransaction ID: ${if (app.txIdProvider.isReady()) "Ready" else "Auto-initializing"}")
-                                rateLimit?.let { rl ->
-                                    append("\nRate limit: ${rl.remaining} remaining (resets in ${rl.secondsLeft()}s)")
-                                }
-                            },
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            FilledTonalButton(
-                                enabled = !refreshingEndpoints,
-                                onClick = {
-                                    scope.launch {
-                                        refreshingEndpoints = true
-                                        val synced = runCatching {
-                                            app.endpointRegistry.refreshFromWebBundles(force = true)
-                                        }.getOrDefault(0)
-                                        refreshingEndpoints = false
-                                        nav.showSnackbar(
-                                            if (synced > 0) "Synced $synced latest X GraphQL endpoints"
-                                            else "Using cached/built-in X endpoints",
-                                        )
-                                    }
-                                },
-                                modifier = Modifier.weight(1f).testTag("refresh_x_endpoints_button"),
-                            ) {
-                                if (refreshingEndpoints) {
-                                    CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
-                                } else {
-                                    Icon(Icons.Rounded.Refresh, null, Modifier.size(18.dp))
-                                    Spacer(Modifier.width(6.dp))
-                                    Text("Refresh Endpoints")
-                                }
-                            }
-                            OutlinedButton(
-                                onClick = { nav.openXWeb(XConstants.ACCOUNT_SETTINGS_URL, "X Web") },
-                                modifier = Modifier.testTag("open_x_web_button"),
-                            ) {
-                                Icon(Icons.Rounded.OpenInBrowser, null, Modifier.size(18.dp))
-                                Spacer(Modifier.width(6.dp))
-                                Text("X Web")
-                            }
-                        }
-                    }
-                }
-            }
-
-            // 2. Appearance & Bloom Theme
-            item(key = "appearance") {
-                SettingsGroup("Appearance") {
-                    Box(Modifier.padding(horizontal = 12.dp, vertical = 6.dp)) {
-                        AppearancePreview()
-                    }
-                    SettingsActionRow(
-                        title = "Theme & Bloom Colors",
-                        subtitle = if (settings.amoled) "AMOLED True Black enabled" else "Dynamic Material 3 & Bloom palettes",
-                        icon = Icons.Rounded.ColorLens,
-                        tag = "settings_theme_colors",
-                    ) { nav.push(Route.ThemeColors) }
-
-                    SettingsSwitchRow(
-                        title = "Dark theme",
-                        subtitle = "Currently: ${settings.themeMode.label}",
-                        checked = settings.themeMode == ThemeMode.DARK,
-                    ) { dark ->
-                        app.settings.update { copy(themeMode = if (dark) ThemeMode.DARK else ThemeMode.SYSTEM) }
-                    }
-
-                    SettingsSwitchRow(
-                        title = "AMOLED pure black",
-                        subtitle = "Pure black surfaces in dark mode",
-                        checked = settings.amoled,
-                    ) { v -> app.settings.update { copy(amoled = v) } }
-
-                    // Post display style selector (Calm / Cards / Compact)
-                    Column(Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
-                        Text("Post style", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
-                        Spacer(Modifier.height(6.dp))
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            PostDisplay.entries.forEach { mode ->
-                                val selected = settings.postDisplay == mode
-                                if (selected) {
-                                    FilledTonalButton(
-                                        onClick = {},
-                                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
-                                        modifier = Modifier.testTag("settings_post_display_${mode.name.lowercase()}"),
-                                    ) { Text(mode.label) }
-                                } else {
-                                    OutlinedButton(
-                                        onClick = { app.settings.setPostDisplay(mode) },
-                                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
-                                        modifier = Modifier.testTag("settings_post_display_${mode.name.lowercase()}"),
-                                    ) { Text(mode.label) }
-                                }
-                            }
-                        }
-                    }
-
-                    // Corner roundness
-                    Column(Modifier.padding(horizontal = 16.dp, vertical = 6.dp)) {
-                        Text("Corner roundness", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
-                        Spacer(Modifier.height(6.dp))
-                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            CornerRoundness.entries.forEach { c ->
-                                val selected = settings.cornerRoundness == c
-                                if (selected) {
-                                    FilledTonalButton(
-                                        onClick = {},
-                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                                    ) { Text(c.label) }
-                                } else {
-                                    OutlinedButton(
-                                        onClick = { app.settings.setCornerRoundness(c) },
-                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                                    ) { Text(c.label) }
-                                }
-                            }
-                        }
-                    }
-
-                    // Navigation style
-                    Column(Modifier.padding(horizontal = 16.dp, vertical = 6.dp)) {
-                        Text("Navigation style", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
-                        Spacer(Modifier.height(6.dp))
-                        val navOptions = listOf(0 to "Bottom bar", 1 to "Side drawer", 2 to "Both")
-                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            navOptions.forEach { (value, label) ->
-                                if (settings.navStyle == value) {
-                                    FilledTonalButton(
-                                        onClick = {},
-                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                                    ) { Text(label) }
-                                } else {
-                                    OutlinedButton(
-                                        onClick = { app.settings.setNavStyle(value) },
-                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                                    ) { Text(label) }
-                                }
-                            }
-                        }
-                    }
-
-                    // Header height
-                    Column(Modifier.padding(horizontal = 16.dp, vertical = 6.dp)) {
-                        Text("Header height", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
-                        Spacer(Modifier.height(6.dp))
-                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            HeaderHeight.entries.forEach { h ->
-                                if (settings.headerHeight == h) {
-                                    FilledTonalButton(
-                                        onClick = {},
-                                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
-                                    ) { Text(h.label) }
-                                } else {
-                                    OutlinedButton(
-                                        onClick = { app.settings.setHeaderHeight(h) },
-                                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
-                                    ) { Text(h.label) }
-                                }
-                            }
-                        }
-                    }
-
-                    // Dim read posts
-                    Column(Modifier.padding(horizontal = 16.dp, vertical = 6.dp)) {
-                        Text("Dim read posts", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
-                        Spacer(Modifier.height(6.dp))
-                        val dimOptions = listOf(ReadDim.OFF to "Off", ReadDim.TEXT to "Text only", ReadDim.CARD to "Whole card")
-                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            dimOptions.forEach { (mode, label) ->
-                                if (settings.readDim == mode) {
-                                    FilledTonalButton(
-                                        onClick = {},
-                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                                    ) { Text(label) }
-                                } else {
-                                    OutlinedButton(
-                                        onClick = { app.settings.setReadDim(mode) },
-                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                                    ) { Text(label) }
-                                }
-                            }
-                        }
-                    }
-
-                    Column(Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
-                        Text(
-                            "Post text size (${(settings.postTextScale * 100).toInt()}%)",
-                            style = MaterialTheme.typography.bodyMedium,
-                            fontWeight = FontWeight.Medium,
-                        )
-                        Slider(
-                            value = settings.postTextScale.toFloat(),
-                            onValueChange = { v -> app.settings.setPostTextScale(v.toDouble()) },
-                            valueRange = 0.85f..1.35f,
-                        )
-                        Spacer(Modifier.height(6.dp))
-                        Text(
-                            "UI text size (${(settings.textScale * 100).toInt()}%)",
-                            style = MaterialTheme.typography.bodyMedium,
-                            fontWeight = FontWeight.Medium,
-                        )
-                        Slider(
-                            value = settings.textScale.toFloat(),
-                            onValueChange = { v -> app.settings.setTextScale(v.toDouble()) },
-                            valueRange = 0.85f..1.25f,
-                        )
-                        Spacer(Modifier.height(6.dp))
-                        Text("Font", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
-                        Spacer(Modifier.height(6.dp))
-                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            AppFont.entries.forEach { font ->
-                                if (settings.appFont == font) {
-                                    FilledTonalButton(onClick = {}, contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)) {
-                                        Text(font.label.substringBefore(' '))
-                                    }
-                                } else {
-                                    OutlinedButton(onClick = { app.settings.setAppFont(font) }, contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)) {
-                                        Text(font.label.substringBefore(' '))
-                                    }
-                                }
-                            }
-                        }
-                    }
-
-                    SettingsSwitchRow(
-                        title = "Show navigation bar labels",
-                        subtitle = "Show the active tab label inside the pill bar",
-                        checked = settings.navLabels,
-                    ) { v -> app.settings.setNavLabels(v) }
-                    SettingsSwitchRow(
-                        title = "Navigation bar outline",
-                        subtitle = "Subtle border around the floating pill bar",
-                        checked = settings.navOutline,
-                    ) { v -> app.settings.setNavOutline(v) }
-                }
-            }
-
-            // 3. Feed & Media
-            item(key = "feed_media") {
-                SettingsGroup("Feed & Media") {
-                    SettingsSwitchRow(
-                        title = "Default Home tab: Following",
-                        subtitle = if (settings.defaultHomeFollowing) "Opens on chronological Following" else "Opens on algorithmic For You",
-                        checked = settings.defaultHomeFollowing,
-                    ) { following ->
-                        app.settings.update { copy(defaultHomeFollowing = following) }
-                    }
-                    SettingsSwitchRow(
-                        title = "Blur sensitive media",
-                        subtitle = "Cover sensitive photos & videos until tapped",
-                        checked = settings.blurSensitive,
-                    ) { v -> app.settings.update { copy(blurSensitive = v) } }
-                    SettingsSwitchRow(
-                        title = "Gallery carousel in feeds",
-                        subtitle = "Swipeable Material 3 carousel for multi-photo posts",
-                        checked = settings.feedGalleryCarousel,
-                    ) { v -> app.settings.setFeedGalleryCarousel(v) }
-
-                    Column(Modifier.padding(horizontal = 16.dp, vertical = 6.dp)) {
-                        val currentAutoplay = autoplayMode(settings.autoplayMedia, settings.autoplayWifiOnly)
-                        Text("Video autoplay", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
-                        Spacer(Modifier.height(6.dp))
-                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            AutoplayMode.entries.forEach { m ->
-                                if (currentAutoplay == m) {
-                                    FilledTonalButton(onClick = {}, contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)) { Text(m.label) }
-                                } else {
-                                    OutlinedButton(onClick = { app.settings.setAutoplayMode(m) }, contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)) { Text(m.label) }
-                                }
-                            }
-                        }
-                    }
-
-                    SettingsSwitchRow(
-                        title = "Loop videos",
-                        subtitle = "Continuously replay short videos",
-                        checked = settings.loopVideos,
-                    ) { v -> app.settings.setLoopVideos(v) }
-
-                    SettingsSwitchRow(
-                        title = "Data saver",
-                        subtitle = "Prefer lower-bitrate media on cellular connections",
-                        checked = settings.dataSaver,
-                    ) { v -> app.settings.setDataSaver(v) }
-
-                    SettingsSwitchRow(
-                        title = "New posts pill",
-                        subtitle = "Show floating indicator when newer posts arrive",
-                        checked = settings.newPostsPill,
-                    ) { v -> app.settings.setNewPostsPill(v) }
-
-                    SettingsSwitchRow(
-                        title = "Re-tap tab scrolls to top",
-                        subtitle = "Jump to the top when tapping the active tab",
-                        checked = settings.backScrollsToTop,
-                    ) { v -> app.settings.setBackScrollsToTop(v) }
-
-                    Column(Modifier.padding(horizontal = 16.dp, vertical = 6.dp)) {
-                        Text("Home floating button", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
-                        Spacer(Modifier.height(6.dp))
-                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            listOf(HomeFab.NEW_POST, HomeFab.SEARCH, HomeFab.SCROLL_TOP, HomeFab.REFRESH, HomeFab.OFF).forEach { f ->
-                                if (settings.homeFab == f) {
-                                    FilledTonalButton(onClick = {}, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)) { Text(f.label.substringBefore(' ')) }
-                                } else {
-                                    OutlinedButton(onClick = { app.settings.setHomeFab(f) }, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)) { Text(f.label.substringBefore(' ')) }
-                                }
-                            }
-                        }
-                    }
-
-                    SettingsSwitchRow(
-                        title = "Show view counts",
-                        subtitle = "Display post impression counts on feed cards",
-                        checked = settings.showViewCounts,
-                    ) { v -> app.settings.update { copy(showViewCounts = v) } }
-                    SettingsSwitchRow(
-                        title = "Swipe actions on posts",
-                        subtitle = "Start: ${settings.swipePostStart.label} · End: ${settings.swipePostEnd.label}",
-                        checked = settings.swipeActions,
-                    ) { v -> app.settings.update { copy(swipeActions = v) } }
-
-                    if (settings.swipeActions) {
-                        Column(Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) {
-                            Text("Swipe right action", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            Spacer(Modifier.height(4.dp))
-                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                listOf(SwipeAction.LIKE, SwipeAction.REPOST, SwipeAction.BOOKMARK, SwipeAction.REPLY).forEach { act ->
-                                    if (settings.swipePostStart == act) {
-                                        FilledTonalButton(onClick = {}, contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)) { Text(act.label) }
-                                    } else {
-                                        OutlinedButton(onClick = { app.settings.setSwipeAction("x_swipePostStart", act) }, contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)) { Text(act.label) }
-                                    }
-                                }
-                            }
-                            Spacer(Modifier.height(6.dp))
-                            Text("Swipe left action", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            Spacer(Modifier.height(4.dp))
-                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                listOf(SwipeAction.BOOKMARK, SwipeAction.LIKE, SwipeAction.TRANSLATE, SwipeAction.NONE).forEach { act ->
-                                    if (settings.swipePostEnd == act) {
-                                        FilledTonalButton(onClick = {}, contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)) { Text(act.label) }
-                                    } else {
-                                        OutlinedButton(onClick = { app.settings.setSwipeAction("x_swipePostEnd", act) }, contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)) { Text(act.label) }
-                                    }
-                                }
-                            }
-                        }
-                    }
-
-                    SettingsSwitchRow(
-                        title = "Hide floating button on scroll",
-                        subtitle = "Hide completely instead of folding to icon",
-                        checked = settings.fabHideOnScroll,
-                    ) { v -> app.settings.setFabHideOnScroll(v) }
-
-                    SettingsActionRow(
-                        title = "Manage Ilay Mix (For You)",
-                        subtitle = "On-device learned authors, keywords & reset controls",
-                        icon = Icons.Rounded.AutoAwesome,
-                        tag = "settings_manage_for_you",
-                    ) { nav.push(Route.ManageForYou) }
-                    SettingsSwitchRow(
-                        title = "Open links in in-app Custom Tabs",
-                        subtitle = "Keep external articles inside Ilay for X",
-                        checked = settings.inAppBrowser,
-                    ) { v -> app.settings.update { copy(inAppBrowser = v) } }
-                }
-            }
-
-            // 4. Content Filters & Notifications
-            item(key = "filters_notif") {
-                SettingsGroup("Filters & Notifications") {
-                    SettingsActionRow(
-                        title = "Content Filters",
-                        subtitle = "Muted words, @accounts, #hashtags & promoted posts",
-                        icon = Icons.Rounded.FilterAlt,
-                        tag = "settings_content_filters",
-                    ) { nav.push(Route.ContentFilters) }
-
-                    SettingsSwitchRow(
-                        title = "Background X notifications",
-                        subtitle = "Periodically check for new mentions & replies",
-                        checked = settings.notifyInbox,
-                    ) { enabled ->
-                        if (enabled && Build.VERSION.SDK_INT >= 33) {
-                            notifPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-                        } else {
-                            app.settings.update { copy(notifyInbox = enabled) }
-                            InboxNotifications.syncSchedule(app.context, app.settings.value)
-                        }
-                    }
-                }
-            }
-
-            // 5. AI & Translation
-            item(key = "ai_translate") {
-                SettingsGroup("AI Summaries & Translation") {
-                    var hasKey by remember { mutableStateOf(false) }
-                    LaunchedEffect(showAiDialog) {
-                        hasKey = !app.secureStore.getOpenAiApiKey().isNullOrBlank()
-                    }
-                    SettingsActionRow(
-                        title = "AI Provider & API Key",
-                        subtitle = if (hasKey) "${settings.aiModel} · Key configured" else "Bring your own OpenAI-compatible API key",
-                        icon = Icons.Rounded.AutoAwesome,
-                        tag = "settings_ai_config",
-                    ) { showAiDialog = true }
-
-                    SettingsSwitchRow(
-                        title = "Prefer X native translation",
-                        subtitle = "Use X's built-in translation first, falling back to on-device / AI",
-                        checked = settings.preferXNativeTranslate,
-                    ) { v -> app.settings.update { copy(preferXNativeTranslate = v) } }
-                }
-            }
-
-            // 6. Privacy, Security & About
-            item(key = "privacy_about") {
-                var checkingUpdates by remember { mutableStateOf(false) }
-                SettingsGroup("Privacy & About") {
-                    SettingsSwitchRow(
-                        title = "App lock",
-                        subtitle = "Require device biometrics / PIN when reopening Ilay for X",
-                        checked = settings.appLock,
-                    ) { v -> app.settings.update { copy(appLock = v) } }
-
-                    SettingsActionRow(
-                        title = if (checkingUpdates) "Checking GitHub Releases…" else "Check for Updates",
-                        subtitle = "Compare v${XConstants.APP_VERSION} against ${GitHubReleaseChecker.REPO_OWNER}/${GitHubReleaseChecker.REPO_NAME}",
-                        icon = Icons.Rounded.SystemUpdate,
-                        tag = "settings_check_updates",
-                    ) {
-                        if (checkingUpdates) return@SettingsActionRow
-                        checkingUpdates = true
-                        scope.launch {
-                            try {
-                                val release = GitHubReleaseChecker.fetchLatestRelease()
-                                if (release == null) {
-                                    nav.showSnackbar("No GitHub release published yet — opening releases page.")
-                                    nav.openInBrowser(Uri.parse(GitHubReleaseChecker.RELEASES_URL))
-                                } else if (GitHubReleaseChecker.isNewerVersion(XConstants.APP_VERSION, release.tagName)) {
-                                    nav.showSnackbar("Update available: ${release.tagName}")
-                                    nav.openInBrowser(Uri.parse(release.htmlUrl))
-                                } else {
-                                    nav.showSnackbar("You are on the latest version (${release.tagName}).")
-                                }
-                            } catch (e: Exception) {
-                                nav.showSnackbar("Update check failed: ${e.message ?: "network error"}")
-                            } finally {
-                                checkingUpdates = false
-                            }
-                        }
-                    }
-
-                    SettingsActionRow(
-                        title = "Export settings backup",
-                        subtitle = "Save preferences & filters to JSON (excludes secrets)",
-                        icon = Icons.Rounded.Upload,
-                        tag = "settings_export_backup",
-                    ) { exportBackupLauncher.launch("ilay-for-x-backup.json") }
-
-                    SettingsActionRow(
-                        title = "Import settings backup",
-                        subtitle = "Restore preferences from a previously exported JSON file",
-                        icon = Icons.Rounded.Download,
-                        tag = "settings_import_backup",
-                    ) { importBackupLauncher.launch(arrayOf("application/json")) }
-
-                    SettingsActionRow(
-                        title = "Clear feed cache",
-                        subtitle = "Clear cached timelines, threads, and profiles",
-                        icon = Icons.Rounded.DeleteSweep,
-                        tag = "settings_clear_cache",
-                    ) {
-                        app.repository.clearCaches()
-                        nav.showSnackbar("Feed cache cleared")
-                    }
-
-                    SettingsActionRow(
-                        title = "GitHub Repository",
-                        subtitle = GitHubReleaseChecker.REPO_URL.removePrefix("https://"),
-                        icon = Icons.Rounded.Code,
-                        tag = "settings_github_repo",
-                    ) { nav.openInBrowser(Uri.parse(GitHubReleaseChecker.REPO_URL)) }
-
-                    ListItem(
-                        headlineContent = { Text("Ilay for X") },
-                        supportingContent = { Text("Version ${XConstants.APP_VERSION} · 100% Direct First-Party X Engine · Zero Telemetry") },
-                        leadingContent = { Icon(Icons.Rounded.Info, null, tint = MaterialTheme.colorScheme.primary) },
+        if (activeCategory == null) {
+            val cs = MaterialTheme.colorScheme
+            val iconTints = listOf(
+                cs.primaryContainer to cs.onPrimaryContainer,
+                cs.secondaryContainer to cs.onSecondaryContainer,
+                cs.tertiaryContainer to cs.onTertiaryContainer,
+                cs.primaryContainer to cs.onPrimaryContainer,
+                cs.secondaryContainer to cs.onSecondaryContainer,
+                cs.tertiaryContainer to cs.onTertiaryContainer,
+                cs.surfaceContainerHighest to cs.onSurfaceVariant,
+            )
+            LazyColumn(
+                state = hubListState,
+                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+                modifier = Modifier.fillMaxSize().padding(pad),
+            ) {
+                item(key = "settings_search") {
+                    OutlinedTextField(
+                        value = searchQuery,
+                        onValueChange = { searchQuery = it },
+                        placeholder = { Text("Search settings") },
+                        leadingIcon = { Icon(Icons.Rounded.Search, null) },
+                        singleLine = true,
+                        shape = RoundedCornerShape(24.dp),
+                        modifier = Modifier.fillMaxWidth().padding(bottom = 10.dp),
                     )
+                }
+                item(key = "categories") {
+                    val q = searchQuery.trim().lowercase()
+                    val filtered = SettingsCategory.entries.filter {
+                        q.isBlank() || it.title.lowercase().contains(q) || it.subtitle.lowercase().contains(q)
+                    }
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        filtered.forEachIndexed { idx, cat ->
+                            val (bg, fg) = iconTints[SettingsCategory.entries.indexOf(cat) % iconTints.size]
+                            val first = idx == 0
+                            val last = idx == filtered.lastIndex
+                            val subtitle = if (cat == SettingsCategory.PRIVACY_ABOUT) {
+                                "App lock, updates & v${XConstants.APP_VERSION}"
+                            } else {
+                                cat.subtitle
+                            }
+                            CategoryRow(
+                                title = cat.title,
+                                subtitle = subtitle,
+                                icon = cat.icon,
+                                badgeBg = bg,
+                                badgeFg = fg,
+                                first = first,
+                                last = last,
+                                tag = "settings_cat_${cat.name.lowercase()}",
+                                onClick = { activeCategoryName = cat.name },
+                            )
+                        }
+                    }
+                }
+            }
+        } else {
+            LazyColumn(
+                state = subListState,
+                contentPadding = PaddingValues(14.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+                modifier = Modifier.fillMaxSize().padding(pad),
+            ) {
+                when (activeCategory) {
+                    SettingsCategory.APPEARANCE -> {
+                        item {
+                            Box(Modifier.padding(bottom = 4.dp)) { AppearancePreview() }
+                        }
+                        item {
+                            SettingsGroup("Colors & Theme") {
+                                SettingsActionRow(
+                                    title = "Theme & Bloom Colors",
+                                    subtitle = if (settings.amoled) "AMOLED True Black enabled" else "Dynamic Material 3 & Bloom palettes",
+                                    icon = Icons.Rounded.ColorLens,
+                                    tag = "settings_theme_colors",
+                                ) { nav.push(Route.ThemeColors) }
+                                SettingsSwitchRow(
+                                    title = "Dark theme",
+                                    subtitle = "Currently: ${settings.themeMode.label}",
+                                    checked = settings.themeMode == ThemeMode.DARK,
+                                ) { dark ->
+                                    app.settings.update { copy(themeMode = if (dark) ThemeMode.DARK else ThemeMode.SYSTEM) }
+                                }
+                                SettingsSwitchRow(
+                                    title = "AMOLED pure black",
+                                    subtitle = "Pure black surfaces in dark mode",
+                                    checked = settings.amoled,
+                                ) { v -> app.settings.update { copy(amoled = v) } }
+                                SettingsSwitchRow(
+                                    title = "Separate dark mode colors",
+                                    subtitle = "Choose a distinct palette and seed color in dark mode",
+                                    checked = settings.separateDarkColors,
+                                ) { v -> app.settings.setSeparateDarkColors(v) }
+                                PickerDialogRow(
+                                    title = "App icon",
+                                    valueLabel = AppIcon.parse(settings.appIcon).label,
+                                    options = AppIcon.entries.map { it.label to "" },
+                                    selectedIndex = AppIcon.entries.indexOf(AppIcon.parse(settings.appIcon)),
+                                ) { idx ->
+                                    val chosen = AppIcon.entries[idx]
+                                    app.settings.setAppIcon(chosen.key)
+                                    AppIcon.apply(app.context, chosen)
+                                }
+                            }
+                        }
+                        item {
+                            SettingsGroup("Layout & Typography") {
+                                InlineChoice(
+                                    title = "Post layout (7 styles)",
+                                    icon = Icons.Rounded.Palette,
+                                    choices = PostDisplay.entries.map { Choice(it, it.label, it.icon) },
+                                    selected = settings.postDisplay,
+                                    onSelect = app.settings::setPostDisplay,
+                                )
+                                if (settings.postDisplay == PostDisplay.MINI) {
+                                    SettingsSwitchRow(
+                                        title = "Thumbnail on the left",
+                                        subtitle = "Mini cards: place square thumbnail on the left edge",
+                                        checked = settings.miniThumbLeft,
+                                    ) { v -> app.settings.setMiniThumbLeft(v) }
+                                }
+                                SettingsSwitchRow(
+                                    title = "Like & repost corner glow",
+                                    subtitle = "Soft tinted glow in the top corner on engaged posts",
+                                    checked = settings.voteGlow,
+                                ) { v -> app.settings.setVoteGlow(v) }
+                                SegmentedSetting(
+                                    title = "Post text lines in feed",
+                                    options = listOf("Auto", "2", "3", "5", "10"),
+                                    selectedIndex = when (settings.postTextLines) {
+                                        2 -> 1; 3 -> 2; 5 -> 3; 10 -> 4; else -> 0
+                                    },
+                                ) { idx ->
+                                    app.settings.setPostTextLines(
+                                        when (idx) { 1 -> 2; 2 -> 3; 3 -> 5; 4 -> 10; else -> 0 },
+                                    )
+                                }
+                                SegmentedSetting(
+                                    title = "Author / title weight",
+                                    options = listOf("Default", "Bold", "Regular"),
+                                    selectedIndex = settings.postTitleWeight.coerceIn(0, 2),
+                                ) { idx -> app.settings.setPostTitleWeight(idx) }
+
+                                PickerDialogRow(
+                                    title = "Corner roundness",
+                                    valueLabel = settings.cornerRoundness.label,
+                                    options = CornerRoundness.entries.map { it.label to it.description },
+                                    selectedIndex = CornerRoundness.entries.indexOf(settings.cornerRoundness),
+                                ) { idx -> app.settings.setCornerRoundness(CornerRoundness.entries[idx]) }
+
+                                PickerDialogRow(
+                                    title = "Font",
+                                    valueLabel = settings.appFont.label,
+                                    options = AppFont.entries.map { it.label to it.description },
+                                    selectedIndex = AppFont.entries.indexOf(settings.appFont),
+                                ) { idx -> app.settings.setAppFont(AppFont.entries[idx]) }
+
+                                SliderSetting(
+                                    title = "Post text size",
+                                    value = settings.postTextScale.toFloat(),
+                                    range = 0.85f..1.35f,
+                                ) { v -> app.settings.setPostTextScale(v.toDouble()) }
+
+                                SliderSetting(
+                                    title = "UI text size",
+                                    value = settings.textScale.toFloat(),
+                                    range = 0.85f..1.25f,
+                                ) { v -> app.settings.setTextScale(v.toDouble()) }
+                            }
+                        }
+                        item {
+                            SettingsGroup("Replies") {
+                                SegmentedSetting(
+                                    title = "Reply style",
+                                    options = CommentStyle.entries.map { it.label },
+                                    selectedIndex = CommentStyle.entries.indexOf(settings.commentStyle),
+                                ) { idx -> app.settings.setCommentStyle(CommentStyle.entries[idx]) }
+                                PickerDialogRow(
+                                    title = "Reply corner roundness",
+                                    valueLabel = settings.commentCornerRoundness.label,
+                                    options = CornerRoundness.entries.map { it.label to it.description },
+                                    selectedIndex = CornerRoundness.entries.indexOf(settings.commentCornerRoundness),
+                                ) { idx -> app.settings.setCommentCornerRoundness(CornerRoundness.entries[idx]) }
+                                SliderSetting(
+                                    title = "Reply text size",
+                                    value = settings.commentTextScale.toFloat(),
+                                    range = 0.85f..1.35f,
+                                ) { v -> app.settings.setCommentTextScale(v.toDouble()) }
+                                SettingsSwitchRow(
+                                    title = "Show avatars in replies",
+                                    subtitle = "Display profile pictures along the reply rail",
+                                    checked = settings.commentAvatars,
+                                ) { v -> app.settings.setCommentAvatars(v) }
+                            }
+                        }
+                        item {
+                            SettingsGroup("Bars & Navigation") {
+                                SegmentedSetting(
+                                    title = "Header height",
+                                    options = HeaderHeight.entries.map { it.label },
+                                    selectedIndex = HeaderHeight.entries.indexOf(settings.headerHeight),
+                                ) { idx -> app.settings.setHeaderHeight(HeaderHeight.entries[idx]) }
+
+                                SegmentedSetting(
+                                    title = "Navigation style",
+                                    options = listOf("Bottom", "Drawer", "Both"),
+                                    selectedIndex = settings.navStyle.coerceIn(0, 2),
+                                ) { idx -> app.settings.setNavStyle(idx) }
+
+                                SettingsSwitchRow(
+                                    title = "Show navigation bar labels",
+                                    subtitle = "Show the active tab label inside the pill bar",
+                                    checked = settings.navLabels,
+                                ) { v -> app.settings.setNavLabels(v) }
+                                SettingsSwitchRow(
+                                    title = "Navigation bar outline",
+                                    subtitle = "Subtle border around the floating pill bar",
+                                    checked = settings.navOutline,
+                                ) { v -> app.settings.setNavOutline(v) }
+                            }
+                        }
+                    }
+
+                    SettingsCategory.FEED_MEDIA -> {
+                        item {
+                            SettingsGroup("Feeds") {
+                                SettingsSwitchRow(
+                                    title = "Default Home tab: Following",
+                                    subtitle = if (settings.defaultHomeFollowing) "Opens on chronological Following" else "Opens on on-device Ilay Mix",
+                                    checked = settings.defaultHomeFollowing,
+                                ) { following ->
+                                    app.settings.update { copy(defaultHomeFollowing = following) }
+                                }
+                                SettingsSwitchRow(
+                                    title = "Show view counts",
+                                    subtitle = "Display impression counts on feed cards",
+                                    checked = settings.showViewCounts,
+                                ) { v -> app.settings.update { copy(showViewCounts = v) } }
+                                SegmentedSetting(
+                                    title = "Dim read posts",
+                                    options = listOf("Off", "Text only", "Whole card"),
+                                    selectedIndex = when (settings.readDim) {
+                                        ReadDim.OFF -> 0
+                                        ReadDim.TEXT -> 1
+                                        ReadDim.CARD -> 2
+                                    },
+                                ) { idx ->
+                                    app.settings.setReadDim(
+                                        when (idx) {
+                                            1 -> ReadDim.TEXT
+                                            2 -> ReadDim.CARD
+                                            else -> ReadDim.OFF
+                                        },
+                                    )
+                                }
+                                SettingsSwitchRow(
+                                    title = "New posts pill",
+                                    subtitle = "Show floating indicator when newer posts arrive",
+                                    checked = settings.newPostsPill,
+                                ) { v -> app.settings.setNewPostsPill(v) }
+                                SettingsSwitchRow(
+                                    title = "Re-tap tab scrolls to top",
+                                    subtitle = "Jump to the top when tapping the active tab",
+                                    checked = settings.backScrollsToTop,
+                                ) { v -> app.settings.setBackScrollsToTop(v) }
+                                SettingsSwitchRow(
+                                    title = "Open links in in-app Custom Tabs",
+                                    subtitle = "Keep external articles inside Ilay for X",
+                                    checked = settings.inAppBrowser,
+                                ) { v -> app.settings.update { copy(inAppBrowser = v) } }
+                            }
+                        }
+                        item {
+                            SettingsGroup("Media & Data Saver") {
+                                SettingsSwitchRow(
+                                    title = "Gallery carousel in feeds",
+                                    subtitle = "Swipeable Material 3 carousel for multi-photo posts",
+                                    checked = settings.feedGalleryCarousel,
+                                ) { v -> app.settings.setFeedGalleryCarousel(v) }
+                                SettingsSwitchRow(
+                                    title = "Blur sensitive media",
+                                    subtitle = "Cover sensitive photos & videos until tapped",
+                                    checked = settings.blurSensitive,
+                                ) { v -> app.settings.update { copy(blurSensitive = v) } }
+                                SegmentedSetting(
+                                    title = "Video autoplay",
+                                    options = AutoplayMode.entries.map { it.label },
+                                    selectedIndex = AutoplayMode.entries.indexOf(autoplayMode(settings.autoplayMedia, settings.autoplayWifiOnly)),
+                                ) { idx -> app.settings.setAutoplayMode(AutoplayMode.entries[idx]) }
+                                SettingsSwitchRow(
+                                    title = "Loop videos",
+                                    subtitle = "Continuously replay short videos",
+                                    checked = settings.loopVideos,
+                                ) { v -> app.settings.setLoopVideos(v) }
+                                SettingsSwitchRow(
+                                    title = "Data saver",
+                                    subtitle = "Lower image, thumbnail, avatar & video resolutions",
+                                    checked = settings.dataSaver,
+                                ) { v -> app.settings.setDataSaver(v) }
+                                SettingsSwitchRow(
+                                    title = "Mark read on scroll",
+                                    subtitle = "Record posts as read once you scroll past them",
+                                    checked = settings.markReadOnScroll,
+                                ) { v -> app.settings.setMarkReadOnScroll(v) }
+                                SettingsSwitchRow(
+                                    title = "Hide read posts",
+                                    subtitle = "Skip already-viewed posts in feeds",
+                                    checked = settings.hideReadPosts,
+                                ) { v -> app.settings.setHideReadPosts(v) }
+                                SegmentedSetting(
+                                    title = "Browse media filter",
+                                    options = BrowseMediaKind.entries.map { it.label },
+                                    selectedIndex = BrowseMediaKind.entries.indexOf(settings.browseMediaKind),
+                                ) { idx -> app.settings.setBrowseMediaKind(BrowseMediaKind.entries[idx]) }
+                                MediaFolderSettingRow()
+                            }
+                        }
+                    }
+
+                    SettingsCategory.GESTURES -> {
+                        item {
+                            SettingsGroup("Swipe Actions") {
+                                SettingsSwitchRow(
+                                    title = "Swipe actions on posts",
+                                    subtitle = "Swipe left or right on any card to act quickly",
+                                    checked = settings.swipeActions,
+                                ) { v -> app.settings.update { copy(swipeActions = v) } }
+                                if (settings.swipeActions) {
+                                    PickerDialogRow(
+                                        title = "Swipe right action",
+                                        valueLabel = settings.swipePostStart.label,
+                                        options = SwipeAction.entries.map { it.label to "" },
+                                        selectedIndex = SwipeAction.entries.indexOf(settings.swipePostStart),
+                                    ) { idx -> app.settings.setSwipeAction("x_swipePostStart", SwipeAction.entries[idx]) }
+
+                                    PickerDialogRow(
+                                        title = "Swipe left action",
+                                        valueLabel = settings.swipePostEnd.label,
+                                        options = SwipeAction.entries.map { it.label to "" },
+                                        selectedIndex = SwipeAction.entries.indexOf(settings.swipePostEnd),
+                                    ) { idx -> app.settings.setSwipeAction("x_swipePostEnd", SwipeAction.entries[idx]) }
+                                }
+                            }
+                        }
+                        item {
+                            SettingsGroup("Floating Action Button") {
+                                PickerDialogRow(
+                                    title = "Home floating button",
+                                    valueLabel = settings.homeFab.label,
+                                    options = HomeFab.entries.map { it.label to "" },
+                                    selectedIndex = HomeFab.entries.indexOf(settings.homeFab),
+                                ) { idx -> app.settings.setHomeFab(HomeFab.entries[idx]) }
+                                SettingsSwitchRow(
+                                    title = "Hide floating button on scroll",
+                                    subtitle = "Hide completely instead of folding to an icon",
+                                    checked = settings.fabHideOnScroll,
+                                ) { v -> app.settings.setFabHideOnScroll(v) }
+                            }
+                        }
+                        item {
+                            SettingsGroup("Thread & Reply Controls") {
+                                PickerDialogRow(
+                                    title = "Reply swipe right",
+                                    valueLabel = settings.swipeCommentStart.label,
+                                    options = SwipeAction.entries.map { it.label to "" },
+                                    selectedIndex = SwipeAction.entries.indexOf(settings.swipeCommentStart),
+                                ) { idx -> app.settings.setSwipeAction("x_swipeCommentStart", SwipeAction.entries[idx]) }
+                                PickerDialogRow(
+                                    title = "Reply swipe left",
+                                    valueLabel = settings.swipeCommentEnd.label,
+                                    options = SwipeAction.entries.map { it.label to "" },
+                                    selectedIndex = SwipeAction.entries.indexOf(settings.swipeCommentEnd),
+                                ) { idx -> app.settings.setSwipeAction("x_swipeCommentEnd", SwipeAction.entries[idx]) }
+                                SettingsSwitchRow(
+                                    title = "Tap reply to collapse",
+                                    subtitle = "Tap any reply row to fold or expand its branch",
+                                    checked = settings.tapToCollapse,
+                                ) { v -> app.settings.setTapToCollapse(v) }
+                                SettingsSwitchRow(
+                                    title = "Collapse top-level branches",
+                                    subtitle = "Open threads with reply branches folded by default",
+                                    checked = settings.collapseTopLevel,
+                                ) { v -> app.settings.setCollapseTopLevel(v) }
+                                SettingsSwitchRow(
+                                    title = "Volume key navigation",
+                                    subtitle = "Use Volume Up / Down to jump between reply branches",
+                                    checked = settings.volumeKeyNavigation,
+                                ) { v -> app.settings.setVolumeKeyNavigation(v) }
+                                SegmentedSetting(
+                                    title = "Thread jump bar position",
+                                    options = ThreadFabPosition.entries.map { it.label },
+                                    selectedIndex = ThreadFabPosition.entries.indexOf(settings.threadFabPosition),
+                                ) { idx -> app.settings.setThreadFabPosition(ThreadFabPosition.entries[idx]) }
+                                SettingsSwitchRow(
+                                    title = "Hide thread jump bar on scroll",
+                                    subtitle = "Fade out while scrolling replies",
+                                    checked = settings.threadButtonsHideOnScroll,
+                                ) { v -> app.settings.setThreadButtonsHideOnScroll(v) }
+                            }
+                        }
+                        item {
+                            SettingsGroup("Customize Navigation") {
+                                SettingsActionRow(
+                                    title = "Side bar entries",
+                                    subtitle = "Reorder or hide items in the side drawer",
+                                    icon = Icons.Rounded.Tune,
+                                    tag = "settings_sidebar_items",
+                                ) { showSideBarItems() }
+                                SettingsActionRow(
+                                    title = "Explore sections",
+                                    subtitle = "Reorder or hide sections on the Explore tab",
+                                    icon = Icons.Rounded.DynamicFeed,
+                                    tag = "settings_explore_sections",
+                                ) { showExploreSections() }
+                            }
+                        }
+                    }
+
+                    SettingsCategory.MIX_FILTERS -> {
+                        item {
+                            SettingsGroup("Ranking & Filters") {
+                                SettingsActionRow(
+                                    title = "Manage Ilay Mix (For You)",
+                                    subtitle = "On-device learned authors, keywords & reset controls",
+                                    icon = Icons.Rounded.AutoAwesome,
+                                    tag = "settings_manage_for_you",
+                                ) { nav.push(Route.ManageForYou) }
+                                SettingsActionRow(
+                                    title = "Content Filters",
+                                    subtitle = "Muted words, @accounts, #hashtags & promoted posts",
+                                    icon = Icons.Rounded.FilterAlt,
+                                    tag = "settings_content_filters",
+                                ) { nav.push(Route.ContentFilters) }
+                            }
+                        }
+                    }
+
+                    SettingsCategory.NOTIF_AI -> {
+                        item {
+                            SettingsGroup("Notifications") {
+                                SettingsSwitchRow(
+                                    title = "Background X notifications",
+                                    subtitle = "Periodically check for new mentions & replies",
+                                    checked = settings.notifyInbox,
+                                ) { enabled ->
+                                    if (enabled && Build.VERSION.SDK_INT >= 33) {
+                                        notifPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                                    } else {
+                                        app.settings.update { copy(notifyInbox = enabled) }
+                                        InboxNotifications.syncSchedule(app.context, app.settings.value)
+                                    }
+                                }
+                            }
+                        }
+                        item {
+                            SettingsGroup("AI Summaries & Translation") {
+                                var hasKey by remember { mutableStateOf(false) }
+                                LaunchedEffect(showAiDialog) {
+                                    hasKey = !app.secureStore.getOpenAiApiKey().isNullOrBlank()
+                                }
+                                SettingsActionRow(
+                                    title = "AI Provider & API Key",
+                                    subtitle = if (hasKey) "${settings.aiModel} · Key configured" else "Bring your own OpenAI-compatible API key",
+                                    icon = Icons.Rounded.AutoAwesome,
+                                    tag = "settings_ai_config",
+                                ) { showAiDialog = true }
+                                SettingsSwitchRow(
+                                    title = "Prefer X native translation",
+                                    subtitle = "Use X's built-in translation first, falling back to on-device / AI",
+                                    checked = settings.preferXNativeTranslate,
+                                ) { v -> app.settings.update { copy(preferXNativeTranslate = v) } }
+                            }
+                        }
+                        item {
+                            SettingsGroup("Daily Digest") {
+                                SegmentedSetting(
+                                    title = "Digest order",
+                                    options = listOf("Default", "Newest", "Popular"),
+                                    selectedIndex = settings.digestOrder.coerceIn(0, 2),
+                                ) { idx -> app.settings.setDigestOrder(idx) }
+                                SettingsSwitchRow(
+                                    title = "Show read posts in Digest",
+                                    subtitle = "Include already-viewed posts inside Daily Digest",
+                                    checked = settings.digestShowRead,
+                                ) { v -> app.settings.setDigestShowRead(v) }
+                                SettingsSwitchRow(
+                                    title = "Swipe actions in Digest",
+                                    subtitle = "Allow swiping cards inside Daily Digest",
+                                    checked = settings.digestSwipe,
+                                ) { v -> app.settings.setDigestSwipe(v) }
+                            }
+                        }
+                    }
+
+                    SettingsCategory.DATA_HEALTH -> {
+                        item {
+                            Surface(
+                                shape = RoundedCornerShape(24.dp),
+                                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                                modifier = Modifier.fillMaxWidth().testTag("settings_x_health_card"),
+                            ) {
+                                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        Icon(Icons.Rounded.HealthAndSafety, null, tint = MaterialTheme.colorScheme.primary)
+                                        Text("X Connection & Endpoint Health", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                                    }
+                                    Text(
+                                        buildString {
+                                            append("Direct X Protocol · ${diagnostics.syncedEndpointCount} GraphQL IDs active")
+                                            append("\nSource: ${diagnostics.lastSyncSource}")
+                                            if (diagnostics.lastSyncTimestampMs > 0L) {
+                                                append(" (${relativeTime(diagnostics.lastSyncTimestampMs / 1000.0)})")
+                                            }
+                                            append("\nTransaction ID: ${if (app.txIdProvider.isReady()) "Ready" else "Auto-initializing"}")
+                                            rateLimit?.let { rl ->
+                                                append("\nRate limit: ${rl.remaining} remaining (resets in ${rl.secondsLeft()}s)")
+                                            }
+                                        },
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        FilledTonalButton(
+                                            enabled = !refreshingEndpoints,
+                                            onClick = {
+                                                scope.launch {
+                                                    refreshingEndpoints = true
+                                                    val synced = runCatching {
+                                                        app.endpointRegistry.refreshFromWebBundles(force = true)
+                                                    }.getOrDefault(0)
+                                                    refreshingEndpoints = false
+                                                    nav.showSnackbar(
+                                                        if (synced > 0) "Synced $synced latest X GraphQL endpoints"
+                                                        else "Using cached/built-in X endpoints",
+                                                    )
+                                                }
+                                            },
+                                            modifier = Modifier.weight(1f).testTag("refresh_x_endpoints_button"),
+                                        ) {
+                                            if (refreshingEndpoints) {
+                                                CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
+                                            } else {
+                                                Icon(Icons.Rounded.Refresh, null, Modifier.size(18.dp))
+                                                Spacer(Modifier.width(6.dp))
+                                                Text("Refresh")
+                                            }
+                                        }
+                                        OutlinedButton(
+                                            onClick = { nav.openXWeb(XConstants.ACCOUNT_SETTINGS_URL, "X Web") },
+                                            modifier = Modifier.testTag("open_x_web_button"),
+                                        ) {
+                                            Icon(Icons.Rounded.OpenInBrowser, null, Modifier.size(18.dp))
+                                            Spacer(Modifier.width(6.dp))
+                                            Text("X Web")
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        item {
+                            SettingsGroup("Backup & Cache") {
+                                SettingsActionRow(
+                                    title = "Export settings backup",
+                                    subtitle = "Save preferences & filters to JSON (excludes secrets)",
+                                    icon = Icons.Rounded.Upload,
+                                    tag = "settings_export_backup",
+                                ) { exportBackupLauncher.launch("ilay-for-x-backup.json") }
+                                SettingsActionRow(
+                                    title = "Import settings backup",
+                                    subtitle = "Restore preferences from a previously exported JSON file",
+                                    icon = Icons.Rounded.Download,
+                                    tag = "settings_import_backup",
+                                ) { importBackupLauncher.launch(arrayOf("application/json")) }
+                                SettingsActionRow(
+                                    title = "Clear feed cache",
+                                    subtitle = "Clear cached timelines, threads, and profiles",
+                                    icon = Icons.Rounded.DeleteSweep,
+                                    tag = "settings_clear_cache",
+                                ) {
+                                    app.repository.clearCaches()
+                                    nav.showSnackbar("Feed cache cleared")
+                                }
+                            }
+                        }
+                    }
+
+                    SettingsCategory.PRIVACY_ABOUT -> {
+                        item {
+                            var checkingUpdates by remember { mutableStateOf(false) }
+                            SettingsGroup("Privacy & About") {
+                                SettingsSwitchRow(
+                                    title = "App lock",
+                                    subtitle = "Require device biometrics / PIN when reopening Ilay for X",
+                                    checked = settings.appLock,
+                                ) { v -> app.settings.update { copy(appLock = v) } }
+                                SettingsSwitchRow(
+                                    title = "Install updates in app",
+                                    subtitle = "Download APK directly and launch Android's installer",
+                                    checked = settings.installUpdatesInApp,
+                                ) { v -> app.settings.setInstallUpdatesInApp(v) }
+                                SettingsActionRow(
+                                    title = if (checkingUpdates) "Checking GitHub Releases…" else "Check for Updates",
+                                    subtitle = "Compare v${XConstants.APP_VERSION} against ${GitHubReleaseChecker.REPO_OWNER}/${GitHubReleaseChecker.REPO_NAME}",
+                                    icon = Icons.Rounded.SystemUpdate,
+                                    tag = "settings_check_updates",
+                                ) {
+                                    if (checkingUpdates) return@SettingsActionRow
+                                    checkingUpdates = true
+                                    scope.launch {
+                                        try {
+                                            val release = GitHubReleaseChecker.fetchLatestRelease()
+                                            if (release == null) {
+                                                nav.showSnackbar("No GitHub release published yet — opening releases page.")
+                                                nav.openInBrowser(Uri.parse(GitHubReleaseChecker.RELEASES_URL))
+                                            } else if (GitHubReleaseChecker.isNewerVersion(XConstants.APP_VERSION, release.tagName)) {
+                                                if (settings.installUpdatesInApp && !release.apkDownloadUrl.isNullOrBlank()) {
+                                                    startInAppUpdate(release.apkDownloadUrl, release.tagName)
+                                                } else {
+                                                    nav.showSnackbar("Update available: ${release.tagName}")
+                                                    nav.openInBrowser(Uri.parse(release.htmlUrl))
+                                                }
+                                            } else {
+                                                nav.showSnackbar("You are on the latest version (${release.tagName}).")
+                                            }
+                                        } catch (e: Exception) {
+                                            nav.showSnackbar("Update check failed: ${e.message ?: "network error"}")
+                                        } finally {
+                                            checkingUpdates = false
+                                        }
+                                    }
+                                }
+                                SettingsActionRow(
+                                    title = "What's new",
+                                    subtitle = "Changelog for Ilay for X v${XConstants.APP_VERSION}",
+                                    icon = Icons.Rounded.AutoAwesome,
+                                    tag = "settings_whats_new",
+                                ) { showWhatsNewSheet() }
+                                SettingsActionRow(
+                                    title = "GitHub Repository",
+                                    subtitle = GitHubReleaseChecker.REPO_URL.removePrefix("https://"),
+                                    icon = Icons.Rounded.Code,
+                                    tag = "settings_github_repo",
+                                ) { nav.openInBrowser(Uri.parse(GitHubReleaseChecker.REPO_URL)) }
+                                ListItem(
+                                    headlineContent = { Text("Ilay for X") },
+                                    supportingContent = { Text("Version ${XConstants.APP_VERSION} · 100% Direct First-Party X Engine · Zero Telemetry") },
+                                    leadingContent = { Icon(Icons.Rounded.Info, null, tint = MaterialTheme.colorScheme.primary) },
+                                    colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+                                )
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -679,6 +870,50 @@ fun SettingsScreen() {
 
     if (showAiDialog) {
         AiConfigDialog(onDismiss = { showAiDialog = false })
+    }
+}
+
+@Composable
+private fun CategoryRow(
+    title: String,
+    subtitle: String,
+    icon: ImageVector,
+    badgeBg: Color,
+    badgeFg: Color,
+    first: Boolean,
+    last: Boolean,
+    tag: String,
+    onClick: () -> Unit,
+) {
+    Surface(
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        modifier = Modifier
+            .fillMaxWidth()
+            .groupRowClip(first = first, last = last)
+            .clickable(onClick = onClick)
+            .testTag(tag),
+    ) {
+        Row(
+            Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Box(
+                Modifier.size(40.dp).clip(CircleShape).background(badgeBg),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(icon, null, tint = badgeFg, modifier = Modifier.size(21.dp))
+            }
+            Spacer(Modifier.width(14.dp))
+            Column(Modifier.weight(1f)) {
+                Text(title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                Text(subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
+            }
+            Icon(
+                Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                null,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
     }
 }
 
@@ -702,6 +937,102 @@ private fun SettingsGroup(title: String, content: @Composable () -> Unit) {
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun SegmentedSetting(
+    title: String,
+    options: List<String>,
+    selectedIndex: Int,
+    onSelect: (Int) -> Unit,
+) {
+    Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)) {
+        Text(title, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+        Spacer(Modifier.height(8.dp))
+        SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
+            options.forEachIndexed { idx, label ->
+                SegmentedButton(
+                    selected = idx == selectedIndex,
+                    onClick = { onSelect(idx) },
+                    shape = SegmentedButtonDefaults.itemShape(index = idx, count = options.size),
+                    label = { Text(label, maxLines = 1) },
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun SliderSetting(
+    title: String,
+    value: Float,
+    range: ClosedFloatingPointRange<Float>,
+    onValueChange: (Float) -> Unit,
+) {
+    Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp)) {
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+            Text(title, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+            Text("${(value * 100).toInt()}%", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        Slider(value = value, onValueChange = onValueChange, valueRange = range)
+    }
+}
+
+@Composable
+private fun PickerDialogRow(
+    title: String,
+    valueLabel: String,
+    options: List<Pair<String, String>>,
+    selectedIndex: Int,
+    onSelect: (Int) -> Unit,
+) {
+    var open by remember { mutableStateOf(false) }
+    ListItem(
+        headlineContent = { Text(title, fontWeight = FontWeight.Medium) },
+        supportingContent = { Text(valueLabel) },
+        trailingContent = { Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, null) },
+        colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+        modifier = Modifier.clickable { open = true },
+    )
+    if (open) {
+        AlertDialog(
+            onDismissRequest = { open = false },
+            title = { Text(title) },
+            text = {
+                Column {
+                    options.forEachIndexed { idx, (label, desc) ->
+                        Row(
+                            Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .clickable {
+                                    onSelect(idx)
+                                    open = false
+                                }
+                                .padding(horizontal = 4.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            RadioButton(selected = idx == selectedIndex, onClick = {
+                                onSelect(idx)
+                                open = false
+                            })
+                            Spacer(Modifier.width(8.dp))
+                            Column {
+                                Text(label, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                                if (desc.isNotBlank()) {
+                                    Text(desc, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { open = false }) { Text("Close") }
+            },
+        )
+    }
+}
+
 @Composable
 private fun SettingsActionRow(
     title: String,
@@ -714,6 +1045,7 @@ private fun SettingsActionRow(
         headlineContent = { Text(title, fontWeight = FontWeight.Medium) },
         supportingContent = { Text(subtitle) },
         leadingContent = { Icon(icon, null, tint = MaterialTheme.colorScheme.primary) },
+        colors = ListItemDefaults.colors(containerColor = Color.Transparent),
         modifier = Modifier.clickable(onClick = onClick).testTag(tag),
     )
 }
@@ -729,6 +1061,7 @@ private fun SettingsSwitchRow(
         headlineContent = { Text(title, fontWeight = FontWeight.Medium) },
         supportingContent = { Text(subtitle) },
         trailingContent = { Switch(checked = checked, onCheckedChange = onCheckedChange) },
+        colors = ListItemDefaults.colors(containerColor = Color.Transparent),
         modifier = Modifier.clickable { onCheckedChange(!checked) },
     )
 }

@@ -218,9 +218,10 @@ class AppNavigator(
             MediaType.VIDEO, MediaType.GIF -> openTweetVideo(this, tweet, item)
             MediaType.PHOTO -> {
                 val photos = media.filter { it.type == MediaType.PHOTO }
+                val dataSaver = app.settings.value.dataSaver
                 if (photos.size <= 1) {
                     openImage(
-                        url = item.toGalleryImage().url,
+                        url = item.toGalleryImage(fullScreen = true, dataSaver = dataSaver).url,
                         title = "@${tweet.author.handle}",
                         thumb = item.url,
                         source = "${tweet.id}:${item.id}",
@@ -229,7 +230,7 @@ class AppNavigator(
                 } else {
                     val photoIdx = photos.indexOfFirst { it.id == item.id }.coerceAtLeast(0)
                     openGallery(
-                        images = photos.map { it.toGalleryImage() },
+                        images = photos.map { it.toGalleryImage(fullScreen = true, dataSaver = dataSaver) },
                         title = "@${tweet.author.handle}",
                         initialIndex = photoIdx,
                         source = tweet.id,

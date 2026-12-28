@@ -32,7 +32,26 @@ class SettingsStore(private val p: Prefs) {
             darkSeedColor = p.getLong("darkSeedColor")?.and(0xFFFFFFFFL) ?: d.darkSeedColor,
             cornerRoundness = idx(CornerRoundness.entries.toTypedArray(), "cornerRoundness", d.cornerRoundness),
             commentCornerRoundness = idx(CornerRoundness.entries.toTypedArray(), "commentCornerRoundness", d.commentCornerRoundness),
-            postDisplay = idx(PostDisplay.entries.toTypedArray(), "x_postDisplay", d.postDisplay),
+            postDisplay = PostDisplay.fromStored(p.getString("x_postDisplayName"), p.getInt("x_postDisplay")),
+            miniThumbLeft = b("miniThumbLeft", d.miniThumbLeft),
+            voteGlow = b("voteGlow", d.voteGlow),
+            postTextLines = p.getInt("postTextLines") ?: d.postTextLines,
+            postTitleWeight = p.getInt("postTitleWeight") ?: d.postTitleWeight,
+            markReadOnScroll = b("markReadOnScroll", d.markReadOnScroll),
+            hideReadPosts = b("hideReadPosts", d.hideReadPosts),
+            commentStyle = idx(CommentStyle.entries.toTypedArray(), "commentStyle", d.commentStyle),
+            commentTextScale = (p.getDouble("commentTextScale") ?: d.commentTextScale).coerceIn(0.8, 1.6),
+            commentAvatars = b("commentAvatars", d.commentAvatars),
+            tapToCollapse = b("tapToCollapse", d.tapToCollapse),
+            collapseTopLevel = b("collapseTopLevel", d.collapseTopLevel),
+            volumeKeyNavigation = b("volumeKeyNavigation", d.volumeKeyNavigation),
+            swipeCommentStart = SwipeAction.parse(p.getString("x_swipeCommentStart"), d.swipeCommentStart),
+            swipeCommentEnd = SwipeAction.parse(p.getString("x_swipeCommentEnd"), d.swipeCommentEnd),
+            threadFabPosition = idx(ThreadFabPosition.entries.toTypedArray(), "threadFabPosition", d.threadFabPosition),
+            threadButtonsHideOnScroll = b("threadButtonsHideOnScroll", d.threadButtonsHideOnScroll),
+            browseMediaKind = idx(BrowseMediaKind.entries.toTypedArray(), "browseMediaKind", d.browseMediaKind),
+            checkUpdates = b("checkUpdates", d.checkUpdates),
+            installUpdatesInApp = b("installUpdatesInApp", d.installUpdatesInApp),
             headerHeight = idx(HeaderHeight.entries.toTypedArray(), "headerHeight", d.headerHeight),
             inAppBrowser = b("inAppBrowser", d.inAppBrowser),
             dataSaver = b("x_dataSaver", d.dataSaver),
@@ -81,6 +100,9 @@ class SettingsStore(private val p: Prefs) {
             digestNotify = b("digestNotify", d.digestNotify),
             digestTime = (p.getInt("digestTime") ?: d.digestTime).coerceIn(0, 24 * 60 - 1),
             digestLanguage = p.getString("digestLanguage"),
+            digestOrder = p.getInt("digestOrder") ?: d.digestOrder,
+            digestShowRead = b("digestShowRead", d.digestShowRead),
+            digestSwipe = b("digestSwipe", d.digestSwipe),
             aiModel = p.getString("aiModel") ?: d.aiModel,
             aiSummaryStyle = p.getInt("aiSummaryStyle") ?: d.aiSummaryStyle,
             aiPrompts = SummaryPrompts.parse(p.getString(SummaryPrompts.PREFS_KEY)),
@@ -138,7 +160,30 @@ class SettingsStore(private val p: Prefs) {
     fun setAppFont(v: AppFont) { p.setString("appFont", v.key); set { it.copy(appFont = v) } }
     fun setCornerRoundness(v: CornerRoundness) { p.setInt("cornerRoundness", v.ordinal); set { it.copy(cornerRoundness = v) } }
     fun setCommentCornerRoundness(v: CornerRoundness) { p.setInt("commentCornerRoundness", v.ordinal); set { it.copy(commentCornerRoundness = v) } }
-    fun setPostDisplay(v: PostDisplay) { p.setInt("x_postDisplay", v.ordinal); set { it.copy(postDisplay = v) } }
+    fun setPostDisplay(v: PostDisplay) {
+        p.setString("x_postDisplayName", v.name)
+        set { it.copy(postDisplay = v) }
+    }
+    fun setMiniThumbLeft(v: Boolean) { p.setBool("miniThumbLeft", v); set { it.copy(miniThumbLeft = v) } }
+    fun setVoteGlow(v: Boolean) { p.setBool("voteGlow", v); set { it.copy(voteGlow = v) } }
+    fun setPostTextLines(v: Int) { p.setInt("postTextLines", v); set { it.copy(postTextLines = v) } }
+    fun setPostTitleWeight(v: Int) { p.setInt("postTitleWeight", v); set { it.copy(postTitleWeight = v) } }
+    fun setMarkReadOnScroll(v: Boolean) { p.setBool("markReadOnScroll", v); set { it.copy(markReadOnScroll = v) } }
+    fun setHideReadPosts(v: Boolean) { p.setBool("hideReadPosts", v); set { it.copy(hideReadPosts = v) } }
+    fun setCommentStyle(v: CommentStyle) { p.setInt("commentStyle", v.ordinal); set { it.copy(commentStyle = v) } }
+    fun setCommentTextScale(v: Double) { p.setDouble("commentTextScale", v); set { it.copy(commentTextScale = v) } }
+    fun setCommentAvatars(v: Boolean) { p.setBool("commentAvatars", v); set { it.copy(commentAvatars = v) } }
+    fun setTapToCollapse(v: Boolean) { p.setBool("tapToCollapse", v); set { it.copy(tapToCollapse = v) } }
+    fun setCollapseTopLevel(v: Boolean) { p.setBool("collapseTopLevel", v); set { it.copy(collapseTopLevel = v) } }
+    fun setVolumeKeyNavigation(v: Boolean) { p.setBool("volumeKeyNavigation", v); set { it.copy(volumeKeyNavigation = v) } }
+    fun setThreadFabPosition(v: ThreadFabPosition) { p.setInt("threadFabPosition", v.ordinal); set { it.copy(threadFabPosition = v) } }
+    fun setThreadButtonsHideOnScroll(v: Boolean) { p.setBool("threadButtonsHideOnScroll", v); set { it.copy(threadButtonsHideOnScroll = v) } }
+    fun setBrowseMediaKind(v: BrowseMediaKind) { p.setInt("browseMediaKind", v.ordinal); set { it.copy(browseMediaKind = v) } }
+    fun setCheckUpdates(v: Boolean) { p.setBool("checkUpdates", v); set { it.copy(checkUpdates = v) } }
+    fun setInstallUpdatesInApp(v: Boolean) { p.setBool("installUpdatesInApp", v); set { it.copy(installUpdatesInApp = v) } }
+    fun setDigestOrder(v: Int) { p.setInt("digestOrder", v); set { it.copy(digestOrder = v) } }
+    fun setDigestShowRead(v: Boolean) { p.setBool("digestShowRead", v); set { it.copy(digestShowRead = v) } }
+    fun setDigestSwipe(v: Boolean) { p.setBool("digestSwipe", v); set { it.copy(digestSwipe = v) } }
     fun setHeaderHeight(v: HeaderHeight) { p.setInt("headerHeight", v.ordinal); set { it.copy(headerHeight = v) } }
     fun setInAppBrowser(v: Boolean) { p.setBool("inAppBrowser", v); set { it.copy(inAppBrowser = v) } }
     fun setDataSaver(v: Boolean) { p.setBool("x_dataSaver", v); set { it.copy(dataSaver = v) } }
@@ -149,6 +194,9 @@ class SettingsStore(private val p: Prefs) {
         set {
             when (key) {
                 "x_swipePostStart" -> it.copy(swipePostStart = a)
+                "x_swipePostEnd" -> it.copy(swipePostEnd = a)
+                "x_swipeCommentStart" -> it.copy(swipeCommentStart = a)
+                "x_swipeCommentEnd" -> it.copy(swipeCommentEnd = a)
                 else -> it.copy(swipePostEnd = a)
             }
         }
@@ -301,7 +349,7 @@ class SettingsStore(private val p: Prefs) {
         if (next.hidePromoted != prev.hidePromoted) p.setBool("x_hidePromoted", next.hidePromoted)
         if (next.preferXNativeTranslate != prev.preferXNativeTranslate) p.setBool("x_preferXNativeTranslate", next.preferXNativeTranslate)
         if (next.offlineCache != prev.offlineCache) p.setBool("x_offlineCache", next.offlineCache)
-        if (next.postDisplay != prev.postDisplay) p.setInt("x_postDisplay", next.postDisplay.ordinal)
+        if (next.postDisplay != prev.postDisplay) p.setString("x_postDisplayName", next.postDisplay.name)
         if (next.cornerRoundness != prev.cornerRoundness) p.setInt("cornerRoundness", next.cornerRoundness.ordinal)
         if (next.headerHeight != prev.headerHeight) p.setInt("headerHeight", next.headerHeight.ordinal)
         if (next.navStyle != prev.navStyle) p.setInt("navStyle", next.navStyle)

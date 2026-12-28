@@ -74,23 +74,39 @@ fun TweetListView(
     val state by controller.state.collectAsStateWithLifecycle()
     val overrides by app.tweetOverrides.state.collectAsStateWithLifecycle()
     val settings by app.settings.state.collectAsStateWithLifecycle()
+    val history by app.history.state.collectAsStateWithLifecycle()
     val nav = LocalNavigator.current
     val scope = rememberCoroutineScope()
-    val visibleTweets = remember(state.tweets, overrides) {
-        state.tweets.filter { overrides[it.id]?.deleted != true }
+    val readIds = remember(history) { history.mapTo(HashSet()) { it.id } }
+    val visibleTweets = remember(state.tweets, overrides, settings.hideReadPosts, readIds) {
+        state.tweets.filter { t ->
+            overrides[t.id]?.deleted != true &&
+                (!settings.hideReadPosts || t.id !in readIds)
+        }
     }
 
-    val itemSpacing = when (settings.postDisplay) {
-        PostDisplay.CALM -> 0.dp
-        PostDisplay.CARD -> 10.dp
-        PostDisplay.COMPACT -> 0.dp
+    // Mark tweets as read when scrolled past (original Ilay markReadOnScroll).
+    LaunchedEffect(listState, settings.markReadOnScroll, visibleTweets) {
+        if (!settings.markReadOnScroll || !settings.trackHistory) return@LaunchedEffect
+        var prevFirst = listState.firstVisibleItemIndex
+        androidx.compose.runtime.snapshotFlow { listState.firstVisibleItemIndex }.collect { cur ->
+            if (cur > prevFirst) {
+                val offset = if (header != null) 1 else 0
+                for (idx in (prevFirst - offset).coerceAtLeast(0) until (cur - offset).coerceAtMost(visibleTweets.size)) {
+                    visibleTweets.getOrNull(idx)?.let { app.history.markViewed(it) }
+                }
+            }
+            prevFirst = cur
+        }
     }
+
+    val itemSpacing = if (settings.postDisplay == PostDisplay.COMPACT) 6.dp else 10.dp
     val listPadding = when (settings.postDisplay) {
-        PostDisplay.CARD -> contentPadding
-        PostDisplay.CALM, PostDisplay.COMPACT -> PaddingValues(
+        PostDisplay.COMPACT -> PaddingValues(
             top = contentPadding.calculateTopPadding(),
             bottom = contentPadding.calculateBottomPadding(),
         )
+        else -> contentPadding
     }
 
     LaunchedEffect(controller) { controller.start() }
