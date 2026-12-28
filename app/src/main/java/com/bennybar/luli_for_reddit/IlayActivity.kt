@@ -84,6 +84,7 @@ import com.bennybar.luli_for_reddit.feature.feed.ListsScreen
 import com.bennybar.luli_for_reddit.feature.feed.OfflineScreen
 import com.bennybar.luli_for_reddit.feature.feed.SearchScreen
 import com.bennybar.luli_for_reddit.feature.feed.UserProfileScreen
+import com.bennybar.luli_for_reddit.feature.foryou.ManageForYouScreen
 import com.bennybar.luli_for_reddit.feature.home.HomeScreen
 import com.bennybar.luli_for_reddit.feature.home.SideBarPage
 import com.bennybar.luli_for_reddit.feature.inbox.DmThreadScreen
@@ -182,6 +183,7 @@ class IlayActivity : ComponentActivity() {
     override fun onStop() {
         super.onStop()
         app.history.flush()
+        app.forYou.flush()
         Analytics.flushPostsOpened()
     }
 
@@ -345,6 +347,7 @@ private fun AppRoot(pendingLink: MutableStateFlow<Uri?>) {
                             screen<Route.Settings> { SettingsScreen() }
                             screen<Route.ThemeColors> { ThemeColorsScreen() }
                             screen<Route.ContentFilters> { ContentFiltersScreen() }
+                            screen<Route.ManageForYou> { ManageForYouScreen() }
                             screen<Route.XWeb> {
                                 val r = it.toRoute<Route.XWeb>()
                                 XWebScreen(r.url, r.title)

@@ -79,23 +79,26 @@ fun SearchScreen(initialQuery: String = "", fromHandle: String? = null) {
     var loading by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<Throwable?>(null) }
 
+    val searchController = remember(submittedQuery, activeTab) {
+        if (submittedQuery.isBlank() || activeTab == SearchTab.PEOPLE) null
+        else FeedController(app) { cursor ->
+            app.repository.searchTweets(submittedQuery, activeTab, cursor).getOrThrow()
+        }
+    }
+
     fun executeSearch(q: String, tab: SearchTab = activeTab) {
         val clean = q.trim()
         if (clean.isEmpty()) return
         submittedQuery = clean
         activeTab = tab
-        scope.launch {
-            loading = true
-            error = null
-            runCatching {
-                if (tab == SearchTab.PEOPLE) {
-                    users = app.repository.searchPeople(clean)
-                } else {
-                    val page = app.repository.searchTweets(clean, tab).getOrThrow()
-                    tweets = page.tweets
-                }
-            }.onFailure { error = it }
-            loading = false
+        if (tab == SearchTab.PEOPLE) {
+            scope.launch {
+                loading = true
+                error = null
+                runCatching { users = app.repository.searchPeople(clean) }
+                    .onFailure { error = it }
+                loading = false
+            }
         }
     }
 
@@ -243,11 +246,11 @@ fun SearchScreen(initialQuery: String = "", fromHandle: String? = null) {
                 }
             }
 
-            loading -> Box(Modifier.fillMaxSize().padding(pad), contentAlignment = Alignment.Center) {
+            loading && activeTab == SearchTab.PEOPLE -> Box(Modifier.fillMaxSize().padding(pad), contentAlignment = Alignment.Center) {
                 CircularProgressIndicator()
             }
 
-            error != null -> ErrorView(error, Modifier.padding(pad), onRetry = { executeSearch(submittedQuery, activeTab) })
+            error != null && activeTab == SearchTab.PEOPLE -> ErrorView(error, Modifier.padding(pad), onRetry = { executeSearch(submittedQuery, activeTab) })
 
             activeTab == SearchTab.PEOPLE -> {
                 if (users.isEmpty()) {
@@ -267,22 +270,12 @@ fun SearchScreen(initialQuery: String = "", fromHandle: String? = null) {
                 }
             }
 
-            else -> {
-                if (tweets.isEmpty()) {
-                    Box(Modifier.fillMaxSize().padding(pad), contentAlignment = Alignment.Center) {
-                        Text("No posts found for \"$submittedQuery\".", color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    }
-                } else {
-                    LazyColumn(
-                        contentPadding = PaddingValues(12.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp),
-                        modifier = Modifier.fillMaxSize().padding(pad),
-                    ) {
-                        items(tweets, key = { it.id }) { tweet ->
-                            TweetCard(tweet = tweet)
-                        }
-                    }
-                }
+            searchController != null -> {
+                TweetListView(
+                    controller = searchController,
+                    modifier = Modifier.padding(pad),
+                    emptyMessage = "No posts found for \"$submittedQuery\".",
+                )
             }
         }
     }

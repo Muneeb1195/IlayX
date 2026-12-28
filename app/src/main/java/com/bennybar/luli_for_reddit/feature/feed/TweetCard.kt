@@ -1,9 +1,14 @@
 package com.bennybar.luli_for_reddit.feature.feed
 
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -22,14 +27,17 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Article
+import androidx.compose.material.icons.automirrored.rounded.Reply
 import androidx.compose.material.icons.outlined.BookmarkBorder
 import androidx.compose.material.icons.outlined.ChatBubbleOutline
 import androidx.compose.material.icons.outlined.FavoriteBorder
+import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Block
 import androidx.compose.material.icons.rounded.Bookmark
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FormatQuote
@@ -43,6 +51,7 @@ import androidx.compose.material.icons.rounded.PushPin
 import androidx.compose.material.icons.rounded.Repeat
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Translate
+import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.Verified
 import androidx.compose.material.icons.rounded.VolumeOff
 import androidx.compose.material.icons.rounded.Visibility
@@ -59,15 +68,20 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
@@ -104,20 +118,34 @@ import com.bennybar.luli_for_reddit.model.VerifiedType
 import com.bennybar.luli_for_reddit.model.XArticle
 import com.bennybar.luli_for_reddit.model.XUser
 import com.bennybar.luli_for_reddit.nav.LocalNavigator
+import com.bennybar.luli_for_reddit.settings.PostDisplay
+import com.bennybar.luli_for_reddit.settings.ReadDim
 import com.bennybar.luli_for_reddit.settings.Settings
+import com.bennybar.luli_for_reddit.settings.SwipeAction
 import com.bennybar.luli_for_reddit.settings.autoplayAllowed
 import com.bennybar.luli_for_reddit.settings.autoplayMode
+import com.bennybar.luli_for_reddit.settings.readDim
 import com.bennybar.luli_for_reddit.ui.Overlays
+import com.bennybar.luli_for_reddit.ui.rememberPressShape
 import com.bennybar.luli_for_reddit.ui.theme.LocalActionColors
 import com.bennybar.luli_for_reddit.ui.theme.ScaledText
 import com.bennybar.luli_for_reddit.ui.theme.TextKind
 import com.bennybar.luli_for_reddit.ui.theme.corner
 import kotlinx.coroutines.launch
 
+/** Read-post dimming local: when true, text softens while images/videos stay bright. */
+private val LocalReadTextDim = staticCompositionLocalOf { false }
+
+private fun Modifier.readTextAlpha(): Modifier = this.alpha(0.62f)
+
+private const val LONG_TWEET_COLLAPSE_CHARS = 320
+
 /**
- * Primary Bloom Material 3 Expressive Tweet Card used across Home, Explore, Profiles, Lists,
- * Communities, Bookmarks, Search, and Thread views.
+ * Primary Bloom Material 3 Expressive Tweet Card supporting Calm, Cards, and Compact
+ * display styles, read dimming, configurable swipe actions, press-morph corners,
+ * micro-animations, inline long-post folding, and For You reason badges.
  */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun TweetCard(
     tweet: Tweet,
@@ -125,11 +153,15 @@ fun TweetCard(
     isFocal: Boolean = false,
     showThreadRailBelow: Boolean = false,
     showThreadRailAbove: Boolean = false,
+    displayOverride: PostDisplay? = null,
+    forYouReason: String? = null,
+    onTuneForYou: (() -> Unit)? = null,
     onClick: (() -> Unit)? = null,
 ) {
     val nav = LocalNavigator.current
     val settings by app.settings.state.collectAsStateWithLifecycle()
     val overrides by app.tweetOverrides.state.collectAsStateWithLifecycle()
+    val history by app.history.state.collectAsStateWithLifecycle()
     val effective = remember(tweet, overrides) { app.tweetOverrides.apply(tweet) }
     val cs = MaterialTheme.colorScheme
     val actions = LocalActionColors.current
@@ -137,262 +169,579 @@ fun TweetCard(
 
     var translatedText by remember(effective.id) { mutableStateOf<String?>(null) }
     var translating by remember(effective.id) { mutableStateOf(false) }
+    var textExpanded by remember(effective.id) { mutableStateOf(false) }
 
-    val openThread = onClick ?: { nav.openTweet(effective) }
-    val cardShape = RoundedCornerShape(corner(if (isFocal) 28.dp else 24.dp))
+    val display = if (isFocal) PostDisplay.CARD else (displayOverride ?: settings.postDisplay)
+    val seen = !isFocal && settings.trackHistory && remember(history, effective.id) { history.any { it.id == effective.id } }
+    val dimMode = if (seen) settings.readDim else ReadDim.OFF
+    val cardVeil = if (dimMode == ReadDim.CARD) cs.surface.copy(alpha = 0.45f) else Color.Transparent
+
+    val openThread = onClick ?: {
+        app.forYou.learner.open(effective)
+        nav.openTweet(effective)
+    }
+    val triggerTranslate: () -> Unit = {
+        if (translatedText != null) {
+            translatedText = null
+        } else {
+            scope.launch {
+                translating = true
+                translatedText = Translate.translateTweet(app.context, effective.id, effective.text)
+                    .getOrNull()?.first
+                translating = false
+            }
+        }
+    }
+
+    val cardCorner = corner(if (isFocal) 28.dp else 24.dp)
+    val pressShape = rememberPressShape(cardCorner)
+
+    val veilMod = if (cardVeil.alpha > 0f) {
+        Modifier.drawWithContent {
+            drawContent()
+            drawRect(cardVeil)
+        }
+    } else Modifier
+
+    val rawBody = translatedText ?: effective.text
+    val isLongText = !isFocal && rawBody.length > LONG_TWEET_COLLAPSE_CHARS && !textExpanded
+    val shownBody = if (isLongText) rawBody.take(LONG_TWEET_COLLAPSE_CHARS).trimEnd() + "…" else rawBody
 
     val cardContent: @Composable () -> Unit = {
-        Surface(
-            modifier = modifier
-                .fillMaxWidth()
-                .testTag("tweet_card_${effective.id}")
-                .clip(cardShape)
-                .clickable(onClick = openThread),
-            shape = cardShape,
-            color = if (isFocal) cs.surfaceContainer else cs.surfaceContainerLow,
-            tonalElevation = if (isFocal) 2.dp else 0.dp,
-        ) {
-            Column(Modifier.padding(horizontal = 16.dp, vertical = 14.dp)) {
-                // Social context header (Reposted by / Pinned / Replying to)
-                if (effective.isPinned) {
-                    SocialContextRow(Icons.Rounded.PushPin, "Pinned")
-                } else if (!effective.repostedBy.isNullOrBlank()) {
-                    SocialContextRow(Icons.Rounded.Repeat, "${effective.repostedBy} reposted")
-                }
-
-                // Author header row
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    XAvatar(
-                        user = effective.author,
-                        size = if (isFocal) 46.dp else 40.dp,
-                        onClick = { nav.openUser(effective.author.handle) },
-                    )
-                    Spacer(Modifier.width(10.dp))
-                    Column(
-                        Modifier
-                            .weight(1f)
-                            .clickable { nav.openUser(effective.author.handle) },
-                    ) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text(
-                                effective.author.displayName.ifBlank { effective.author.handle },
-                                style = MaterialTheme.typography.titleSmall,
-                                fontWeight = FontWeight.SemiBold,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f, fill = false),
-                            )
-                            VerifiedBadge(effective.author.verifiedType, effective.author.isProtected)
-                            if (!isFocal) {
-                                Text(
-                                    " · ${relativeTime(effective.createdAtMs / 1000.0)}",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = cs.onSurfaceVariant,
-                                    maxLines = 1,
-                                )
-                            }
-                        }
-                        Text(
-                            "@${effective.author.handle}",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = cs.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                    IconButton(
-                        onClick = {
-                            showTweetActionsSheet(
-                                tweet = effective,
-                                onTranslate = {
-                                    if (translatedText != null) {
-                                        translatedText = null
-                                    } else {
-                                        scope.launch {
-                                            translating = true
-                                            translatedText = Translate.translateTweet(app.context, effective.id, effective.text)
-                                                .getOrNull()?.first
-                                            translating = false
-                                        }
-                                    }
-                                },
-                            )
-                        },
-                        modifier = Modifier.testTag("tweet_more_${effective.id}"),
-                    ) {
-                        Icon(Icons.Rounded.MoreHoriz, "More options", tint = cs.onSurfaceVariant)
-                    }
-                }
-
-                val replyHandle = effective.inReplyToHandle
-                if (!replyHandle.isNullOrBlank() && !isFocal) {
-                    Text(
-                        "Replying to @$replyHandle",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = cs.primary,
-                        modifier = Modifier
-                            .padding(top = 4.dp)
-                            .clickable { nav.openUser(replyHandle) },
-                    )
-                }
-
-                // Body text
-                if (effective.text.isNotBlank()) {
-                    Spacer(Modifier.height(8.dp))
-                    ScaledText(TextKind.POST_TEXT) {
-                        TweetRichText(
-                            text = translatedText ?: effective.text,
-                            style = if (isFocal) MaterialTheme.typography.bodyLarge.copy(lineHeight = 24.sp)
-                            else MaterialTheme.typography.bodyMedium.copy(lineHeight = 21.sp),
-                            onMentionClick = { nav.openUser(it) },
-                            onHashtagClick = { nav.openSearch(it) },
-                            onUrlClick = { nav.openLink(it) },
-                            onBodyClick = if (isFocal) null else openThread,
-                        )
-                    }
-                }
-
-                // Translation indicator / toggle
-                if (translating) {
-                    Row(
-                        Modifier.padding(top = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        CircularProgressIndicator(Modifier.size(14.dp), strokeWidth = 2.dp)
-                        Text("Translating…", style = MaterialTheme.typography.labelSmall, color = cs.onSurfaceVariant)
-                    }
-                } else if (translatedText != null) {
-                    Text(
-                        "Translated · Show original",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = cs.primary,
-                        modifier = Modifier
-                            .padding(top = 6.dp)
-                            .clickable { translatedText = null },
-                    )
-                }
-
-                // Media attachments (1-4 photos, GIF, or video)
-                if (effective.media.isNotEmpty()) {
-                    Spacer(Modifier.height(10.dp))
-                    NsfwBlur(
-                        blur = blursSensitive(effective, settings),
-                        shape = RoundedCornerShape(corner(16.dp)),
-                        revealKey = effective.id,
-                    ) {
-                        TweetMediaSection(
-                            tweet = effective,
-                            settings = settings,
-                            onOpenMedia = { idx -> nav.openTweetMedia(effective, idx) },
-                        )
-                    }
-                }
-
-                // Poll widget
-                effective.poll?.let { poll ->
-                    Spacer(Modifier.height(10.dp))
-                    TweetPollCard(
-                        tweetId = effective.id,
-                        poll = poll,
-                        onVote = { choiceIdx ->
-                            scope.launch {
-                                runCatching { app.repository.votePoll(effective.id, poll, choiceIdx).getOrThrow() }
-                                    .onSuccess { updated ->
-                                        app.tweetOverrides.setPoll(effective.id, updated)
-                                        nav.showSnackbar("Vote recorded")
-                                    }
-                                    .onFailure { nav.showActionError("vote in poll", it) }
-                            }
-                        },
-                    )
-                }
-
-                // X Article card
-                effective.article?.let { article ->
-                    Spacer(Modifier.height(10.dp))
-                    TweetArticleCard(article) { nav.openArticle(effective.id, article) }
-                }
-
-                // Link Preview card (if no media/article/quote)
-                if (effective.media.isEmpty() && effective.article == null && effective.quotedTweet == null) {
-                    effective.linkPreview?.let { preview ->
-                        Spacer(Modifier.height(10.dp))
-                        TweetLinkPreviewCard(preview) { nav.openLink(preview.url) }
-                    }
-                }
-
-                // Quoted tweet card
-                effective.quotedTweet?.let { quoted ->
-                    Spacer(Modifier.height(10.dp))
-                    QuotedTweetCard(quoted) {
-                        if (quoted.id.isNotBlank()) nav.openTweetId(quoted.id, quoted.author?.handle.orEmpty())
-                    }
-                }
-
-                // Community Note banner
-                effective.communityNote?.let { note ->
-                    Spacer(Modifier.height(10.dp))
-                    CommunityNoteCard(note) { nav.openLink(it) }
-                }
-
-                // Focal timestamp + detailed metrics strip
-                if (isFocal) {
-                    Spacer(Modifier.height(12.dp))
-                    Text(
-                        buildString {
-                            append(relativeTime(effective.createdAtMs / 1000.0))
-                            if (!effective.sourceLabel.isNullOrBlank()) append(" · ${effective.sourceLabel}")
-                            if (effective.metrics.views > 0) append(" · ${formatCount(effective.metrics.views.toInt())} views")
-                        },
-                        style = MaterialTheme.typography.labelMedium,
-                        color = cs.onSurfaceVariant,
-                    )
-                    HorizontalDivider(Modifier.padding(top = 10.dp), color = cs.outlineVariant.copy(alpha = 0.5f))
-                } else {
-                    Spacer(Modifier.height(6.dp))
-                }
-
-                // Action bar (Reply, Repost/Quote, Like, Bookmark, Views, Share)
-                TweetActionBar(
-                    tweet = effective,
-                    showViews = settings.showViewCounts && !isFocal && effective.metrics.views > 0,
-                    onReply = {
-                        nav.openComposer(
-                            replyToTweetId = effective.id,
-                            replyToHandle = effective.author.handle,
-                        )
-                    },
+        CompositionLocalProvider(LocalReadTextDim provides (dimMode == ReadDim.TEXT)) {
+            val dimText = LocalReadTextDim.current
+            if (display == PostDisplay.COMPACT && !isFocal) {
+                CompactTweetRow(
+                    effective = effective,
+                    shownText = shownBody,
+                    dimText = dimText,
+                    forYouReason = forYouReason,
+                    modifier = modifier.then(veilMod),
+                    onClick = openThread,
+                    onLongClick = onTuneForYou ?: { showTweetActionsSheet(effective, triggerTranslate, onTuneForYou) },
+                    onReply = { nav.openComposer(replyToTweetId = effective.id, replyToHandle = effective.author.handle) },
                     onRepost = { showRepostOrQuoteSheet(effective) },
                     onLike = { toggleLike(effective, scope, nav) },
                     onBookmark = { toggleBookmark(effective, scope, nav) },
-                    onShare = { nav.share(effective.permalink, subject = "@${effective.author.handle}") },
+                    onOpenMedia = { idx -> nav.openTweetMedia(effective, idx) },
                 )
+            } else {
+                val innerContent: @Composable () -> Unit = {
+                    Column(
+                        Modifier.padding(
+                            horizontal = if (display == PostDisplay.CALM) 16.dp else 16.dp,
+                            vertical = if (display == PostDisplay.CALM) 12.dp else 14.dp,
+                        ),
+                    ) {
+                        // Optional "Why you're seeing this" badge (Ilay Mix / on-device For You)
+                        if (!forYouReason.isNullOrBlank()) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                modifier = Modifier
+                                    .padding(bottom = 6.dp)
+                                    .clip(CircleShape)
+                                    .clickable(enabled = onTuneForYou != null) { onTuneForYou?.invoke() }
+                                    .padding(horizontal = 2.dp, vertical = 1.dp),
+                            ) {
+                                Icon(Icons.Outlined.Info, null, Modifier.size(13.dp), tint = cs.primary)
+                                Text(
+                                    forYouReason,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = cs.primary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
+
+                        // Social context header (Reposted by / Pinned)
+                        if (effective.isPinned) {
+                            SocialContextRow(Icons.Rounded.PushPin, "Pinned")
+                        } else if (!effective.repostedBy.isNullOrBlank()) {
+                            SocialContextRow(Icons.Rounded.Repeat, "${effective.repostedBy} reposted")
+                        }
+
+                        // Author header row
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            XAvatar(
+                                user = effective.author,
+                                size = if (isFocal) 46.dp else 40.dp,
+                                onClick = { nav.openUser(effective.author.handle) },
+                            )
+                            Spacer(Modifier.width(10.dp))
+                            Column(
+                                Modifier
+                                    .weight(1f)
+                                    .clickable { nav.openUser(effective.author.handle) },
+                            ) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Text(
+                                        effective.author.displayName.ifBlank { effective.author.handle },
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.SemiBold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier
+                                            .weight(1f, fill = false)
+                                            .then(if (dimText) Modifier.readTextAlpha() else Modifier),
+                                    )
+                                    VerifiedBadge(effective.author.verifiedType, effective.author.isProtected)
+                                    if (!isFocal) {
+                                        Text(
+                                            " · ${relativeTime(effective.createdAtMs / 1000.0)}",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = cs.onSurfaceVariant,
+                                            maxLines = 1,
+                                        )
+                                    }
+                                }
+                                Text(
+                                    "@${effective.author.handle}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = cs.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            IconButton(
+                                onClick = { showTweetActionsSheet(effective, triggerTranslate, onTuneForYou) },
+                                modifier = Modifier.testTag("tweet_more_${effective.id}"),
+                            ) {
+                                Icon(Icons.Rounded.MoreHoriz, "More options", tint = cs.onSurfaceVariant)
+                            }
+                        }
+
+                        val replyHandle = effective.inReplyToHandle
+                        if (!replyHandle.isNullOrBlank() && !isFocal) {
+                            Text(
+                                "Replying to @$replyHandle",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = cs.primary,
+                                modifier = Modifier
+                                    .padding(top = 4.dp)
+                                    .clickable { nav.openUser(replyHandle) },
+                            )
+                        }
+
+                        // Body text with inline "Show more" for long note_tweets
+                        if (rawBody.isNotBlank()) {
+                            Spacer(Modifier.height(8.dp))
+                            ScaledText(TextKind.POST_TEXT) {
+                                Column(if (dimText) Modifier.readTextAlpha() else Modifier) {
+                                    TweetRichText(
+                                        text = shownBody,
+                                        style = if (isFocal) MaterialTheme.typography.bodyLarge.copy(lineHeight = 24.sp)
+                                        else MaterialTheme.typography.bodyMedium.copy(lineHeight = 21.sp),
+                                        onMentionClick = { nav.openUser(it) },
+                                        onHashtagClick = { nav.openSearch(it) },
+                                        onUrlClick = { nav.openLink(it) },
+                                        onBodyClick = if (isFocal) null else openThread,
+                                    )
+                                    if (isLongText) {
+                                        Text(
+                                            "Show more",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = cs.primary,
+                                            modifier = Modifier
+                                                .padding(top = 4.dp)
+                                                .clickable { textExpanded = true },
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        // Translation indicator / toggle
+                        if (translating) {
+                            Row(
+                                Modifier.padding(top = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                CircularProgressIndicator(Modifier.size(14.dp), strokeWidth = 2.dp)
+                                Text("Translating…", style = MaterialTheme.typography.labelSmall, color = cs.onSurfaceVariant)
+                            }
+                        } else if (translatedText != null) {
+                            Text(
+                                "Translated · Show original",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = cs.primary,
+                                modifier = Modifier
+                                    .padding(top = 6.dp)
+                                    .clickable { translatedText = null },
+                            )
+                        }
+
+                        // Media attachments (1-4 photos, GIF, or video)
+                        if (effective.media.isNotEmpty()) {
+                            Spacer(Modifier.height(10.dp))
+                            NsfwBlur(
+                                blur = blursSensitive(effective, settings),
+                                shape = RoundedCornerShape(corner(16.dp)),
+                                revealKey = effective.id,
+                            ) {
+                                TweetMediaSection(
+                                    tweet = effective,
+                                    settings = settings,
+                                    onOpenMedia = { idx ->
+                                        app.forYou.learner.viewMedia(effective)
+                                        nav.openTweetMedia(effective, idx)
+                                    },
+                                )
+                            }
+                        }
+
+                        // Poll widget
+                        effective.poll?.let { poll ->
+                            Spacer(Modifier.height(10.dp))
+                            TweetPollCard(
+                                tweetId = effective.id,
+                                poll = poll,
+                                onVote = { choiceIdx ->
+                                    scope.launch {
+                                        runCatching { app.repository.votePoll(effective.id, poll, choiceIdx).getOrThrow() }
+                                            .onSuccess { updated ->
+                                                app.tweetOverrides.setPoll(effective.id, updated)
+                                                nav.showSnackbar("Vote recorded")
+                                            }
+                                            .onFailure { nav.showActionError("vote in poll", it) }
+                                    }
+                                },
+                            )
+                        }
+
+                        // X Article card
+                        effective.article?.let { article ->
+                            Spacer(Modifier.height(10.dp))
+                            TweetArticleCard(article) { nav.openArticle(effective.id, article) }
+                        }
+
+                        // Link Preview card (if no media/article/quote)
+                        if (effective.media.isEmpty() && effective.article == null && effective.quotedTweet == null) {
+                            effective.linkPreview?.let { preview ->
+                                Spacer(Modifier.height(10.dp))
+                                TweetLinkPreviewCard(preview) { nav.openLink(preview.url) }
+                            }
+                        }
+
+                        // Quoted tweet card
+                        effective.quotedTweet?.let { quoted ->
+                            Spacer(Modifier.height(10.dp))
+                            QuotedTweetCard(quoted) {
+                                if (quoted.id.isNotBlank()) nav.openTweetId(quoted.id, quoted.author?.handle.orEmpty())
+                            }
+                        }
+
+                        // Community Note banner
+                        effective.communityNote?.let { note ->
+                            Spacer(Modifier.height(10.dp))
+                            CommunityNoteCard(note) { nav.openLink(it) }
+                        }
+
+                        // Focal timestamp + detailed metrics strip
+                        if (isFocal) {
+                            Spacer(Modifier.height(12.dp))
+                            Text(
+                                buildString {
+                                    append(formatFocalTimestamp(effective.createdAtMs))
+                                    if (!effective.sourceLabel.isNullOrBlank()) append(" · ${effective.sourceLabel}")
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = cs.onSurfaceVariant,
+                            )
+                            HorizontalDivider(Modifier.padding(top = 10.dp), color = cs.outlineVariant.copy(alpha = 0.45f))
+                            Row(
+                                Modifier.fillMaxWidth().padding(vertical = 8.dp),
+                                horizontalArrangement = Arrangement.spacedBy(14.dp),
+                            ) {
+                                if (effective.metrics.reposts > 0) FocalMetric("Reposts", effective.metrics.reposts)
+                                if (effective.metrics.quotes > 0) FocalMetric("Quotes", effective.metrics.quotes)
+                                if (effective.metrics.likes > 0) FocalMetric("Likes", effective.metrics.likes)
+                                if (effective.metrics.bookmarks > 0) FocalMetric("Bookmarks", effective.metrics.bookmarks)
+                                if (effective.metrics.views > 0) FocalMetric("Views", effective.metrics.views)
+                            }
+                            HorizontalDivider(color = cs.outlineVariant.copy(alpha = 0.45f))
+                        } else {
+                            Spacer(Modifier.height(4.dp))
+                        }
+
+                        // Action bar (Reply, Repost/Quote, Like, Bookmark, Views, Share)
+                        TweetActionBar(
+                            tweet = effective,
+                            showViews = settings.showViewCounts && !isFocal && effective.metrics.views > 0,
+                            onReply = {
+                                nav.openComposer(
+                                    replyToTweetId = effective.id,
+                                    replyToHandle = effective.author.handle,
+                                )
+                            },
+                            onRepost = { showRepostOrQuoteSheet(effective) },
+                            onLike = { toggleLike(effective, scope, nav) },
+                            onBookmark = { toggleBookmark(effective, scope, nav) },
+                            onShare = {
+                                app.forYou.learner.share(effective)
+                                nav.share(effective.permalink, subject = "@${effective.author.handle}")
+                            },
+                        )
+                    }
+                }
+
+                if (display == PostDisplay.CALM && !isFocal) {
+                    Column(
+                        modifier = modifier
+                            .fillMaxWidth()
+                            .then(veilMod)
+                            .testTag("tweet_card_${effective.id}")
+                            .combinedClickable(
+                                onClick = openThread,
+                                onLongClick = onTuneForYou ?: { showTweetActionsSheet(effective, triggerTranslate, onTuneForYou) },
+                            ),
+                    ) {
+                        innerContent()
+                        HorizontalDivider(color = cs.outlineVariant.copy(alpha = 0.4f))
+                    }
+                } else {
+                    Surface(
+                        modifier = modifier
+                            .fillMaxWidth()
+                            .then(veilMod)
+                            .testTag("tweet_card_${effective.id}")
+                            .clip(pressShape.shape)
+                            .combinedClickable(
+                                interactionSource = pressShape.source,
+                                indication = null,
+                                onClick = openThread,
+                                onLongClick = onTuneForYou ?: { showTweetActionsSheet(effective, triggerTranslate, onTuneForYou) },
+                            ),
+                        shape = pressShape.shape,
+                        color = if (isFocal) cs.surfaceContainer else cs.surfaceContainerLow,
+                        tonalElevation = if (isFocal) 2.dp else 0.dp,
+                    ) {
+                        innerContent()
+                    }
+                }
             }
         }
+    }
+
+    fun swipeSpecFor(action: SwipeAction): SwipeSpec? = when (action) {
+        SwipeAction.NONE -> null
+        SwipeAction.LIKE -> SwipeSpec(
+            icon = if (effective.viewerState.liked) Icons.Rounded.Favorite else Icons.Outlined.FavoriteBorder,
+            color = actions.like,
+            onTrigger = { toggleLike(effective, scope, nav) },
+        )
+        SwipeAction.REPOST -> SwipeSpec(
+            icon = Icons.Rounded.Repeat,
+            color = actions.repost,
+            onTrigger = { showRepostOrQuoteSheet(effective) },
+        )
+        SwipeAction.BOOKMARK -> SwipeSpec(
+            icon = if (effective.viewerState.bookmarked) Icons.Rounded.Bookmark else Icons.Outlined.BookmarkBorder,
+            color = actions.bookmark,
+            onTrigger = { toggleBookmark(effective, scope, nav) },
+        )
+        SwipeAction.REPLY -> SwipeSpec(
+            icon = Icons.AutoMirrored.Rounded.Reply,
+            color = cs.primary,
+            onTrigger = { nav.openComposer(replyToTweetId = effective.id, replyToHandle = effective.author.handle) },
+        )
+        SwipeAction.TRANSLATE -> SwipeSpec(
+            icon = Icons.Rounded.Translate,
+            color = cs.secondary,
+            onTrigger = triggerTranslate,
+        )
     }
 
     if (isFocal || !settings.swipeActionsEnabled) {
         cardContent()
     } else {
-        // Optional Bloom swipe gestures: swipe right = Like, swipe left = Bookmark
         SwipeActions(
-            start = SwipeSpec(
-                icon = if (effective.viewerState.liked) Icons.Rounded.Favorite else Icons.Outlined.FavoriteBorder,
-                color = actions.like,
-                onTrigger = { toggleLike(effective, scope, nav) },
-            ),
-            end = SwipeSpec(
-                icon = if (effective.viewerState.bookmarked) Icons.Rounded.Bookmark else Icons.Outlined.BookmarkBorder,
-                color = actions.bookmark,
-                onTrigger = { toggleBookmark(effective, scope, nav) },
-            ),
-            corner = corner(24.dp),
+            start = swipeSpecFor(settings.swipePostStart),
+            end = swipeSpecFor(settings.swipePostEnd),
+            corner = if (display == PostDisplay.CARD) cardCorner else 0.dp,
         ) {
             cardContent()
+        }
+    }
+}
+
+@Composable
+private fun FocalMetric(label: String, count: Long) {
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+        Text(
+            formatCount(count.toInt()),
+            style = MaterialTheme.typography.labelMedium,
+            fontWeight = FontWeight.Bold,
+        )
+        Text(
+            label,
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    }
+}
+
+private fun formatFocalTimestamp(epochMs: Long): String {
+    if (epochMs <= 0L) return ""
+    return runCatching {
+        java.text.SimpleDateFormat("h:mm a · MMM d, yyyy", java.util.Locale.getDefault())
+            .format(java.util.Date(epochMs))
+    }.getOrDefault(relativeTime(epochMs / 1000.0))
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun CompactTweetRow(
+    effective: Tweet,
+    shownText: String,
+    dimText: Boolean,
+    forYouReason: String?,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit,
+    onLongClick: () -> Unit,
+    onReply: () -> Unit,
+    onRepost: () -> Unit,
+    onLike: () -> Unit,
+    onBookmark: () -> Unit,
+    onOpenMedia: (Int) -> Unit,
+) {
+    val cs = MaterialTheme.colorScheme
+    val actions = LocalActionColors.current
+    Column(
+        modifier
+            .fillMaxWidth()
+            .testTag("tweet_card_${effective.id}")
+            .combinedClickable(onClick = onClick, onLongClick = onLongClick),
+    ) {
+        Row(
+            Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.Top,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Column(Modifier.weight(1f)) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(
+                        effective.author.displayName.ifBlank { effective.author.handle },
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false),
+                    )
+                    VerifiedBadge(effective.author.verifiedType, effective.author.isProtected)
+                    Text(
+                        "@${effective.author.handle} · ${relativeTime(effective.createdAtMs / 1000.0)}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = cs.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                if (!forYouReason.isNullOrBlank()) {
+                    Text(
+                        forYouReason,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = cs.primary,
+                        maxLines = 1,
+                        modifier = Modifier.padding(top = 2.dp),
+                    )
+                }
+                if (shownText.isNotBlank()) {
+                    Spacer(Modifier.height(3.dp))
+                    Text(
+                        shownText,
+                        style = MaterialTheme.typography.bodyMedium,
+                        maxLines = 3,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = if (dimText) Modifier.readTextAlpha() else Modifier,
+                    )
+                }
+                Spacer(Modifier.height(6.dp))
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    CompactStat(Icons.Outlined.ChatBubbleOutline, effective.metrics.replies, cs.onSurfaceVariant, onReply)
+                    CompactStat(Icons.Rounded.Repeat, effective.metrics.reposts, if (effective.viewerState.reposted) actions.repost else cs.onSurfaceVariant, onRepost)
+                    CompactStat(
+                        if (effective.viewerState.liked) Icons.Rounded.Favorite else Icons.Outlined.FavoriteBorder,
+                        effective.metrics.likes,
+                        if (effective.viewerState.liked) actions.like else cs.onSurfaceVariant,
+                        onLike,
+                    )
+                    CompactStat(
+                        if (effective.viewerState.bookmarked) Icons.Rounded.Bookmark else Icons.Outlined.BookmarkBorder,
+                        0,
+                        if (effective.viewerState.bookmarked) actions.bookmark else cs.onSurfaceVariant,
+                        onBookmark,
+                    )
+                }
+            }
+            val firstMedia = effective.media.firstOrNull()
+            if (firstMedia != null) {
+                val thumbShape = RoundedCornerShape(corner(12.dp))
+                Box(
+                    Modifier
+                        .size(76.dp)
+                        .mediaSource("${effective.id}:${firstMedia.id}", thumbShape, 1f)
+                        .clip(thumbShape)
+                        .background(cs.surfaceContainerHighest)
+                        .clickable { onOpenMedia(0) },
+                ) {
+                    AsyncImage(
+                        model = AdaptiveImageQualitySelector.imageUrlFor(firstMedia.previewUrl ?: firstMedia.url, fullScreen = false),
+                        contentDescription = firstMedia.altText ?: "Media thumbnail",
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                    val badge = when {
+                        effective.media.size > 1 -> "1/${effective.media.size}"
+                        firstMedia.type == MediaType.GIF -> "GIF"
+                        firstMedia.type == MediaType.VIDEO -> {
+                            val sec = (firstMedia.durationMs ?: 0L) / 1000
+                            if (sec > 0) "%d:%02d".format(sec / 60, sec % 60) else "VIDEO"
+                        }
+                        else -> null
+                    }
+                    if (badge != null) {
+                        Text(
+                            badge,
+                            color = Color.White,
+                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier
+                                .align(Alignment.BottomEnd)
+                                .padding(4.dp)
+                                .background(Color.Black.copy(alpha = 0.68f), RoundedCornerShape(5.dp))
+                                .padding(horizontal = 4.dp, vertical = 1.dp),
+                        )
+                    }
+                }
+            }
+        }
+        HorizontalDivider(color = cs.outlineVariant.copy(alpha = 0.38f))
+    }
+}
+
+@Composable
+private fun CompactStat(icon: ImageVector, count: Long, tint: Color, onClick: () -> Unit) {
+    Row(
+        Modifier
+            .clip(CircleShape)
+            .clickable(onClick = onClick)
+            .padding(vertical = 2.dp, horizontal = 2.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(3.dp),
+    ) {
+        Icon(icon, null, Modifier.size(16.dp), tint = tint)
+        if (count > 0) {
+            Text(formatCount(count.toInt()), style = MaterialTheme.typography.labelSmall, color = tint)
         }
     }
 }
@@ -976,6 +1325,12 @@ private fun ActionMetricButton(
     tag: String,
     onClick: () -> Unit,
 ) {
+    val active = count > 0 || tag.contains("bookmark")
+    val popScale by animateFloatAsState(
+        targetValue = if (active) 1f else 0.96f,
+        animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = 700f),
+        label = "metricScale_$tag",
+    )
     Row(
         modifier = Modifier
             .minimumInteractiveComponentSize()
@@ -986,7 +1341,12 @@ private fun ActionMetricButton(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(4.dp),
     ) {
-        Icon(icon, contentDescription, Modifier.size(19.dp), tint = tint)
+        Icon(
+            icon,
+            contentDescription,
+            Modifier.size(19.dp).graphicsLayer { scaleX = popScale; scaleY = popScale },
+            tint = tint,
+        )
         if (count > 0) {
             Text(
                 formatCount(count.toInt()),
@@ -1001,10 +1361,12 @@ private fun ActionMetricButton(
 private fun toggleLike(tweet: Tweet, scope: kotlinx.coroutines.CoroutineScope, nav: com.bennybar.luli_for_reddit.nav.AppNavigator) {
     val target = !tweet.viewerState.liked
     app.tweetOverrides.setLiked(tweet, target)
+    app.forYou.learner.like(tweet, target)
     scope.launch {
         runCatching { app.repository.setLike(tweet.id, target) }
             .onFailure {
                 app.tweetOverrides.setLiked(tweet, !target)
+                app.forYou.learner.like(tweet, !target)
                 nav.showActionError(if (target) "like post" else "unlike post", it)
             }
     }
@@ -1013,11 +1375,13 @@ private fun toggleLike(tweet: Tweet, scope: kotlinx.coroutines.CoroutineScope, n
 private fun toggleBookmark(tweet: Tweet, scope: kotlinx.coroutines.CoroutineScope, nav: com.bennybar.luli_for_reddit.nav.AppNavigator) {
     val target = !tweet.viewerState.bookmarked
     app.tweetOverrides.setBookmarked(tweet, target)
+    app.forYou.learner.bookmark(tweet, target)
     scope.launch {
         runCatching { app.repository.setBookmark(tweet.id, target) }
             .onSuccess { nav.showSnackbar(if (target) "Bookmarked" else "Removed from Bookmarks") }
             .onFailure {
                 app.tweetOverrides.setBookmarked(tweet, !target)
+                app.forYou.learner.bookmark(tweet, !target)
                 nav.showActionError("bookmark post", it)
             }
     }
@@ -1038,10 +1402,12 @@ private fun showRepostOrQuoteSheet(tweet: Tweet) {
                             done(null)
                             val target = !already
                             app.tweetOverrides.setReposted(tweet, target)
+                            app.forYou.learner.repost(tweet, target)
                             app.scope.launch {
                                 runCatching { app.repository.setRepost(tweet.id, target) }
                                     .onFailure {
                                         app.tweetOverrides.setReposted(tweet, !target)
+                                        app.forYou.learner.repost(tweet, !target)
                                         nav.showActionError("repost", it)
                                     }
                             }
@@ -1066,12 +1432,27 @@ private fun showRepostOrQuoteSheet(tweet: Tweet) {
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
-private fun showTweetActionsSheet(tweet: Tweet, onTranslate: () -> Unit) {
+private fun showTweetActionsSheet(
+    tweet: Tweet,
+    onTranslate: () -> Unit,
+    onTuneForYou: (() -> Unit)? = null,
+) {
     val nav = app.navigatorOrNull ?: return
     app.scope.launch {
         Overlays.show<Unit> { done ->
             ModalBottomSheet(onDismissRequest = { done(null) }) {
                 Column(Modifier.fillMaxWidth().navigationBarsPadding().padding(bottom = 14.dp)) {
+                    if (onTuneForYou != null) {
+                        ListItem(
+                            headlineContent = { Text("Tune For You") },
+                            supportingContent = { Text("See why this appeared & adjust interests") },
+                            leadingContent = { Icon(Icons.Rounded.Tune, null) },
+                            modifier = Modifier.clickable {
+                                done(null)
+                                onTuneForYou()
+                            },
+                        )
+                    }
                     ListItem(
                         headlineContent = { Text("Translate post") },
                         leadingContent = { Icon(Icons.Rounded.Translate, null) },
@@ -1151,11 +1532,29 @@ private fun showTweetActionsSheet(tweet: Tweet, onTranslate: () -> Unit) {
                         leadingContent = { Icon(Icons.Rounded.Block, null) },
                         modifier = Modifier.clickable {
                             done(null)
-                            app.contentFilters.muteAccount(tweet.author.handle)
+                            app.contentFilters.add("blocked", tweet.author.handle)
                             app.scope.launch { runCatching { app.repository.blockUser(tweet.author.id, true) } }
                             nav.showSnackbar("Blocked @${tweet.author.handle}")
                         },
                     )
+                    if (tweet.author.handle.equals(app.session.handle, ignoreCase = true)) {
+                        HorizontalDivider(Modifier.padding(vertical = 4.dp))
+                        ListItem(
+                            headlineContent = { Text("Delete post", color = MaterialTheme.colorScheme.error) },
+                            leadingContent = { Icon(Icons.Rounded.Delete, null, tint = MaterialTheme.colorScheme.error) },
+                            modifier = Modifier.clickable {
+                                done(null)
+                                app.scope.launch {
+                                    runCatching { app.repository.deleteTweet(tweet.id).getOrThrow() }
+                                        .onSuccess {
+                                            app.tweetOverrides.markDeleted(tweet.id)
+                                            nav.showSnackbar("Post deleted")
+                                        }
+                                        .onFailure { nav.showActionError("delete post", it) }
+                                }
+                            },
+                        )
+                    }
                 }
             }
         }

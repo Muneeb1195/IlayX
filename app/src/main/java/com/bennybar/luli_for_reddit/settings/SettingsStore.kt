@@ -6,6 +6,7 @@ import com.bennybar.luli_for_reddit.feature.post.SummaryPrompts
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.update
+import org.json.JSONObject
 
 class SettingsStore(private val p: Prefs) {
     private val _state = MutableStateFlow(load())
@@ -89,7 +90,9 @@ class SettingsStore(private val p: Prefs) {
             aiBaseUrl = p.getString("aiBaseUrl") ?: d.aiBaseUrl,
             appIcon = p.getString("appIcon") ?: d.appIcon,
             pinnedListIds = p.getStringList("x_pinnedListIds") ?: d.pinnedListIds,
+            pinnedListNames = decodeStringMap(p.getString("x_pinnedListNames")),
             pinnedCommunityIds = p.getStringList("x_pinnedCommunityIds") ?: d.pinnedCommunityIds,
+            pinnedCommunityNames = decodeStringMap(p.getString("x_pinnedCommunityNames")),
             showViewCounts = b("x_showViewCounts", d.showViewCounts),
             hidePromoted = b("x_hidePromoted", d.hidePromoted),
             preferXNativeTranslate = b("x_preferXNativeTranslate", d.preferXNativeTranslate),
@@ -226,6 +229,45 @@ class SettingsStore(private val p: Prefs) {
     fun setAiBaseUrl(v: String) { p.setString("aiBaseUrl", v); set { it.copy(aiBaseUrl = v) } }
     fun setAppIcon(v: String) { p.setString("appIcon", v); set { it.copy(appIcon = v) } }
 
+    fun togglePinnedList(id: String, name: String) {
+        update {
+            val currentlyPinned = id in pinnedListIds
+            val ids = if (currentlyPinned) pinnedListIds - id else pinnedListIds + id
+            val names = if (currentlyPinned) pinnedListNames - id else if (name.isNotBlank()) pinnedListNames + (id to name) else pinnedListNames
+            copy(pinnedListIds = ids, pinnedListNames = names)
+        }
+    }
+
+    fun togglePinnedCommunity(id: String, name: String) {
+        update {
+            val currentlyPinned = id in pinnedCommunityIds
+            val ids = if (currentlyPinned) pinnedCommunityIds - id else pinnedCommunityIds + id
+            val names = if (currentlyPinned) pinnedCommunityNames - id else if (name.isNotBlank()) pinnedCommunityNames + (id to name) else pinnedCommunityNames
+            copy(pinnedCommunityIds = ids, pinnedCommunityNames = names)
+        }
+    }
+
+    private fun decodeStringMap(raw: String?): Map<String, String> {
+        if (raw.isNullOrBlank()) return emptyMap()
+        return runCatching {
+            val obj = JSONObject(raw)
+            val map = LinkedHashMap<String, String>()
+            val keys = obj.keys()
+            while (keys.hasNext()) {
+                val k = keys.next()
+                val v = obj.optString(k)
+                if (v.isNotBlank()) map[k] = v
+            }
+            map
+        }.getOrDefault(emptyMap())
+    }
+
+    private fun encodeStringMap(map: Map<String, String>): String {
+        val obj = JSONObject()
+        map.forEach { (k, v) -> obj.put(k, v) }
+        return obj.toString()
+    }
+
     /** Updates settings via a copy lambda and persists all changed fields to [Prefs]. */
     fun update(transform: Settings.() -> Settings) {
         val prev = value
@@ -243,11 +285,25 @@ class SettingsStore(private val p: Prefs) {
         if (next.inboxCheckMinutes != prev.inboxCheckMinutes) p.setInt("inboxCheckMinutes", next.inboxCheckMinutes)
         if (next.appLock != prev.appLock) p.setBool("appLock", next.appLock)
         if (next.pinnedListIds != prev.pinnedListIds) p.setStringList("x_pinnedListIds", next.pinnedListIds)
+        if (next.pinnedListNames != prev.pinnedListNames) p.setString("x_pinnedListNames", encodeStringMap(next.pinnedListNames))
         if (next.pinnedCommunityIds != prev.pinnedCommunityIds) p.setStringList("x_pinnedCommunityIds", next.pinnedCommunityIds)
+        if (next.pinnedCommunityNames != prev.pinnedCommunityNames) p.setString("x_pinnedCommunityNames", encodeStringMap(next.pinnedCommunityNames))
         if (next.showViewCounts != prev.showViewCounts) p.setBool("x_showViewCounts", next.showViewCounts)
         if (next.hidePromoted != prev.hidePromoted) p.setBool("x_hidePromoted", next.hidePromoted)
         if (next.preferXNativeTranslate != prev.preferXNativeTranslate) p.setBool("x_preferXNativeTranslate", next.preferXNativeTranslate)
         if (next.offlineCache != prev.offlineCache) p.setBool("x_offlineCache", next.offlineCache)
+        if (next.postDisplay != prev.postDisplay) p.setInt("x_postDisplay", next.postDisplay.ordinal)
+        if (next.cornerRoundness != prev.cornerRoundness) p.setInt("cornerRoundness", next.cornerRoundness.ordinal)
+        if (next.headerHeight != prev.headerHeight) p.setInt("headerHeight", next.headerHeight.ordinal)
+        if (next.navStyle != prev.navStyle) p.setInt("navStyle", next.navStyle)
+        if (next.navLabels != prev.navLabels) p.setBool("navLabels", next.navLabels)
+        if (next.navOutline != prev.navOutline) p.setBool("navOutline", next.navOutline)
+        if (next.dimRead != prev.dimRead) p.setBool("x_dimRead", next.dimRead)
+        if (next.dimReadTextOnly != prev.dimReadTextOnly) p.setBool("dimReadTextOnly", next.dimReadTextOnly)
+        if (next.swipePostStart != prev.swipePostStart) p.setString("x_swipePostStart", next.swipePostStart.key)
+        if (next.swipePostEnd != prev.swipePostEnd) p.setString("x_swipePostEnd", next.swipePostEnd.key)
+        if (next.homeFab != prev.homeFab) p.setInt("x_homeFab", next.homeFab.ordinal)
+        if (next.fabHideOnScroll != prev.fabHideOnScroll) p.setBool("fabHideOnScroll", next.fabHideOnScroll)
         if (next.aiBaseUrl != prev.aiBaseUrl) p.setString("aiBaseUrl", next.aiBaseUrl)
         if (next.aiModel != prev.aiModel) p.setString("aiModel", next.aiModel)
         if (next.aiSummaryLanguage != prev.aiSummaryLanguage) p.setString("aiSummaryLanguage", next.aiSummaryLanguage)

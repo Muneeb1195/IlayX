@@ -20,18 +20,26 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.List
 import androidx.compose.material.icons.outlined.PushPin
+import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Groups
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.PushPin
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -65,6 +73,7 @@ fun ListsScreen() {
     var lists by remember { mutableStateOf<List<XList>>(emptyList()) }
     var loading by remember { mutableStateOf(true) }
     var error by remember { mutableStateOf<Throwable?>(null) }
+    var showCreateDialog by remember { mutableStateOf(false) }
 
     fun load() {
         scope.launch {
@@ -79,7 +88,19 @@ fun ListsScreen() {
 
     LaunchedEffect(Unit) { load() }
 
-    Scaffold(topBar = { BloomTopBar("Lists") }) { pad ->
+    Scaffold(
+        topBar = { BloomTopBar("Lists") },
+        floatingActionButton = {
+            if (app.session.isSignedIn) {
+                FloatingActionButton(
+                    onClick = { showCreateDialog = true },
+                    modifier = Modifier.testTag("lists_create_fab"),
+                ) {
+                    Icon(Icons.Rounded.Add, "Create list")
+                }
+            }
+        },
+    ) { pad ->
         when {
             loading -> Box(Modifier.fillMaxSize().padding(pad), contentAlignment = Alignment.Center) {
                 CircularProgressIndicator()
@@ -95,28 +116,109 @@ fun ListsScreen() {
             ) {
                 items(lists, key = { it.id }) { list ->
                     val pinned = list.id in settings.pinnedListIds
+                    val owned = list.ownerHandle.equals(app.session.handle, ignoreCase = true)
                     XListCard(
                         list = list,
                         pinned = pinned,
+                        owned = owned,
                         onOpen = { nav.openList(list.id, list.name) },
                         onTogglePin = {
-                            val updated = if (pinned) settings.pinnedListIds - list.id else settings.pinnedListIds + list.id
-                            app.settings.update { copy(pinnedListIds = updated) }
-                            nav.showSnackbar(if (pinned) "Unpinned from Home" else "Pinned to Home tabs")
+                            app.settings.togglePinnedList(list.id, list.name)
+                            nav.showSnackbar(if (pinned) "Unpinned from Home" else "Pinned ${list.name} to Home")
+                        },
+                        onDelete = {
+                            scope.launch {
+                                runCatching { app.repository.deleteList(list.id).getOrThrow() }
+                                    .onSuccess {
+                                        nav.showSnackbar("Deleted ${list.name}")
+                                        load()
+                                    }
+                                    .onFailure { nav.showActionError("delete list", it) }
+                            }
                         },
                     )
                 }
             }
         }
     }
+
+    if (showCreateDialog) {
+        CreateListDialog(
+            onDismiss = { showCreateDialog = false },
+            onCreate = { name, desc, isPrivate ->
+                showCreateDialog = false
+                scope.launch {
+                    runCatching { app.repository.createList(name, desc, isPrivate).getOrThrow() }
+                        .onSuccess {
+                            nav.showSnackbar("Created list \"$name\"")
+                            load()
+                        }
+                        .onFailure { nav.showActionError("create list", it) }
+                }
+            },
+        )
+    }
+}
+
+@Composable
+private fun CreateListDialog(
+    onDismiss: () -> Unit,
+    onCreate: (name: String, description: String, isPrivate: Boolean) -> Unit,
+) {
+    var name by remember { mutableStateOf("") }
+    var description by remember { mutableStateOf("") }
+    var isPrivate by remember { mutableStateOf(false) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Create X List") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                OutlinedTextField(
+                    value = name,
+                    onValueChange = { name = it },
+                    label = { Text("Name") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth().testTag("create_list_name"),
+                )
+                OutlinedTextField(
+                    value = description,
+                    onValueChange = { description = it },
+                    label = { Text("Description (optional)") },
+                    maxLines = 3,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text("Make private", style = MaterialTheme.typography.bodyMedium)
+                    Switch(checked = isPrivate, onCheckedChange = { isPrivate = it })
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                enabled = name.isNotBlank(),
+                onClick = { onCreate(name.trim(), description.trim(), isPrivate) },
+                modifier = Modifier.testTag("create_list_confirm"),
+            ) { Text("Create") }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Cancel") }
+        },
+    )
 }
 
 @Composable
 private fun XListCard(
     list: XList,
     pinned: Boolean,
+    owned: Boolean,
     onOpen: () -> Unit,
     onTogglePin: () -> Unit,
+    onDelete: () -> Unit,
 ) {
     val cs = MaterialTheme.colorScheme
     Surface(
@@ -157,6 +259,11 @@ private fun XListCard(
                     color = cs.onSurfaceVariant,
                 )
             }
+            if (owned) {
+                IconButton(onClick = onDelete, modifier = Modifier.testTag("delete_list_${list.id}")) {
+                    Icon(Icons.Rounded.Delete, "Delete list", tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
             IconButton(onClick = onTogglePin, modifier = Modifier.testTag("pin_list_${list.id}")) {
                 Icon(
                     if (pinned) Icons.Rounded.PushPin else Icons.Outlined.PushPin,
@@ -181,8 +288,7 @@ fun ListFeedScreen(listId: String, listName: String) {
                 title = listName.ifBlank { "List" },
                 actions = {
                     IconButton(onClick = {
-                        val updated = if (pinned) settings.pinnedListIds - listId else settings.pinnedListIds + listId
-                        app.settings.update { copy(pinnedListIds = updated) }
+                        app.settings.togglePinnedList(listId, listName)
                         nav.showSnackbar(if (pinned) "Unpinned from Home" else "Pinned to Home")
                     }) {
                         Icon(
@@ -246,9 +352,8 @@ fun CommunitiesScreen() {
                         pinned = pinned,
                         onOpen = { nav.openCommunity(community.id, community.name) },
                         onTogglePin = {
-                            val updated = if (pinned) settings.pinnedCommunityIds - community.id else settings.pinnedCommunityIds + community.id
-                            app.settings.update { copy(pinnedCommunityIds = updated) }
-                            nav.showSnackbar(if (pinned) "Unpinned from Home" else "Pinned to Home tabs")
+                            app.settings.togglePinnedCommunity(community.id, community.name)
+                            nav.showSnackbar(if (pinned) "Unpinned from Home" else "Pinned ${community.name} to Home")
                         },
                     )
                 }
@@ -315,11 +420,23 @@ private fun XCommunityCard(
 fun CommunityFeedScreen(communityId: String, communityName: String) {
     val controller = remember(communityId) { app.feed.communityFeed(communityId) }
     val nav = LocalNavigator.current
+    val scope = rememberCoroutineScope()
+    var detail by remember(communityId) { mutableStateOf<XCommunity?>(null) }
+    var joined by remember(communityId) { mutableStateOf(false) }
+
+    LaunchedEffect(communityId) {
+        runCatching { app.repository.loadCommunityDetail(communityId).getOrNull() }
+            .onSuccess { c ->
+                detail = c
+                if (c != null) joined = c.isJoined
+            }
+    }
+
     Scaffold(
-        topBar = { BloomTopBar(communityName.ifBlank { "Community" }) },
+        topBar = { BloomTopBar(detail?.name?.ifBlank { communityName } ?: communityName.ifBlank { "Community" }) },
         floatingActionButton = {
             FloatingActionButton(
-                onClick = { nav.openComposer(communityId = communityId, communityName = communityName) },
+                onClick = { nav.openComposer(communityId = communityId, communityName = detail?.name ?: communityName) },
                 modifier = Modifier.testTag("community_compose_fab"),
             ) {
                 Icon(Icons.Rounded.Edit, "Post to community")
@@ -330,6 +447,53 @@ fun CommunityFeedScreen(communityId: String, communityName: String) {
             controller = controller,
             modifier = Modifier.padding(pad),
             emptyMessage = "No posts in this Community yet.",
+            header = detail?.let { c ->
+                {
+                    Surface(
+                        shape = RoundedCornerShape(22.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainerLow,
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
+                    ) {
+                        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            if (c.description.isNotBlank()) {
+                                Text(c.description, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                            Row(
+                                Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    "${formatCount(c.memberCount)} members",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                                val onToggle = {
+                                    val next = !joined
+                                    joined = next
+                                    scope.launch {
+                                        runCatching { app.repository.setCommunityMembership(communityId, next).getOrThrow() }
+                                            .onFailure {
+                                                joined = !next
+                                                nav.showActionError(if (next) "join community" else "leave community", it)
+                                            }
+                                    }
+                                    Unit
+                                }
+                                if (joined) {
+                                    FilledTonalButton(onClick = onToggle, modifier = Modifier.testTag("community_join_button")) {
+                                        Text("Joined")
+                                    }
+                                } else {
+                                    Button(onClick = onToggle, modifier = Modifier.testTag("community_join_button")) {
+                                        Text("Join")
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            },
         )
     }
 }

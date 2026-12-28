@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
@@ -320,7 +321,7 @@ fun ComposerScreen(
                     unfocusedIndicatorColor = Color.Transparent,
                 ),
                 textStyle = MaterialTheme.typography.bodyLarge,
-                modifier = Modifier.fillMaxWidth().height(180.dp).testTag("composer_text_input"),
+                modifier = Modifier.fillMaxWidth().heightIn(min = 160.dp).testTag("composer_text_input"),
             )
 
             if (pickedUris.isNotEmpty()) {

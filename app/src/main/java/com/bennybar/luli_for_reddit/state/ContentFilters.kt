@@ -42,7 +42,6 @@ data class ContentFilters(
         rule(t, viewingHandle, inSearch) != null
 
     fun rule(t: Tweet, viewingHandle: String? = null, inSearch: Boolean = false): Pair<String, String>? {
-        if (t.isPromoted) return "promoted" to ""
         if (t.isSensitive && (if (inSearch) (hideSensitive && hideSensitiveInSearch) else hideSensitive)) {
             return "sensitive" to ""
         }
@@ -61,7 +60,19 @@ data class ContentFilters(
         if (domain.isNotEmpty()) {
             domains.firstOrNull { it.isNotEmpty() && domain.contains(it) }?.let { return "domain" to it }
         }
+        hashtagRegex?.find(t.text)?.let { m ->
+            return "hashtag" to m.value.lowercase()
+        }
         return null
+    }
+
+    private val hashtagRegex: Regex? by lazy {
+        val tags = domains.map { it.trim().removePrefix("#") }.filter { it.isNotEmpty() && !it.contains('.') }
+        if (tags.isEmpty()) null
+        else Regex(
+            "#(?:${tags.joinToString("|") { Regex.escape(it) }})(?![\\p{L}\\p{N}_])",
+            RegexOption.IGNORE_CASE,
+        )
     }
 
     private val keywordRegex: Regex? by lazy {

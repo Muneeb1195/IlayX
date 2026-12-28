@@ -166,8 +166,13 @@ class XRepository(
         userId: String,
         tab: String, // "posts", "replies", "media", "likes", "highlights"
         cursor: String? = null,
+        handle: String? = null,
     ): Result<TimelinePage> {
         val acct = runCatching { requireAccount() }.getOrElse { return Result.failure(it) }
+        // X made Likes private to the account owner; never send doomed Likes requests for other users.
+        if (tab.equals("likes", ignoreCase = true) && userId != acct.userId) {
+            return Result.success(TimelinePage(emptyList()))
+        }
         val op = when (tab.lowercase()) {
             "replies" -> "UserTweetsAndReplies"
             "media" -> "UserMedia"
@@ -175,7 +180,7 @@ class XRepository(
             "highlights" -> "UserHighlightsTweets"
             else -> "UserTweets"
         }
-        return client.fetchUserTimeline(acct, userId, op, cursor).mapCatching { raw ->
+        return client.fetchUserTimeline(acct, userId, op, cursor, handle = handle).mapCatching { raw ->
             withContext(Dispatchers.Default) { XGraphqlParser.parseTimelinePage(raw) }
         }
     }
@@ -436,23 +441,23 @@ class XRepository(
     suspend fun userByHandle(handle: String, forceRefresh: Boolean = false): XUser =
         loadUserProfile(handle, forceRefresh).getOrThrow()
 
-    suspend fun userTimeline(userId: String, tab: String = "posts", cursor: String? = null): TimelinePage =
-        loadUserTimeline(userId, tab, cursor).getOrThrow()
+    suspend fun userTimeline(userId: String, tab: String = "posts", cursor: String? = null, handle: String? = null): TimelinePage =
+        loadUserTimeline(userId, tab, cursor, handle).getOrThrow()
 
-    suspend fun userTweets(userId: String, cursor: String? = null): TimelinePage =
-        loadUserTimeline(userId, "posts", cursor).getOrThrow()
+    suspend fun userTweets(userId: String, cursor: String? = null, handle: String? = null): TimelinePage =
+        loadUserTimeline(userId, "posts", cursor, handle).getOrThrow()
 
-    suspend fun userReplies(userId: String, cursor: String? = null): TimelinePage =
-        loadUserTimeline(userId, "replies", cursor).getOrThrow()
+    suspend fun userReplies(userId: String, cursor: String? = null, handle: String? = null): TimelinePage =
+        loadUserTimeline(userId, "replies", cursor, handle).getOrThrow()
 
-    suspend fun userMedia(userId: String, cursor: String? = null): TimelinePage =
-        loadUserTimeline(userId, "media", cursor).getOrThrow()
+    suspend fun userMedia(userId: String, cursor: String? = null, handle: String? = null): TimelinePage =
+        loadUserTimeline(userId, "media", cursor, handle).getOrThrow()
 
-    suspend fun userLikes(userId: String, cursor: String? = null): TimelinePage =
-        loadUserTimeline(userId, "likes", cursor).getOrThrow()
+    suspend fun userLikes(userId: String, cursor: String? = null, handle: String? = null): TimelinePage =
+        loadUserTimeline(userId, "likes", cursor, handle).getOrThrow()
 
-    suspend fun userHighlights(userId: String, cursor: String? = null): TimelinePage =
-        loadUserTimeline(userId, "highlights", cursor).getOrThrow()
+    suspend fun userHighlights(userId: String, cursor: String? = null, handle: String? = null): TimelinePage =
+        loadUserTimeline(userId, "highlights", cursor, handle).getOrThrow()
 
     suspend fun muteUser(userId: String, mute: Boolean) {
         setMuteUser(userId, "", mute).getOrThrow()

@@ -3,6 +3,7 @@ package com.bennybar.luli_for_reddit.feature.inbox
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -25,6 +26,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -32,6 +34,8 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -56,6 +60,7 @@ import com.bennybar.luli_for_reddit.ui.ErrorView
 import kotlinx.coroutines.launch
 
 /** Direct Message conversation screen with Bloom chat bubbles and photo upload support. */
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun DmThreadScreen(conversationId: String, title: String) {
     val nav = LocalNavigator.current
@@ -66,23 +71,44 @@ fun DmThreadScreen(conversationId: String, title: String) {
 
     var messages by remember(conversationId) { mutableStateOf<List<DmMessage>>(emptyList()) }
     var loading by remember(conversationId) { mutableStateOf(true) }
+    var refreshing by remember(conversationId) { mutableStateOf(false) }
+    var loadingOlder by remember(conversationId) { mutableStateOf(false) }
+    var canLoadOlder by remember(conversationId) { mutableStateOf(true) }
     var error by remember(conversationId) { mutableStateOf<Throwable?>(null) }
     var draft by remember(conversationId) { mutableStateOf("") }
     var sending by remember(conversationId) { mutableStateOf(false) }
 
-    fun load() {
+    fun load(isRefresh: Boolean = false) {
         scope.launch {
-            loading = messages.isEmpty()
+            if (isRefresh) refreshing = true else loading = messages.isEmpty()
             error = null
             runCatching { app.repository.dmConversation(conversationId) }
                 .onSuccess { list ->
                     messages = list
+                    canLoadOlder = list.size >= 15
                     list.lastOrNull()?.id?.let { lastId ->
                         runCatching { app.repository.markDmRead(conversationId, lastId) }
                     }
                 }
                 .onFailure { error = it }
             loading = false
+            refreshing = false
+        }
+    }
+
+    fun loadOlder() {
+        val oldestId = messages.firstOrNull()?.id ?: return
+        if (loadingOlder || !canLoadOlder) return
+        scope.launch {
+            loadingOlder = true
+            runCatching { app.repository.dmConversation(conversationId, maxId = oldestId) }
+                .onSuccess { older ->
+                    val existing = messages.mapTo(HashSet()) { it.id }
+                    val fresh = older.filter { it.id !in existing }
+                    if (fresh.isEmpty()) canLoadOlder = false
+                    else messages = (fresh + messages).sortedBy { it.timestampMs }
+                }
+            loadingOlder = false
         }
     }
 
@@ -157,23 +183,44 @@ fun DmThreadScreen(conversationId: String, title: String) {
             }
         },
     ) { pad ->
-        when {
-            loading -> Box(Modifier.fillMaxSize().padding(pad), contentAlignment = Alignment.Center) {
-                CircularProgressIndicator()
-            }
-            error != null && messages.isEmpty() -> ErrorView(error, Modifier.padding(pad), onRetry = ::load)
-            messages.isEmpty() -> Box(Modifier.fillMaxSize().padding(pad), contentAlignment = Alignment.Center) {
-                Text("No messages in this conversation yet.", color = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
-            else -> LazyColumn(
-                state = listState,
-                contentPadding = PaddingValues(14.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-                modifier = Modifier.fillMaxSize().padding(pad),
-            ) {
-                items(messages, key = { it.id }) { msg ->
-                    val mine = myUserId.isNotEmpty() && msg.senderId == myUserId
-                    DmBubble(msg = msg, mine = mine)
+        PullToRefreshBox(
+            isRefreshing = refreshing,
+            onRefresh = { load(isRefresh = true) },
+            modifier = Modifier.fillMaxSize().padding(pad),
+        ) {
+            when {
+                loading -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    CircularProgressIndicator()
+                }
+                error != null && messages.isEmpty() -> ErrorView(error, onRetry = { load() })
+                messages.isEmpty() -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    Text("No messages in this conversation yet.", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                else -> LazyColumn(
+                    state = listState,
+                    contentPadding = PaddingValues(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.fillMaxSize(),
+                ) {
+                    if (canLoadOlder) {
+                        item(key = "_load_older") {
+                            Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                                if (loadingOlder) {
+                                    CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
+                                } else {
+                                    TextButton(onClick = ::loadOlder) { Text("Load older messages") }
+                                }
+                            }
+                        }
+                    }
+                    items(messages, key = { it.id }) { msg ->
+                        val mine = myUserId.isNotEmpty() && msg.senderId == myUserId
+                        DmBubble(
+                            msg = msg,
+                            mine = mine,
+                            onOpenImage = { url -> nav.openImage(url, title) },
+                        )
+                    }
                 }
             }
         }
@@ -181,7 +228,7 @@ fun DmThreadScreen(conversationId: String, title: String) {
 }
 
 @Composable
-private fun DmBubble(msg: DmMessage, mine: Boolean) {
+private fun DmBubble(msg: DmMessage, mine: Boolean, onOpenImage: (String) -> Unit) {
     val cs = MaterialTheme.colorScheme
     Column(
         modifier = Modifier.fillMaxWidth(),
@@ -203,7 +250,11 @@ private fun DmBubble(msg: DmMessage, mine: Boolean) {
                         model = msg.mediaUrl,
                         contentDescription = "Message attachment",
                         contentScale = ContentScale.Crop,
-                        modifier = Modifier.fillMaxWidth().height(160.dp).clip(RoundedCornerShape(12.dp)),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(160.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .clickable { onOpenImage(msg.mediaUrl) },
                     )
                     if (msg.text.isNotBlank()) Spacer(Modifier.height(6.dp))
                 }

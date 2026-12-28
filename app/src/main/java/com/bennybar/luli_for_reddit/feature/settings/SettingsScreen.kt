@@ -76,7 +76,14 @@ import com.bennybar.luli_for_reddit.feature.post.validateAiBaseUrl
 import com.bennybar.luli_for_reddit.feature.inbox.InboxNotifications
 import com.bennybar.luli_for_reddit.nav.LocalNavigator
 import com.bennybar.luli_for_reddit.nav.Route
+import com.bennybar.luli_for_reddit.settings.CornerRoundness
+import com.bennybar.luli_for_reddit.settings.HeaderHeight
+import com.bennybar.luli_for_reddit.settings.HomeFab
+import com.bennybar.luli_for_reddit.settings.PostDisplay
+import com.bennybar.luli_for_reddit.settings.ReadDim
+import com.bennybar.luli_for_reddit.settings.SwipeAction
 import com.bennybar.luli_for_reddit.settings.ThemeMode
+import com.bennybar.luli_for_reddit.settings.readDim
 import kotlinx.coroutines.launch
 
 /**
@@ -203,6 +210,117 @@ fun SettingsScreen() {
                         checked = settings.amoled,
                     ) { v -> app.settings.update { copy(amoled = v) } }
 
+                    // Post display style selector (Calm / Cards / Compact)
+                    Column(Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
+                        Text("Post style", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                        Spacer(Modifier.height(6.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            PostDisplay.entries.forEach { mode ->
+                                val selected = settings.postDisplay == mode
+                                if (selected) {
+                                    FilledTonalButton(
+                                        onClick = {},
+                                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+                                        modifier = Modifier.testTag("settings_post_display_${mode.name.lowercase()}"),
+                                    ) { Text(mode.label) }
+                                } else {
+                                    OutlinedButton(
+                                        onClick = { app.settings.setPostDisplay(mode) },
+                                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+                                        modifier = Modifier.testTag("settings_post_display_${mode.name.lowercase()}"),
+                                    ) { Text(mode.label) }
+                                }
+                            }
+                        }
+                    }
+
+                    // Corner roundness
+                    Column(Modifier.padding(horizontal = 16.dp, vertical = 6.dp)) {
+                        Text("Corner roundness", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                        Spacer(Modifier.height(6.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            CornerRoundness.entries.forEach { c ->
+                                val selected = settings.cornerRoundness == c
+                                if (selected) {
+                                    FilledTonalButton(
+                                        onClick = {},
+                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                    ) { Text(c.label) }
+                                } else {
+                                    OutlinedButton(
+                                        onClick = { app.settings.setCornerRoundness(c) },
+                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                    ) { Text(c.label) }
+                                }
+                            }
+                        }
+                    }
+
+                    // Navigation style
+                    Column(Modifier.padding(horizontal = 16.dp, vertical = 6.dp)) {
+                        Text("Navigation style", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                        Spacer(Modifier.height(6.dp))
+                        val navOptions = listOf(0 to "Bottom bar", 1 to "Side drawer", 2 to "Both")
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            navOptions.forEach { (value, label) ->
+                                if (settings.navStyle == value) {
+                                    FilledTonalButton(
+                                        onClick = {},
+                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                    ) { Text(label) }
+                                } else {
+                                    OutlinedButton(
+                                        onClick = { app.settings.setNavStyle(value) },
+                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                    ) { Text(label) }
+                                }
+                            }
+                        }
+                    }
+
+                    // Header height
+                    Column(Modifier.padding(horizontal = 16.dp, vertical = 6.dp)) {
+                        Text("Header height", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                        Spacer(Modifier.height(6.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            HeaderHeight.entries.forEach { h ->
+                                if (settings.headerHeight == h) {
+                                    FilledTonalButton(
+                                        onClick = {},
+                                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                                    ) { Text(h.label) }
+                                } else {
+                                    OutlinedButton(
+                                        onClick = { app.settings.setHeaderHeight(h) },
+                                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                                    ) { Text(h.label) }
+                                }
+                            }
+                        }
+                    }
+
+                    // Dim read posts
+                    Column(Modifier.padding(horizontal = 16.dp, vertical = 6.dp)) {
+                        Text("Dim read posts", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                        Spacer(Modifier.height(6.dp))
+                        val dimOptions = listOf(ReadDim.OFF to "Off", ReadDim.TEXT to "Text only", ReadDim.CARD to "Whole card")
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            dimOptions.forEach { (mode, label) ->
+                                if (settings.readDim == mode) {
+                                    FilledTonalButton(
+                                        onClick = {},
+                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                    ) { Text(label) }
+                                } else {
+                                    OutlinedButton(
+                                        onClick = { app.settings.setReadDim(mode) },
+                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                    ) { Text(label) }
+                                }
+                            }
+                        }
+                    }
+
                     Column(Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
                         Text(
                             "Post text size (${(settings.postTextScale * 100).toInt()}%)",
@@ -245,9 +363,50 @@ fun SettingsScreen() {
                     ) { v -> app.settings.update { copy(showViewCounts = v) } }
                     SettingsSwitchRow(
                         title = "Swipe actions on posts",
-                        subtitle = "Swipe right to Like, swipe left to Bookmark",
+                        subtitle = "Start: ${settings.swipePostStart.label} · End: ${settings.swipePostEnd.label}",
                         checked = settings.swipeActions,
                     ) { v -> app.settings.update { copy(swipeActions = v) } }
+
+                    if (settings.swipeActions) {
+                        Column(Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) {
+                            Text("Swipe right action", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Spacer(Modifier.height(4.dp))
+                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                listOf(SwipeAction.LIKE, SwipeAction.REPOST, SwipeAction.BOOKMARK, SwipeAction.REPLY).forEach { act ->
+                                    if (settings.swipePostStart == act) {
+                                        FilledTonalButton(onClick = {}, contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)) { Text(act.label) }
+                                    } else {
+                                        OutlinedButton(onClick = { app.settings.setSwipeAction("x_swipePostStart", act) }, contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)) { Text(act.label) }
+                                    }
+                                }
+                            }
+                            Spacer(Modifier.height(6.dp))
+                            Text("Swipe left action", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Spacer(Modifier.height(4.dp))
+                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                listOf(SwipeAction.BOOKMARK, SwipeAction.LIKE, SwipeAction.TRANSLATE, SwipeAction.NONE).forEach { act ->
+                                    if (settings.swipePostEnd == act) {
+                                        FilledTonalButton(onClick = {}, contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)) { Text(act.label) }
+                                    } else {
+                                        OutlinedButton(onClick = { app.settings.setSwipeAction("x_swipePostEnd", act) }, contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)) { Text(act.label) }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    SettingsSwitchRow(
+                        title = "Hide floating button on scroll",
+                        subtitle = "Hide completely instead of folding to icon",
+                        checked = settings.fabHideOnScroll,
+                    ) { v -> app.settings.setFabHideOnScroll(v) }
+
+                    SettingsActionRow(
+                        title = "Manage Ilay Mix (For You)",
+                        subtitle = "On-device learned authors, keywords & reset controls",
+                        icon = Icons.Rounded.AutoAwesome,
+                        tag = "settings_manage_for_you",
+                    ) { nav.push(Route.ManageForYou) }
                     SettingsSwitchRow(
                         title = "Open links in in-app Custom Tabs",
                         subtitle = "Keep external articles inside Ilay for X",

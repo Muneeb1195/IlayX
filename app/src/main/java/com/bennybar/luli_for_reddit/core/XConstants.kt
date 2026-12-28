@@ -50,11 +50,11 @@ object XConstants {
         "Following" to "iSicc7LrzWGBgDPL0tM_TQ",
         "Followers" to "rRXFSG5vR6drKr5M37YOTw",
         // Bookmarks & Search
-        "Bookmarks" to "uNowfj04D8uxQaPekWoe6Q",
+        "Bookmarks" to "fjf5b5Lu82lYMSBRhppK2g",
         "SearchTimeline" to "M1jEez78PEfVfbQLvlWMvQ",
         // Lists
         "ListLatestTweetsTimeline" to "2tLOJWwGuSzejMTYItbSDw",
-        "ListsManagementPageTimeline" to "c3J3e0B5pD4rG2hT8nQ1Lw",
+        "ListsManagementPageTimeline" to "oJzDnoFH4Jd00gNaossiQQ",
         "CreateList" to "hQGxW8sB7kY2mP4rT9vN1A",
         "DeleteList" to "UnN9Th1BDbeLjpgjGSpL3Q",
         "ListAddMember" to "lLNsL7mW6gP8vR4kX9zJ2Q",
@@ -62,7 +62,7 @@ object XConstants {
         // Communities
         "CommunityTweetsTimeline" to "3X0g8K2nR4pL9vM5tW1qZA",
         "CommunityQuery" to "lR8f2M4nK9pT5vW1xY3qBA",
-        "CommunitiesMainPageTimeline" to "k9P3mV6nR2tL8xW4qZ1bCA",
+        "CommunitiesMainPageTimeline" to "35hmoaT3YKhWrsmfwRracg",
         "JoinCommunity" to "b9M4nK7pT2vW5xY8qZ1rDA",
         "LeaveCommunity" to "d7K2mP5nR9tL4xW8qZ3bEA",
         // Mutations
@@ -84,8 +84,9 @@ object XConstants {
     fun fieldTogglesFor(operationName: String): String? = when (operationName) {
         "TweetDetail", "TweetResultByRestId" ->
             """{"withArticleRichContentState":true,"withArticlePlainText":false,"withGrokAnalyze":false,"withDisallowedReplyControls":false}"""
-        "UserTweets", "UserTweetsAndReplies", "UserMedia", "UserHighlightsTweets", "Likes", "HomeTimeline", "HomeLatestTimeline" ->
-            """{"withArticlePlainText":false,"withArticleRichContentState":true}"""
+        "UserTweets", "UserTweetsAndReplies", "UserMedia", "UserHighlightsTweets", "Likes",
+        "HomeTimeline", "HomeLatestTimeline", "Bookmarks", "ListLatestTweetsTimeline", "CommunityTweetsTimeline",
+        -> """{"withArticlePlainText":false,"withArticleRichContentState":true}"""
         "UserByScreenName", "UserByRestId" ->
             """{"withAuxiliaryUserLabels":true}"""
         else -> null

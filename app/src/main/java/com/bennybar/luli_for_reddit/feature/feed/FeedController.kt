@@ -17,8 +17,10 @@ data class FeedUiState(
     val refreshing: Boolean = false,
     val loadingMore: Boolean = false,
     val error: Throwable? = null,
+    val loadMoreError: Throwable? = null,
     val cursorBottom: String? = null,
     val hasLoaded: Boolean = false,
+    val newPostsCount: Int = 0,
 ) {
     val canLoadMore: Boolean get() = !loading && !loadingMore && !cursorBottom.isNullOrBlank()
 }
@@ -52,16 +54,24 @@ class FeedController(
                 error = null,
             )
             try {
+                val previousIds = if (refresh) _state.value.tweets.mapTo(HashSet()) { it.id } else emptySet()
                 val page = fetcher(null)
                 val filtered = applyFilters(page.tweets)
+                val arrivedCount = if (refresh && previousIds.isNotEmpty()) {
+                    filtered.count { it.id !in previousIds }
+                } else {
+                    0
+                }
                 _state.value = FeedUiState(
                     tweets = filtered,
                     loading = false,
                     refreshing = false,
                     loadingMore = false,
                     error = null,
+                    loadMoreError = null,
                     cursorBottom = page.bottomCursor,
                     hasLoaded = true,
+                    newPostsCount = arrivedCount,
                 )
             } catch (e: CancellationException) {
                 throw e
@@ -81,7 +91,7 @@ class FeedController(
         val cursor = current.cursorBottom
         if (current.loading || current.loadingMore || cursor.isNullOrBlank()) return
         app.scope.launch {
-            _state.value = _state.value.copy(loadingMore = true)
+            _state.value = _state.value.copy(loadingMore = true, loadMoreError = null)
             try {
                 val page = fetcher(cursor)
                 val existingIds = _state.value.tweets.mapTo(HashSet()) { it.id }
@@ -89,14 +99,38 @@ class FeedController(
                 _state.value = _state.value.copy(
                     tweets = _state.value.tweets + added,
                     loadingMore = false,
+                    loadMoreError = null,
                     cursorBottom = if (added.isEmpty()) null else page.bottomCursor,
                 )
             } catch (e: CancellationException) {
                 throw e
-            } catch (_: Throwable) {
-                _state.value = _state.value.copy(loadingMore = false)
+            } catch (e: Throwable) {
+                _state.value = _state.value.copy(loadingMore = false, loadMoreError = e)
             }
         }
+    }
+
+    fun dismissNewPosts() {
+        if (_state.value.newPostsCount != 0) {
+            _state.value = _state.value.copy(newPostsCount = 0)
+        }
+    }
+
+    fun removeTweet(tweetId: String): Pair<Tweet, Int>? {
+        val current = _state.value.tweets
+        val idx = current.indexOfFirst { it.id == tweetId }
+        if (idx < 0) return null
+        val removed = current[idx]
+        _state.value = _state.value.copy(tweets = current.toMutableList().apply { removeAt(idx) })
+        return removed to idx
+    }
+
+    fun restoreTweet(tweet: Tweet, index: Int) {
+        val current = _state.value.tweets
+        if (current.any { it.id == tweet.id }) return
+        val mutable = current.toMutableList()
+        mutable.add(index.coerceIn(0, mutable.size), tweet)
+        _state.value = _state.value.copy(tweets = mutable)
     }
 
     fun prependTweet(tweet: Tweet) {
@@ -129,6 +163,7 @@ class FeedModule(private val app: AppContainer) : UserScoped {
 
     fun forYou(): FeedController = controller("for_you") { cursor -> app.repository.homeTimeline(forYou = true, cursor = cursor) }
     fun following(): FeedController = controller("following") { cursor -> app.repository.homeTimeline(forYou = false, cursor = cursor) }
+    fun ilayMix(): FeedController = controller("ilay_mix") { _ -> app.forYou.loadIlayMix() }
     fun bookmarks(): FeedController = controller("bookmarks") { cursor -> app.repository.bookmarks(cursor = cursor) }
 
     fun listFeed(listId: String): FeedController =

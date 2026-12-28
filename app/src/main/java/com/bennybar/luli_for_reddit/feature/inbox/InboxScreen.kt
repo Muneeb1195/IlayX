@@ -80,6 +80,7 @@ fun InboxScreen(
     val verifiedItems by app.inbox.verified.collectAsStateWithLifecycle()
     val dmConversations by app.inbox.conversations.collectAsStateWithLifecycle()
     val loading by app.inbox.loading.collectAsStateWithLifecycle()
+    val loadingMore by app.inbox.loadingMore.collectAsStateWithLifecycle()
     val error by app.inbox.error.collectAsStateWithLifecycle()
 
     LaunchedEffect(activeTab) {
@@ -155,11 +156,21 @@ fun InboxScreen(
                             verticalArrangement = Arrangement.spacedBy(8.dp),
                             modifier = Modifier.fillMaxSize(),
                         ) {
-                            items(items, key = { it.id }) { item ->
+                            itemsIndexed(items, key = { _, item -> item.id }) { idx, item ->
+                                if (idx >= items.size - 4 && app.inbox.canLoadMore(activeTab)) {
+                                    LaunchedEffect(items.size) { app.inbox.loadMore(activeTab) }
+                                }
                                 NotificationCard(item) {
                                     when {
                                         !item.targetTweetId.isNullOrBlank() -> nav.openTweetId(item.targetTweetId)
                                         item.actors.isNotEmpty() -> nav.openUser(item.actors.first().handle)
+                                    }
+                                }
+                            }
+                            if (loadingMore) {
+                                item(key = "_notif_loading_more") {
+                                    Box(Modifier.fillMaxWidth().padding(vertical = 14.dp), contentAlignment = Alignment.Center) {
+                                        CircularProgressIndicator(Modifier.size(22.dp), strokeWidth = 2.dp)
                                     }
                                 }
                             }

@@ -133,16 +133,23 @@ class XEndpointRegistry(
         cookieHeader: String? = null,
         force: Boolean = false,
         allowBrowserFallback: Boolean = true,
-    ): Int = refreshFromLiveBundles(cookieHeader = cookieHeader, force = force, allowBrowserFallback = allowBrowserFallback)
+        targetOperation: String? = null,
+    ): Int = refreshFromLiveBundles(
+        cookieHeader = cookieHeader,
+        force = force,
+        allowBrowserFallback = allowBrowserFallback,
+        targetOperation = targetOperation,
+    )
 
     /**
-     * Live-scans `x.com` HTML -> `main.<hash>.js` + chunks for GraphQL `{queryId:"...",operationName:"..."}`
+     * Live-scans `x.com` HTML -> `main.<hash>.js` + webpack chunks for GraphQL `{queryId:"...",operationName:"..."}`
      * registrations. Falls back to [XHiddenBrowser] when [allowBrowserFallback] is true and OkHttp fails.
      */
     suspend fun refreshFromLiveBundles(
         cookieHeader: String? = null,
         force: Boolean = false,
         allowBrowserFallback: Boolean = true,
+        targetOperation: String? = null,
     ): Int = refreshMutex.withLock {
         val now = System.currentTimeMillis()
         if (!force && now - lastRefreshAttemptMs < BACKGROUND_THROTTLE_MS) {
@@ -150,11 +157,17 @@ class XEndpointRegistry(
         }
         lastRefreshAttemptMs = now
 
-        val directCount = scanWebpackBundles(cookieHeader)
-        if (directCount >= 8) {
+        val beforeTargetQid = targetOperation?.let { queryIds[it] }
+        val directCount = scanWebpackBundles(cookieHeader, targetOperation)
+        val targetUpdated = targetOperation == null || (beforeTargetQid != null && queryIds[targetOperation] != beforeTargetQid)
+        if (directCount >= 8 && targetUpdated) {
             persistToPrefs()
             updateDiagnostics(source = "Live x.com webpack", syncedNow = true)
             return@withLock directCount
+        }
+        if (directCount > 0) {
+            persistToPrefs()
+            updateDiagnostics(source = "Live x.com webpack", syncedNow = true)
         }
 
         if (allowBrowserFallback) {
@@ -168,13 +181,26 @@ class XEndpointRegistry(
     }
 
     /** Targets a single missing/404 operation by sniffing the corresponding X page in [XHiddenBrowser]. */
-    suspend fun healOperationViaBrowser(operationName: String, cookieHeader: String?): Boolean {
+    suspend fun healOperationViaBrowser(
+        operationName: String,
+        cookieHeader: String?,
+        contextHint: String? = null,
+    ): Boolean {
+        val hintUrl = contextHint?.takeIf { it.startsWith("http://") || it.startsWith("https://") }
         val pageUrl = when (operationName) {
             "HomeTimeline", "HomeLatestTimeline", "Viewer" -> "${XConstants.BASE_URL}/home"
             "SearchTimeline" -> "${XConstants.BASE_URL}/explore"
-            "Bookmarks" -> "${XConstants.BASE_URL}/i/bookmarks"
-            "ListsManagementPageTimeline" -> "${XConstants.BASE_URL}/i/lists"
-            "CommunitiesMainPageTimeline" -> "${XConstants.BASE_URL}/i/communities"
+            "Bookmarks", "CreateBookmark", "DeleteBookmark" -> "${XConstants.BASE_URL}/i/bookmarks"
+            "ListsManagementPageTimeline", "ListLatestTweetsTimeline",
+            "CreateList", "DeleteList", "ListAddMember", "ListRemoveMember",
+            -> "${XConstants.BASE_URL}/i/lists"
+            "CommunitiesMainPageTimeline", "CommunityTweetsTimeline",
+            "CommunityQuery", "JoinCommunity", "LeaveCommunity",
+            -> "${XConstants.BASE_URL}/i/communities"
+            "TweetDetail", "TweetResultByRestId" -> hintUrl ?: "${XConstants.BASE_URL}/home"
+            "UserTweets", "UserTweetsAndReplies", "UserMedia",
+            "Likes", "UserHighlightsTweets", "UserByScreenName",
+            -> hintUrl ?: "${XConstants.BASE_URL}/home"
             else -> "${XConstants.BASE_URL}/home"
         }
         val cap = hiddenBrowser.sniffOperation(operationName, pageUrl, cookieHeader)
@@ -183,7 +209,7 @@ class XEndpointRegistry(
         return cap != null
     }
 
-    private suspend fun scanWebpackBundles(cookieHeader: String?): Int = withContext(Dispatchers.IO) {
+    private suspend fun scanWebpackBundles(cookieHeader: String?, targetOperation: String? = null): Int = withContext(Dispatchers.IO) {
         runCatching {
             val reqBuilder = Request.Builder()
                 .url("${XConstants.BASE_URL}/")
@@ -196,16 +222,9 @@ class XEndpointRegistry(
                 resp.body.string()
             }
 
-            val scriptUrls = LinkedHashSet<String>()
-            MAIN_SCRIPT_REGEX.findAll(html).forEach { scriptUrls.add(it.value) }
-            API_CHUNK_REGEX.findAll(html).take(4).forEach { m ->
-                val chunk = m.groupValues[1]
-                val hash = m.groupValues[2]
-                scriptUrls.add("https://abs.twimg.com/responsive-web/client-web/$chunk.${hash}a.js")
-            }
-
+            val scriptUrls = selectBundleUrlsFromHtml(html, targetOperation)
             var updated = 0
-            for (url in scriptUrls.take(5)) {
+            for (url in scriptUrls) {
                 val js = runCatching {
                     httpClient.await(
                         Request.Builder().url(url).header("User-Agent", XConstants.WEB_USER_AGENT).build(),
@@ -218,6 +237,57 @@ class XEndpointRegistry(
         }.onFailure {
             Log.d(TAG, "Webpack scan failed: ${it.message}")
         }.getOrDefault(0)
+    }
+
+    /**
+     * Extracts `main.<hash>.js` and prioritizes webpack lazy chunks matching `api`, `endpoints.*`,
+     * and the domain of [targetOperation] (e.g., `Bookmarks`, `Lists`, `Communities`, `Profile`).
+     */
+    internal fun selectBundleUrlsFromHtml(html: String, targetOperation: String? = null, maxChunks: Int = 10): List<String> {
+        val ordered = LinkedHashSet<String>()
+        MAIN_SCRIPT_REGEX.findAll(html).forEach { ordered.add(it.value) }
+
+        val chunkMap = LinkedHashMap<String, String>()
+        CHUNK_MAP_ENTRY_REGEX.findAll(html).forEach { m ->
+            val name = m.groupValues[1]
+            val hash = m.groupValues[2]
+            if (name.isNotBlank() && hash.isNotBlank() && !name.startsWith("i18n/")) {
+                chunkMap.putIfAbsent(name, hash)
+            }
+        }
+
+        val keywords = domainKeywordsFor(targetOperation)
+        val priority = mutableListOf<String>()
+        val secondary = mutableListOf<String>()
+        for ((name, hash) in chunkMap) {
+            val lower = name.lowercase()
+            val url = "https://abs.twimg.com/responsive-web/client-web/$name.${hash}a.js"
+            when {
+                keywords.any { lower.contains(it) } -> priority.add(url)
+                lower == "api" || lower.startsWith("endpoints.") ||
+                    lower.contains("bookmark") || lower.contains("list") ||
+                    lower.contains("communit") || lower.contains("tweetdetail") ||
+                    lower.contains("profile") -> secondary.add(url)
+            }
+        }
+        ordered.addAll(priority)
+        ordered.addAll(secondary)
+        return ordered.take(maxChunks)
+    }
+
+    private fun domainKeywordsFor(operationName: String?): List<String> {
+        val op = operationName?.lowercase().orEmpty()
+        return when {
+            op.isBlank() -> emptyList()
+            op.contains("bookmark") -> listOf("bookmark")
+            op.contains("list") -> listOf("list")
+            op.contains("communit") -> listOf("communit")
+            op.contains("like") || op.contains("highlight") || op.contains("usertweet") ||
+                op.contains("usermedia") || op.contains("userby") -> listOf("profile", "user", op)
+            op.contains("tweet") -> listOf("tweet", "detail")
+            op.contains("search") -> listOf("search", "explore")
+            else -> listOf(op)
+        }
     }
 
     internal fun extractOperationsFromJs(js: String): Int {
@@ -261,6 +331,15 @@ class XEndpointRegistry(
                     globalPatchedFlags[k] = obj.optBoolean(k, false)
                 }
             }
+            prefs.getString(PREF_PER_OP_FEATURES)?.let { raw ->
+                val obj = JSONObject(raw)
+                val keys = obj.keys()
+                while (keys.hasNext()) {
+                    val k = keys.next()
+                    val v = obj.optString(k)
+                    if (v.isNotBlank()) perOpFeatures[k] = v
+                }
+            }
             val lastSync = prefs.getLong(PREF_LAST_SYNC) ?: 0L
             val source = prefs.getString(PREF_LAST_SOURCE) ?: "Bundled 2026 defaults"
             _diagnostics.value = XEndpointDiagnostics(
@@ -282,6 +361,10 @@ class XEndpointRegistry(
             val fObj = JSONObject()
             globalPatchedFlags.forEach { (k, v) -> fObj.put(k, v) }
             prefs.setString(PREF_PATCHED_FLAGS, fObj.toString())
+
+            val opFeatObj = JSONObject()
+            perOpFeatures.forEach { (k, v) -> opFeatObj.put(k, v) }
+            prefs.setString(PREF_PER_OP_FEATURES, opFeatObj.toString())
         }
     }
 
@@ -305,13 +388,14 @@ class XEndpointRegistry(
         private const val BACKGROUND_THROTTLE_MS = 5 * 60 * 1000L
         private const val PREF_QUERY_IDS = "x_endpoint_query_ids"
         private const val PREF_PATCHED_FLAGS = "x_endpoint_patched_flags"
+        private const val PREF_PER_OP_FEATURES = "x_endpoint_per_op_features"
         private const val PREF_LAST_SYNC = "x_endpoint_last_sync_ms"
         private const val PREF_LAST_SOURCE = "x_endpoint_last_source"
 
         private val MAIN_SCRIPT_REGEX =
             Regex("""https://abs\.twimg\.com/responsive-web/client-web[^"'\s]*main\.[a-f0-9]+a\.js""", RegexOption.IGNORE_CASE)
-        private val API_CHUNK_REGEX =
-            Regex("""["'](api|endpoints\.HomeTimeline|bundle\.TweetDetail)["']\s*:\s*["']([a-f0-9]{6,16})["']""")
+        private val CHUNK_MAP_ENTRY_REGEX =
+            Regex("""["']([A-Za-z0-9._/-]{2,64})["']\s*:\s*["']([a-f0-9]{7,16})["']""")
         private val GQL_OP_REGEX =
             Regex("""queryId\s*:\s*["']([A-Za-z0-9_-]{12,64})["']\s*,\s*operationName\s*:\s*["']([A-Za-z0-9_]+)["']""")
     }

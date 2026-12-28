@@ -14,17 +14,23 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DeleteSweep
+import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
@@ -40,14 +46,86 @@ import kotlinx.coroutines.launch
 @Composable
 fun BookmarksScreen() {
     val controller = remember { app.feed.bookmarks() }
+    val state by controller.state.collectAsStateWithLifecycle()
+    val overrides by app.tweetOverrides.state.collectAsStateWithLifecycle()
+    val nav = LocalNavigator.current
+    val scope = rememberCoroutineScope()
+    var filterQuery by remember { mutableStateOf("") }
+
+    // Optimistically remove tweets that get unbookmarked while viewing Bookmarks, with Undo.
+    LaunchedEffect(overrides, state.tweets) {
+        val unbookmarked = state.tweets.firstOrNull { t ->
+            val ov = overrides[t.id]
+            ov != null && ov.isBookmarked == false
+        } ?: return@LaunchedEffect
+        val removed = controller.removeTweet(unbookmarked.id) ?: return@LaunchedEffect
+        nav.showSnackbar(
+            message = "Removed from Bookmarks",
+            actionLabel = "Undo",
+            onAction = {
+                app.tweetOverrides.setBookmarked(removed.first, true)
+                controller.restoreTweet(removed.first, removed.second)
+                scope.launch { runCatching { app.repository.setBookmark(removed.first.id, true) } }
+            },
+        )
+    }
+
     Scaffold(
         topBar = { BloomTopBar("Bookmarks") },
     ) { pad ->
-        TweetListView(
-            controller = controller,
-            modifier = Modifier.padding(pad),
-            emptyMessage = "No bookmarked posts yet.",
-        )
+        Column(Modifier.fillMaxSize().padding(pad)) {
+            if (state.tweets.isNotEmpty() || filterQuery.isNotBlank()) {
+                OutlinedTextField(
+                    value = filterQuery,
+                    onValueChange = { filterQuery = it },
+                    placeholder = { Text("Filter loaded bookmarks…") },
+                    leadingIcon = { Icon(Icons.Rounded.Search, null) },
+                    trailingIcon = if (filterQuery.isNotBlank()) {
+                        {
+                            IconButton(onClick = { filterQuery = "" }) {
+                                Icon(Icons.Rounded.Close, "Clear filter")
+                            }
+                        }
+                    } else null,
+                    singleLine = true,
+                    shape = RoundedCornerShape(24.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 6.dp)
+                        .testTag("bookmarks_filter_input"),
+                )
+            }
+            val needle = filterQuery.trim().lowercase()
+            if (needle.isNotBlank()) {
+                val filtered = remember(state.tweets, needle) {
+                    state.tweets.filter { t ->
+                        t.text.lowercase().contains(needle) ||
+                            t.author.handle.lowercase().contains(needle) ||
+                            t.author.displayName.lowercase().contains(needle)
+                    }
+                }
+                if (filtered.isEmpty()) {
+                    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        Text("No bookmarks match \"$filterQuery\".", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                } else {
+                    LazyColumn(
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = Modifier.fillMaxSize(),
+                    ) {
+                        items(filtered, key = { it.id }) { tweet ->
+                            TweetCard(tweet = tweet)
+                        }
+                    }
+                }
+            } else {
+                TweetListView(
+                    controller = controller,
+                    emptyMessage = "No bookmarked posts yet.",
+                )
+            }
+        }
     }
 }
 

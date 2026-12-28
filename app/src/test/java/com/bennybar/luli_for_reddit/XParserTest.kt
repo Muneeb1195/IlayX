@@ -237,4 +237,34 @@ class XParserTest {
         assertEquals(81L, updated.choices[0].votes)
         assertEquals(101L, updated.totalVotes)
     }
+
+    @Test
+    fun `parseUserObject parses isProtected and followsViewer`() {
+        val json = """
+        {
+          "rest_id": "42",
+          "core": { "screen_name": "secretdev", "name": "Secret Dev" },
+          "legacy": { "protected": true, "followed_by": true }
+        }
+        """.trimIndent()
+        val user = XGraphqlParser.parseUserObject(JSONObject(json))
+        assertNotNull(user)
+        assertTrue(user!!.isProtected)
+        assertTrue(user.followsViewer)
+    }
+
+    @Test
+    fun `ContentFilters matches muted hashtags and blocked accounts without forcing promoted hide`() {
+        val author = com.bennybar.luli_for_reddit.model.XUser(id = "1", handle = "spammer", displayName = "Spam")
+        val hashtagTweet = com.bennybar.luli_for_reddit.model.Tweet(id = "10", author = author, text = "Check out #CryptoScam today")
+        val promotedTweet = com.bennybar.luli_for_reddit.model.Tweet(id = "11", author = author.copy(handle = "brand"), text = "Ad", isPromoted = true)
+
+        val filters = com.bennybar.luli_for_reddit.state.ContentFilters(
+            domains = listOf("cryptoscam"),
+            blockedHandles = listOf("badactor"),
+        )
+        assertEquals("hashtag" to "#cryptoscam", filters.rule(hashtagTweet))
+        assertEquals(null, filters.rule(promotedTweet))
+        assertEquals("blocked" to "@badactor", filters.rule(promotedTweet.copy(author = author.copy(handle = "badactor"))))
+    }
 }

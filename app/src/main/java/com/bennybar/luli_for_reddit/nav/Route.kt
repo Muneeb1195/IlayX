@@ -58,6 +58,7 @@ sealed interface Route {
     @Serializable data object Settings : Route
     @Serializable data object ThemeColors : Route
     @Serializable data object ContentFilters : Route
+    @Serializable data object ManageForYou : Route
 
     /** Signed-in X web utility (Account Settings & Code 326 verification unlock). */
     @Serializable data class XWeb(

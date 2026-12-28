@@ -39,6 +39,7 @@ class XClient(
     val txIdProvider: XClientTransactionIdProvider,
     val rateLimitTracker: XRateLimitTracker,
     val mediaUploader: XMediaUploader,
+    private val onRateLimitUpdate: ((RateLimit) -> Unit)? = null,
 ) {
     private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
     private val generation = AtomicInteger(0)
@@ -87,7 +88,12 @@ class XClient(
             .put("requestContext", if (cursor.isNullOrBlank()) "launch" else "ptr")
             .put("withCommunity", true)
         if (!cursor.isNullOrBlank()) vars.put("cursor", cursor)
-        return executeGraphqlGet("HomeTimeline", vars, account, forceNetwork = forceNetwork)
+        val getRes = executeGraphqlGet("HomeTimeline", vars, account, forceNetwork = forceNetwork)
+        val err = getRes.exceptionOrNull()
+        if (err is XApiException.NotFoundOrInvalidTxId || (err is XApiException && err.httpCode == 405)) {
+            return executeGraphqlPost("HomeTimeline", vars, account)
+        }
+        return getRes
     }
 
     suspend fun fetchHomeFollowing(
@@ -102,7 +108,12 @@ class XClient(
             .put("latestControlAvailable", true)
             .put("requestContext", if (cursor.isNullOrBlank()) "launch" else "ptr")
         if (!cursor.isNullOrBlank()) vars.put("cursor", cursor)
-        return executeGraphqlGet("HomeLatestTimeline", vars, account, forceNetwork = forceNetwork)
+        val getRes = executeGraphqlGet("HomeLatestTimeline", vars, account, forceNetwork = forceNetwork)
+        val err = getRes.exceptionOrNull()
+        if (err is XApiException.NotFoundOrInvalidTxId || (err is XApiException && err.httpCode == 405)) {
+            return executeGraphqlPost("HomeLatestTimeline", vars, account)
+        }
+        return getRes
     }
 
     // =========================================================================
@@ -217,6 +228,7 @@ class XClient(
         operationName: String,
         cursor: String? = null,
         count: Int = 20,
+        handle: String? = null,
     ): Result<String> {
         val vars = JSONObject()
             .put("userId", userId)
@@ -233,7 +245,13 @@ class XClient(
             vars.put("withBirdwatchNotes", true)
         }
         if (!cursor.isNullOrBlank()) vars.put("cursor", cursor)
-        return executeGraphqlGet(operationName, vars, account)
+        val referer = handle?.takeIf { it.isNotBlank() }?.let { profileTabUrl(it, operationName) }
+        return executeGraphqlGet(
+            operationName = operationName,
+            variables = vars,
+            account = account,
+            refererOverride = referer,
+        )
     }
 
     suspend fun fetchBookmarks(
@@ -245,7 +263,12 @@ class XClient(
             .put("count", count)
             .put("includePromotedContent", false)
         if (!cursor.isNullOrBlank()) vars.put("cursor", cursor)
-        return executeGraphqlGet("Bookmarks", vars, account)
+        return executeGraphqlGet(
+            operationName = "Bookmarks",
+            variables = vars,
+            account = account,
+            refererOverride = "${XConstants.BASE_URL}/i/bookmarks",
+        )
     }
 
     // =========================================================================
@@ -330,7 +353,12 @@ class XClient(
     suspend fun fetchListsManagement(account: XAccountSession, cursor: String? = null): Result<String> {
         val vars = JSONObject().put("count", 100)
         if (!cursor.isNullOrBlank()) vars.put("cursor", cursor)
-        return executeGraphqlGet("ListsManagementPageTimeline", vars, account)
+        return executeGraphqlGet(
+            operationName = "ListsManagementPageTimeline",
+            variables = vars,
+            account = account,
+            refererOverride = "${XConstants.BASE_URL}/i/lists",
+        )
     }
 
     suspend fun fetchOwnedListsRest(account: XAccountSession): Result<String> {
@@ -351,7 +379,12 @@ class XClient(
             .put("listId", listId)
             .put("count", count)
         if (!cursor.isNullOrBlank()) vars.put("cursor", cursor)
-        return executeGraphqlGet("ListLatestTweetsTimeline", vars, account)
+        return executeGraphqlGet(
+            operationName = "ListLatestTweetsTimeline",
+            variables = vars,
+            account = account,
+            refererOverride = "${XConstants.BASE_URL}/i/lists/$listId",
+        )
     }
 
     suspend fun createList(
@@ -381,12 +414,22 @@ class XClient(
     suspend fun fetchCommunitiesExplore(account: XAccountSession, cursor: String? = null): Result<String> {
         val vars = JSONObject().put("count", 20)
         if (!cursor.isNullOrBlank()) vars.put("cursor", cursor)
-        return executeGraphqlGet("CommunitiesMainPageTimeline", vars, account)
+        return executeGraphqlGet(
+            operationName = "CommunitiesMainPageTimeline",
+            variables = vars,
+            account = account,
+            refererOverride = "${XConstants.BASE_URL}/i/communities",
+        )
     }
 
     suspend fun fetchCommunityDetail(account: XAccountSession, communityId: String): Result<String> {
         val vars = JSONObject().put("communityId", communityId)
-        return executeGraphqlGet("CommunityQuery", vars, account)
+        return executeGraphqlGet(
+            operationName = "CommunityQuery",
+            variables = vars,
+            account = account,
+            refererOverride = "${XConstants.BASE_URL}/i/communities/$communityId",
+        )
     }
 
     suspend fun fetchCommunityTweets(
@@ -403,7 +446,12 @@ class XClient(
             .put("rankingMode", rankingMode)
             .put("withCommunity", true)
         if (!cursor.isNullOrBlank()) vars.put("cursor", cursor)
-        return executeGraphqlGet("CommunityTweetsTimeline", vars, account)
+        return executeGraphqlGet(
+            operationName = "CommunityTweetsTimeline",
+            variables = vars,
+            account = account,
+            refererOverride = "${XConstants.BASE_URL}/i/communities/$communityId",
+        )
     }
 
     suspend fun setCommunityMembership(account: XAccountSession, communityId: String, join: Boolean): Result<String> {
@@ -788,6 +836,7 @@ class XClient(
 
         val (code, body, headers) = triple
         rateLimitTracker.recordResponseHeaders(activeAcct.userId, operationName, headers)
+        emitRateLimit(headers)
         val updatedAcct = syncResponseCookies(activeAcct, startGen, headers)
 
         val classified = XErrorClassifier.classifyResponse(
@@ -863,14 +912,25 @@ class XClient(
                         validateData = validateData, useFastClient = useFastClient, forceNetwork = forceNetwork,
                     )
                 } else if (!browserHealed) {
-                    // Escalate once: fast webpack scan, then headless XHiddenBrowser live hash capture
-                    val refreshed = registry.refreshFromLiveBundles(
+                    // Escalate once: targeted webpack scan, then headless XHiddenBrowser ONLY if target queryId did not change
+                    val beforeQueryId = resolved.queryId
+                    registry.refreshFromLiveBundles(
                         cookieHeader = updatedAcct.cookieHeader,
                         force = true,
-                        allowBrowserFallback = true,
+                        allowBrowserFallback = false,
+                        targetOperation = operationName,
                     )
-                    val healed = refreshed > 0 || registry.healOperationViaBrowser(operationName, updatedAcct.cookieHeader)
-                    if (healed) {
+                    val updatedByWebpack = registry.resolve(operationName).queryId != beforeQueryId
+                    val browserCaptured = if (!updatedByWebpack) {
+                        registry.healOperationViaBrowser(
+                            operationName = operationName,
+                            cookieHeader = updatedAcct.cookieHeader,
+                            contextHint = refererOverride,
+                        )
+                    } else {
+                        false
+                    }
+                    if (updatedByWebpack || browserCaptured) {
                         executeGraphql(
                             isPost, operationName, variables, updatedAcct,
                             txIdRefreshed = true, featurePatched = featurePatched,
@@ -918,6 +978,7 @@ class XClient(
 
         val (code, body, headers) = triple
         rateLimitTracker.recordResponseHeaders(activeAcct.userId, path, headers)
+        emitRateLimit(headers)
         val updatedAcct = syncResponseCookies(activeAcct, startGen, headers)
 
         val classified = XErrorClassifier.classifyResponse(path, code, body, headers, requireUsableData = false)
@@ -990,6 +1051,15 @@ class XClient(
         return updated
     }
 
+    private fun emitRateLimit(headers: Headers) {
+        val cb = onRateLimitUpdate ?: return
+        val remaining = headers["x-rate-limit-remaining"]?.toIntOrNull() ?: return
+        val limit = headers["x-rate-limit-limit"]?.toIntOrNull() ?: remaining
+        val resetMs = XErrorClassifier.parseResetHeaderMs(headers) ?: (System.currentTimeMillis() + 60_000L)
+        val resetSec = ((resetMs - System.currentTimeMillis()) / 1000L).toInt().coerceAtLeast(0)
+        cb(RateLimit(remaining = remaining, used = (limit - remaining).coerceAtLeast(0), resetSeconds = resetSec))
+    }
+
     private fun latestAccountSnapshot(account: XAccountSession): XAccountSession {
         val live = currentAccount
         return if (live != null && live.handle.equals(account.handle, ignoreCase = true)) live else account
@@ -1052,5 +1122,17 @@ class XClient(
 
     companion object {
         private const val GUEST_TOKEN_TTL_MS = 30 * 60 * 1000L
+
+        internal fun profileTabUrl(handle: String, operationName: String): String {
+            val clean = handle.trim().removePrefix("@")
+            val suffix = when (operationName) {
+                "UserTweetsAndReplies" -> "/with_replies"
+                "UserMedia" -> "/media"
+                "UserHighlightsTweets" -> "/highlights"
+                "Likes" -> "/likes"
+                else -> ""
+            }
+            return "${XConstants.BASE_URL}/$clean$suffix"
+        }
     }
 }

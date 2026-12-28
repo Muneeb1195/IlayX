@@ -660,6 +660,10 @@ object XGraphqlParser {
             isSensitive = legacy?.optBoolean("possibly_sensitive") == true ||
                 rawUser.optBoolean("possibly_sensitive") ||
                 isSensitiveProfileInterstitial(interstitial),
+            isProtected = legacy?.optBoolean("protected") == true ||
+                rawUser.optJSONObject("privacy")?.optBoolean("protected") == true,
+            followsViewer = relationshipObj?.optBoolean("followed_by") == true ||
+                legacy?.optBoolean("followed_by") == true,
         )
     }
 
@@ -700,6 +704,8 @@ object XGraphqlParser {
             isFollowing = json.optBoolean("following"),
             isSensitive = json.optBoolean("possibly_sensitive") ||
                 isSensitiveProfileInterstitial(json.optString("profile_interstitial_type")),
+            isProtected = json.optBoolean("protected"),
+            followsViewer = json.optBoolean("followed_by"),
         )
     }
 

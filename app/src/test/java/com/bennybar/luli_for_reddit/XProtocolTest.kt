@@ -300,4 +300,25 @@ class XProtocolTest {
             fallbackUniversal?.apkDownloadUrl,
         )
     }
+
+    @Test
+    fun `fieldTogglesFor covers Bookmarks, Lists, and Communities timelines`() {
+        val bookmarkToggles = com.bennybar.luli_for_reddit.core.XConstants.fieldTogglesFor("Bookmarks")
+        val listToggles = com.bennybar.luli_for_reddit.core.XConstants.fieldTogglesFor("ListLatestTweetsTimeline")
+        val commToggles = com.bennybar.luli_for_reddit.core.XConstants.fieldTogglesFor("CommunityTweetsTimeline")
+        assertNotNull(bookmarkToggles)
+        assertNotNull(listToggles)
+        assertNotNull(commToggles)
+        assertTrue(bookmarkToggles!!.contains("withArticleRichContentState"))
+    }
+
+    @Test
+    fun `profileTabUrl maps each profile operation to its X web sub-route`() {
+        val fn = com.bennybar.luli_for_reddit.core.net.XClient.Companion::profileTabUrl
+        assertEquals("https://x.com/jack", fn("@jack", "UserTweets"))
+        assertEquals("https://x.com/jack/with_replies", fn("jack", "UserTweetsAndReplies"))
+        assertEquals("https://x.com/jack/media", fn("jack", "UserMedia"))
+        assertEquals("https://x.com/jack/highlights", fn("jack", "UserHighlightsTweets"))
+        assertEquals("https://x.com/jack/likes", fn("jack", "Likes"))
+    }
 }

@@ -72,7 +72,7 @@ fun ExploreTab(bottomBarSpace: Dp) {
         scope.launch {
             if (isRefresh) refreshing = true else loading = trends.isEmpty()
             error = null
-            runCatching { app.repository.exploreTrends() }
+            runCatching { app.repository.exploreTrends(forceRefresh = isRefresh) }
                 .onSuccess { trends = it }
                 .onFailure { error = it }
             loading = false

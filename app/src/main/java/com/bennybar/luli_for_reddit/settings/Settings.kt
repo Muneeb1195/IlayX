@@ -174,7 +174,9 @@ data class Settings(
     val appIcon: String = "violet",
     // X-specific feed, pinning & cache controls
     val pinnedListIds: List<String> = emptyList(),
+    val pinnedListNames: Map<String, String> = emptyMap(),
     val pinnedCommunityIds: List<String> = emptyList(),
+    val pinnedCommunityNames: Map<String, String> = emptyMap(),
     val showViewCounts: Boolean = true,
     val hidePromoted: Boolean = true,
     val preferXNativeTranslate: Boolean = true,

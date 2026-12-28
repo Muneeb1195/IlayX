@@ -22,6 +22,7 @@ import androidx.compose.material.icons.rounded.Block
 import androidx.compose.material.icons.rounded.CalendarMonth
 import androidx.compose.material.icons.rounded.Link
 import androidx.compose.material.icons.rounded.LocationOn
+import androidx.compose.material.icons.rounded.Mail
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Star
@@ -104,17 +105,28 @@ fun UserProfileScreen(handle: String) {
 
     LaunchedEffect(cleanHandle) { loadProfile() }
 
-    val activeTab = ProfileTab.entries[activeTabIndex]
+    val isSelf = user?.handle?.equals(app.session.handle, ignoreCase = true) == true ||
+        cleanHandle.equals(app.session.handle, ignoreCase = true)
+    // X made Likes private to the account owner only.
+    val visibleTabs = remember(isSelf) {
+        if (isSelf) {
+            listOf(ProfileTab.POSTS, ProfileTab.REPLIES, ProfileTab.HIGHLIGHTS, ProfileTab.MEDIA, ProfileTab.LIKES)
+        } else {
+            listOf(ProfileTab.POSTS, ProfileTab.REPLIES, ProfileTab.HIGHLIGHTS, ProfileTab.MEDIA)
+        }
+    }
+    val safeTabIdx = activeTabIndex.coerceIn(0, visibleTabs.lastIndex)
+    val activeTab = visibleTabs[safeTabIdx]
     val feedController = remember(user?.id, activeTab) {
-        val uid = user?.id
-        if (uid.isNullOrBlank()) null
-        else FeedController(app) { cursor ->
+        val u = user
+        if (u == null || u.id.isBlank()) null
+        else app.feed.controller("profile:${u.id}:${activeTab.name}") { cursor ->
             when (activeTab) {
-                ProfileTab.POSTS -> app.repository.userTweets(uid, cursor)
-                ProfileTab.REPLIES -> app.repository.userReplies(uid, cursor)
-                ProfileTab.MEDIA -> app.repository.userMedia(uid, cursor)
-                ProfileTab.LIKES -> app.repository.userLikes(uid, cursor)
-                ProfileTab.HIGHLIGHTS -> app.repository.userHighlights(uid, cursor)
+                ProfileTab.POSTS -> app.repository.userTweets(u.id, cursor, handle = u.handle)
+                ProfileTab.REPLIES -> app.repository.userReplies(u.id, cursor, handle = u.handle)
+                ProfileTab.MEDIA -> app.repository.userMedia(u.id, cursor, handle = u.handle)
+                ProfileTab.LIKES -> app.repository.userLikes(u.id, cursor, handle = u.handle)
+                ProfileTab.HIGHLIGHTS -> app.repository.userHighlights(u.id, cursor, handle = u.handle)
             }
         }
     }
@@ -165,7 +177,7 @@ fun UserProfileScreen(handle: String) {
                                 leadingIcon = { Icon(Icons.Rounded.Block, null) },
                                 onClick = {
                                     menuOpen = false
-                                    app.contentFilters.muteAccount(cleanHandle)
+                                    app.contentFilters.add("blocked", cleanHandle)
                                     user?.id?.let { uid -> scope.launch { runCatching { app.repository.blockUser(uid, true) } } }
                                     nav.showSnackbar("Blocked @$cleanHandle")
                                 },
@@ -191,7 +203,7 @@ fun UserProfileScreen(handle: String) {
             error != null && user == null -> ErrorView(error, Modifier.padding(pad), onRetry = ::loadProfile)
             user != null && feedController != null -> {
                 val profile = user!!
-                val isSelf = profile.handle.equals(app.session.handle, ignoreCase = true)
+                val myId = app.session.session?.userId.orEmpty()
                 TweetListView(
                     controller = feedController,
                     modifier = Modifier.padding(pad),
@@ -214,19 +226,22 @@ fun UserProfileScreen(handle: String) {
                                             }
                                     }
                                 },
+                                onMessage = if (!isSelf && myId.isNotBlank() && profile.id.isNotBlank()) {
+                                    { nav.openDm(buildDmConversationId(myId, profile.id), profile.displayName) }
+                                } else null,
                                 onOpenWebsite = { nav.openLink(it) },
                                 onOpenAvatar = { url -> nav.openPicture(url, profile.displayName) },
                             )
                             Spacer(Modifier.height(8.dp))
                             ScrollableTabRow(
-                                selectedTabIndex = activeTabIndex,
+                                selectedTabIndex = safeTabIdx,
                                 edgePadding = 4.dp,
                                 divider = {},
                                 containerColor = MaterialTheme.colorScheme.surface,
                             ) {
-                                ProfileTab.entries.forEachIndexed { idx, tab ->
+                                visibleTabs.forEachIndexed { idx, tab ->
                                     Tab(
-                                        selected = activeTabIndex == idx,
+                                        selected = safeTabIdx == idx,
                                         onClick = { activeTabIndex = idx },
                                         text = { Text(tab.label) },
                                         modifier = Modifier.testTag("profile_tab_${tab.name.lowercase()}"),
@@ -247,6 +262,7 @@ private fun ProfileHeaderCard(
     isSelf: Boolean,
     following: Boolean,
     onToggleFollow: () -> Unit,
+    onMessage: (() -> Unit)?,
     onOpenWebsite: (String) -> Unit,
     onOpenAvatar: (String) -> Unit,
 ) {
@@ -285,16 +301,30 @@ private fun ProfileHeaderCard(
                         onClick = { user.avatarUrl?.let(onOpenAvatar) },
                     )
                     if (!isSelf) {
-                        if (following) {
-                            FilledTonalButton(
-                                onClick = onToggleFollow,
-                                modifier = Modifier.testTag("profile_follow_button"),
-                            ) { Text("Following") }
-                        } else {
-                            Button(
-                                onClick = onToggleFollow,
-                                modifier = Modifier.testTag("profile_follow_button"),
-                            ) { Text("Follow") }
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            if (onMessage != null) {
+                                FilledTonalButton(
+                                    onClick = onMessage,
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                                    modifier = Modifier.testTag("profile_message_button"),
+                                ) {
+                                    Icon(Icons.Rounded.Mail, "Message @${user.handle}", Modifier.size(18.dp))
+                                }
+                            }
+                            if (following) {
+                                FilledTonalButton(
+                                    onClick = onToggleFollow,
+                                    modifier = Modifier.testTag("profile_follow_button"),
+                                ) { Text("Following") }
+                            } else {
+                                Button(
+                                    onClick = onToggleFollow,
+                                    modifier = Modifier.testTag("profile_follow_button"),
+                                ) { Text("Follow") }
+                            }
                         }
                     }
                 }
@@ -349,7 +379,7 @@ private fun ProfileHeaderCard(
                     Spacer(Modifier.height(4.dp))
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                         Icon(Icons.Rounded.CalendarMonth, null, Modifier.size(14.dp), tint = cs.onSurfaceVariant)
-                        Text("Joined ${user.joinedDate}", style = MaterialTheme.typography.labelMedium, color = cs.onSurfaceVariant)
+                        Text(user.joinedDate, style = MaterialTheme.typography.labelMedium, color = cs.onSurfaceVariant)
                     }
                 }
                 Spacer(Modifier.height(10.dp))
@@ -367,5 +397,15 @@ private fun ProfileHeaderCard(
                 }
             }
         }
+    }
+}
+
+private fun buildDmConversationId(a: String, b: String): String {
+    val la = a.toLongOrNull()
+    val lb = b.toLongOrNull()
+    return if (la != null && lb != null) {
+        if (la <= lb) "$la-$lb" else "$lb-$la"
+    } else {
+        "$a-$b"
     }
 }

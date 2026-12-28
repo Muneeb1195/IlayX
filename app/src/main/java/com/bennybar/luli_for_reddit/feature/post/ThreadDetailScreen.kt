@@ -1,13 +1,21 @@
 package com.bennybar.luli_for_reddit.feature.post
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -18,11 +26,25 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.Reply
 import androidx.compose.material.icons.automirrored.rounded.Send
+import androidx.compose.material.icons.outlined.BookmarkBorder
+import androidx.compose.material.icons.outlined.ChatBubbleOutline
+import androidx.compose.material.icons.outlined.FavoriteBorder
 import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.Bookmark
+import androidx.compose.material.icons.rounded.ExpandMore
+import androidx.compose.material.icons.rounded.Favorite
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material.icons.rounded.QuestionAnswer
+import androidx.compose.material.icons.rounded.Repeat
+import androidx.compose.material.icons.rounded.VerticalAlignTop
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
@@ -37,6 +59,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -46,12 +69,24 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.bennybar.luli_for_reddit.app
+import com.bennybar.luli_for_reddit.core.formatCount
+import com.bennybar.luli_for_reddit.core.relativeTime
 import com.bennybar.luli_for_reddit.feature.feed.BloomTopBar
+import com.bennybar.luli_for_reddit.feature.feed.SwipeActions
+import com.bennybar.luli_for_reddit.feature.feed.SwipeSpec
 import com.bennybar.luli_for_reddit.feature.feed.TweetCard
+import com.bennybar.luli_for_reddit.feature.feed.TweetRichText
+import com.bennybar.luli_for_reddit.feature.feed.VerifiedBadge
+import com.bennybar.luli_for_reddit.feature.feed.XAvatar
 import com.bennybar.luli_for_reddit.model.ReplyBranch
 import com.bennybar.luli_for_reddit.model.SearchTab
 import com.bennybar.luli_for_reddit.model.ThreadConversation
@@ -59,45 +94,81 @@ import com.bennybar.luli_for_reddit.model.Tweet
 import com.bennybar.luli_for_reddit.nav.LocalNavigator
 import com.bennybar.luli_for_reddit.nav.NavCache
 import com.bennybar.luli_for_reddit.ui.ErrorView
+import com.bennybar.luli_for_reddit.ui.theme.LocalActionColors
+import com.bennybar.luli_for_reddit.ui.theme.corner
 import kotlinx.coroutines.launch
 
+private enum class ReplySort(val label: String, val mode: String) {
+    RELEVANCE("Relevant", "Relevance"),
+    RECENCY("Recent", "Recency"),
+    LIKES("Likes", "Likes"),
+}
+
+private val DEPTH_RAIL_COLORS = listOf(
+    Color(0xFF6750A4),
+    Color(0xFF006D77),
+    Color(0xFFB56576),
+    Color(0xFF3A86FF),
+    Color(0xFFFB8500),
+)
+
 /**
- * Threaded Tweet Detail screen: ancestor chain → focal post → Replies / Quotes tabs,
- * AI Summarize / Ask actions, and a quick inline reply bar.
+ * Connected Bloom Threaded Tweet Detail screen:
+ * - Continuous vertical thread wires connecting Ancestors → Focal Tweet → Reply turns
+ * - Contiguous collapsible reply branch containers with depth-colored accent rails & "Author" badge
+ * - Relevance / Recent / Likes reply sort modes
+ * - In-place "Show more replies" expansion via [ReplyTree]
+ * - Floating quick-jump toolbar (Prev ↑ / Next ↓ / Top)
+ * - AI Summarize / Ask actions + inline quick-reply bar + on-device For You dwell/bounce learning
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ThreadDetailScreen(tweetId: String, authorHandle: String = "") {
     val nav = LocalNavigator.current
     val scope = rememberCoroutineScope()
+    val listState = rememberLazyListState()
     val cached = remember(tweetId) { NavCache.getTweet(tweetId) }
 
     var thread by remember(tweetId) {
-        mutableStateOf(
-            cached?.let { ThreadConversation(focalTweet = it) },
-        )
+        mutableStateOf(cached?.let { ThreadConversation(focalTweet = it) })
     }
     var quotes by remember(tweetId) { mutableStateOf<List<Tweet>>(emptyList()) }
     var activeTab by remember(tweetId) { mutableIntStateOf(0) } // 0 = Replies, 1 = Quotes
+    var replySort by remember(tweetId) { mutableStateOf(ReplySort.RELEVANCE) }
+    var collapsedIds by remember(tweetId) { mutableStateOf<Set<String>>(emptySet()) }
     var loading by remember(tweetId) { mutableStateOf(true) }
     var refreshing by remember(tweetId) { mutableStateOf(false) }
     var loadingMore by remember(tweetId) { mutableStateOf(false) }
+    var expandingBranchIdx by remember(tweetId) { mutableStateOf<Int?>(null) }
     var error by remember(tweetId) { mutableStateOf<Throwable?>(null) }
 
     var quickReply by remember(tweetId) { mutableStateOf("") }
     var sendingReply by remember(tweetId) { mutableStateOf(false) }
 
-    fun load(isRefresh: Boolean = false) {
+    // Dwell vs. bounce learning for on-device For You
+    val enteredAt = remember(tweetId) { System.currentTimeMillis() }
+    DisposableEffect(tweetId) {
+        onDispose {
+            val focalTweet = thread?.focalTweet ?: return@onDispose
+            val sec = ((System.currentTimeMillis() - enteredAt) / 1000L).coerceIn(0L, 600L)
+            if (sec < 3L) app.forYou.learner.bounce(focalTweet)
+            else {
+                app.forYou.learner.dwell(focalTweet)
+                if (sec >= 25L) app.forYou.learner.read(focalTweet, long = sec >= 90L)
+            }
+        }
+    }
+
+    fun load(isRefresh: Boolean = false, sort: ReplySort = replySort) {
         scope.launch {
             if (isRefresh) refreshing = true else loading = thread == null
             error = null
-            runCatching { app.repository.tweetDetail(tweetId) }
+            runCatching { app.repository.tweetDetail(tweetId, rankingMode = sort.mode, forceRefresh = isRefresh) }
                 .onSuccess { conv ->
                     thread = conv
                     conv.focalTweet?.let { app.history.record(it) }
                 }
                 .onFailure { err ->
-                    // Fallback to offline cache if saved
                     val offline = app.offline.getThread(tweetId)
                     if (offline != null) thread = offline else error = err
                 }
@@ -118,7 +189,7 @@ fun ThreadDetailScreen(tweetId: String, authorHandle: String = "") {
         if (loadingMore) return
         scope.launch {
             loadingMore = true
-            runCatching { app.repository.tweetDetail(tweetId, cursor = cursor) }
+            runCatching { app.repository.tweetDetail(tweetId, cursor = cursor, rankingMode = replySort.mode) }
                 .onSuccess { more ->
                     val current = thread ?: return@onSuccess
                     val existing = current.replyBranches.flatMap { it.tweets }.mapTo(HashSet()) { it.id }
@@ -132,10 +203,46 @@ fun ThreadDetailScreen(tweetId: String, authorHandle: String = "") {
         }
     }
 
+    fun expandBranch(branchIndex: Int, cursor: String) {
+        if (expandingBranchIdx != null) return
+        scope.launch {
+            expandingBranchIdx = branchIndex
+            runCatching { app.repository.tweetDetail(tweetId, cursor = cursor, rankingMode = replySort.mode) }
+                .onSuccess { more ->
+                    val current = thread ?: return@onSuccess
+                    thread = current.copy(
+                        replyBranches = ReplyTree.spliceMoreReplies(current.replyBranches, branchIndex, more.replyBranches),
+                    )
+                }
+                .onFailure { nav.showActionError("load more replies", it) }
+            expandingBranchIdx = null
+        }
+    }
+
     LaunchedEffect(tweetId) { load() }
     LaunchedEffect(activeTab) { if (activeTab == 1) loadQuotes() }
 
     val focal = thread?.focalTweet
+    val conv = thread
+    val flatNodes = remember(conv?.replyBranches, collapsedIds) {
+        ReplyTree.flatten(conv?.replyBranches.orEmpty(), collapsedIds)
+    }
+
+    val ancestorCount = conv?.ancestors?.size ?: 0
+    val firstReplyListIndex = ancestorCount + (if (focal != null) 1 else 0) + 1 // +1 for tabs row
+
+    fun jumpBranch(forward: Boolean) {
+        if (flatNodes.isEmpty()) return
+        val top = listState.firstVisibleItemIndex
+        val branchStarts = flatNodes.indices
+            .filter { flatNodes[it].isFirstInBranch }
+            .map { firstReplyListIndex + it }
+        if (branchStarts.isEmpty()) return
+        val target = if (forward) branchStarts.firstOrNull { it > top } ?: branchStarts.first()
+        else branchStarts.lastOrNull { it < top } ?: 0
+        scope.launch { listState.animateScrollToItem(target) }
+    }
+
     Scaffold(
         topBar = {
             BloomTopBar(
@@ -157,6 +264,32 @@ fun ThreadDetailScreen(tweetId: String, authorHandle: String = "") {
                     }
                 },
             )
+        },
+        floatingActionButton = {
+            AnimatedVisibility(
+                visible = activeTab == 0 && flatNodes.size > 3 && quickReply.isEmpty(),
+                enter = scaleIn() + fadeIn(),
+                exit = scaleOut() + fadeOut(),
+            ) {
+                Surface(
+                    shape = CircleShape,
+                    color = MaterialTheme.colorScheme.secondaryContainer,
+                    contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                    shadowElevation = 4.dp,
+                ) {
+                    Row(Modifier.padding(horizontal = 4.dp, vertical = 2.dp), verticalAlignment = Alignment.CenterVertically) {
+                        IconButton(onClick = { jumpBranch(forward = false) }, modifier = Modifier.size(38.dp)) {
+                            Icon(Icons.Rounded.KeyboardArrowUp, "Previous reply branch", Modifier.size(20.dp))
+                        }
+                        IconButton(onClick = { scope.launch { listState.animateScrollToItem(0) } }, modifier = Modifier.size(38.dp)) {
+                            Icon(Icons.Rounded.VerticalAlignTop, "Scroll to top", Modifier.size(18.dp))
+                        }
+                        IconButton(onClick = { jumpBranch(forward = true) }, modifier = Modifier.size(38.dp)) {
+                            Icon(Icons.Rounded.KeyboardArrowDown, "Next reply branch", Modifier.size(20.dp))
+                        }
+                    }
+                }
+            }
         },
         bottomBar = {
             if (focal != null && app.session.isSignedIn) {
@@ -191,6 +324,7 @@ fun ThreadDetailScreen(tweetId: String, authorHandle: String = "") {
                                         ).getOrThrow()
                                     }.onSuccess { posted ->
                                         quickReply = ""
+                                        app.forYou.learner.reply(focal)
                                         nav.showSnackbar("Reply posted")
                                         val cur = thread
                                         if (cur != null && posted != null) {
@@ -226,22 +360,21 @@ fun ThreadDetailScreen(tweetId: String, authorHandle: String = "") {
                     CircularProgressIndicator()
                 }
                 error != null && thread == null -> ErrorView(error, onRetry = { load() })
-                thread != null -> {
-                    val conv = thread!!
+                conv != null -> {
                     LazyColumn(
+                        state = listState,
                         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
                         modifier = Modifier.fillMaxSize(),
                     ) {
-                        // Ancestor chain above focal post
+                        // Ancestor chain with continuous vertical connecting wire
                         items(conv.ancestors, key = { "anc_${it.id}" }) { anc ->
                             Column {
                                 TweetCard(tweet = anc, showThreadRailBelow = true)
                                 Box(
                                     Modifier
-                                        .padding(start = 34.dp)
+                                        .padding(start = 35.dp)
                                         .width(2.dp)
-                                        .height(12.dp)
+                                        .height(14.dp)
                                         .background(MaterialTheme.colorScheme.outlineVariant),
                                 )
                             }
@@ -258,37 +391,73 @@ fun ThreadDetailScreen(tweetId: String, authorHandle: String = "") {
                             }
                         }
 
-                        // Replies / Quotes tab switch
+                        // Replies / Quotes tab switch + Reply Sort selector
                         item(key = "thread_tabs") {
-                            Row(
-                                Modifier.fillMaxWidth().padding(vertical = 4.dp),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            ) {
-                                FilterChip(
-                                    selected = activeTab == 0,
-                                    onClick = { activeTab = 0 },
-                                    label = { Text("Replies (${conv.replyBranches.size})") },
-                                    modifier = Modifier.testTag("thread_tab_replies"),
-                                )
-                                FilterChip(
-                                    selected = activeTab == 1,
-                                    onClick = { activeTab = 1 },
-                                    label = { Text("Quotes") },
-                                    modifier = Modifier.testTag("thread_tab_quotes"),
-                                )
+                            Column(Modifier.fillMaxWidth().padding(top = 10.dp, bottom = 6.dp)) {
+                                Row(
+                                    Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    FilterChip(
+                                        selected = activeTab == 0,
+                                        onClick = { activeTab = 0 },
+                                        label = { Text("Replies (${conv.replyBranches.size})") },
+                                        modifier = Modifier.testTag("thread_tab_replies"),
+                                    )
+                                    FilterChip(
+                                        selected = activeTab == 1,
+                                        onClick = { activeTab = 1 },
+                                        label = { Text("Quotes") },
+                                        modifier = Modifier.testTag("thread_tab_quotes"),
+                                    )
+                                }
+                                if (activeTab == 0) {
+                                    Row(
+                                        Modifier.fillMaxWidth().padding(top = 2.dp),
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    ) {
+                                        ReplySort.entries.forEach { sort ->
+                                            FilterChip(
+                                                selected = replySort == sort,
+                                                onClick = {
+                                                    if (replySort != sort) {
+                                                        replySort = sort
+                                                        load(isRefresh = true, sort = sort)
+                                                    }
+                                                },
+                                                label = { Text(sort.label, style = MaterialTheme.typography.labelSmall) },
+                                                modifier = Modifier.testTag("reply_sort_${sort.name.lowercase()}"),
+                                            )
+                                        }
+                                    }
+                                }
                             }
                         }
 
                         if (activeTab == 0) {
-                            if (conv.replyBranches.isEmpty() && !loading) {
+                            if (flatNodes.isEmpty() && !loading) {
                                 item(key = "no_replies") {
                                     Box(Modifier.fillMaxWidth().padding(32.dp), contentAlignment = Alignment.Center) {
                                         Text("No replies yet.", color = MaterialTheme.colorScheme.onSurfaceVariant)
                                     }
                                 }
                             } else {
-                                items(conv.replyBranches, key = { "br_${it.tweets.firstOrNull()?.id ?: it.hashCode()}" }) { branch ->
-                                    ReplyBranchBlock(branch = branch)
+                                itemsIndexed(
+                                    items = flatNodes,
+                                    key = { _, n -> "rn_${n.tweet.id}" },
+                                ) { _, node ->
+                                    ConnectedReplyRow(
+                                        node = node,
+                                        isOp = focal != null && node.tweet.author.handle.equals(focal.author.handle, ignoreCase = true),
+                                        isExpanding = expandingBranchIdx == node.branchIndex,
+                                        onToggleCollapse = {
+                                            collapsedIds = if (node.tweet.id in collapsedIds) collapsedIds - node.tweet.id
+                                            else collapsedIds + node.tweet.id
+                                        },
+                                        onShowMore = { cursor -> expandBranch(node.branchIndex, cursor) },
+                                    )
+                                    if (node.isLastInBranch) Spacer(Modifier.height(10.dp))
                                 }
                                 conv.bottomCursor?.let { cursor ->
                                     item(key = "more_replies") {
@@ -313,7 +482,7 @@ fun ThreadDetailScreen(tweetId: String, authorHandle: String = "") {
                                 }
                             } else {
                                 items(quotes, key = { "q_${it.id}" }) { q ->
-                                    TweetCard(tweet = q)
+                                    Box(Modifier.padding(bottom = 8.dp)) { TweetCard(tweet = q) }
                                 }
                             }
                         }
@@ -325,28 +494,233 @@ fun ThreadDetailScreen(tweetId: String, authorHandle: String = "") {
 }
 
 @Composable
-private fun ReplyBranchBlock(branch: ReplyBranch) {
-    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        branch.tweets.forEachIndexed { idx, reply ->
-            TweetCard(
-                tweet = reply,
-                modifier = Modifier.padding(start = if (idx > 0) 14.dp else 0.dp),
-            )
-        }
-        if (!branch.showMoreCursor.isNullOrBlank()) {
-            Text(
-                branch.showMoreLabel.ifBlank { "Show more replies" },
-                style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.primary,
-                fontWeight = FontWeight.Medium,
-                modifier = Modifier
-                    .padding(start = 16.dp, top = 4.dp, bottom = 4.dp)
-                    .clickable {
-                        branch.tweets.lastOrNull()?.let { last ->
-                            app.navigatorOrNull?.openTweet(last)
+private fun ConnectedReplyRow(
+    node: ReplyNode,
+    isOp: Boolean,
+    isExpanding: Boolean,
+    onToggleCollapse: () -> Unit,
+    onShowMore: (String) -> Unit,
+) {
+    val nav = LocalNavigator.current
+    val cs = MaterialTheme.colorScheme
+    val actions = LocalActionColors.current
+    val scope = rememberCoroutineScope()
+    val overrides by app.tweetOverrides.state.collectAsStateWithLifecycle()
+    val tweet = remember(node.tweet, overrides) { app.tweetOverrides.apply(node.tweet) }
+
+    val outerRadius = corner(20.dp)
+    val shape = RoundedCornerShape(
+        topStart = if (node.isFirstInBranch) outerRadius else 0.dp,
+        topEnd = if (node.isFirstInBranch) outerRadius else 0.dp,
+        bottomStart = if (node.isLastInBranch) outerRadius else 0.dp,
+        bottomEnd = if (node.isLastInBranch) outerRadius else 0.dp,
+    )
+    val railColor = DEPTH_RAIL_COLORS[node.depth % DEPTH_RAIL_COLORS.size].copy(alpha = 0.55f)
+
+    val rowContent: @Composable () -> Unit = {
+        Surface(
+            shape = shape,
+            color = cs.surfaceContainerLow,
+            modifier = Modifier
+                .fillMaxWidth()
+                .animateContentSize()
+                .clickable { onToggleCollapse() }
+                .testTag("reply_node_${tweet.id}"),
+        ) {
+            Column {
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .height(IntrinsicSize.Min)
+                        .padding(start = 12.dp, end = 12.dp, top = 10.dp, bottom = if (node.isLastInBranch) 12.dp else 6.dp),
+                ) {
+                    // Avatar column + continuous vertical thread rail
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        modifier = Modifier.width(34.dp).fillMaxHeight(),
+                    ) {
+                        XAvatar(
+                            user = tweet.author,
+                            size = 32.dp,
+                            onClick = { nav.openUser(tweet.author.handle) },
+                        )
+                        if (!node.isLastInBranch || node.hiddenChildCount > 0) {
+                            Spacer(Modifier.height(4.dp))
+                            Box(
+                                Modifier
+                                    .width(2.dp)
+                                    .weight(1f)
+                                    .background(railColor),
+                            )
                         }
-                    },
-            )
+                    }
+                    Spacer(Modifier.width(10.dp))
+                    Column(Modifier.weight(1f)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(
+                                tweet.author.displayName.ifBlank { tweet.author.handle },
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f, fill = false),
+                            )
+                            VerifiedBadge(tweet.author.verifiedType, tweet.author.isProtected)
+                            if (isOp) {
+                                Spacer(Modifier.width(4.dp))
+                                Text(
+                                    "Author",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                                    fontWeight = FontWeight.Bold,
+                                    color = cs.onPrimaryContainer,
+                                    modifier = Modifier
+                                        .background(cs.primaryContainer, RoundedCornerShape(6.dp))
+                                        .padding(horizontal = 5.dp, vertical = 1.dp),
+                                )
+                            }
+                            Text(
+                                " · ${relativeTime(tweet.createdAtMs / 1000.0)}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = cs.onSurfaceVariant,
+                                maxLines = 1,
+                            )
+                            if (node.isCollapsed) {
+                                Spacer(Modifier.width(4.dp))
+                                Icon(Icons.Rounded.ExpandMore, "Expand", Modifier.size(16.dp), tint = cs.primary)
+                            }
+                        }
+                        if (node.isCollapsed) {
+                            Text(
+                                if (node.hiddenChildCount > 0) "+${node.hiddenChildCount} replies collapsed · tap to expand"
+                                else "Collapsed · tap to expand",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = cs.primary,
+                                modifier = Modifier.padding(top = 2.dp),
+                            )
+                        } else {
+                            if (tweet.text.isNotBlank()) {
+                                Spacer(Modifier.height(4.dp))
+                                TweetRichText(
+                                    text = tweet.text,
+                                    style = MaterialTheme.typography.bodyMedium.copy(lineHeight = 20.sp),
+                                    onMentionClick = { nav.openUser(it) },
+                                    onHashtagClick = { nav.openSearch(it) },
+                                    onUrlClick = { nav.openLink(it) },
+                                    onBodyClick = { nav.openTweet(tweet) },
+                                )
+                            }
+                            Spacer(Modifier.height(6.dp))
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(16.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                ReplyActionChip(
+                                    icon = Icons.Outlined.ChatBubbleOutline,
+                                    count = tweet.metrics.replies,
+                                    tint = cs.onSurfaceVariant,
+                                    onClick = { nav.openComposer(replyToTweetId = tweet.id, replyToHandle = tweet.author.handle) },
+                                )
+                                ReplyActionChip(
+                                    icon = if (tweet.viewerState.liked) Icons.Rounded.Favorite else Icons.Outlined.FavoriteBorder,
+                                    count = tweet.metrics.likes,
+                                    tint = if (tweet.viewerState.liked) actions.like else cs.onSurfaceVariant,
+                                    onClick = {
+                                        val target = !tweet.viewerState.liked
+                                        app.tweetOverrides.setLiked(tweet, target)
+                                        scope.launch {
+                                            runCatching { app.repository.setLike(tweet.id, target) }
+                                                .onFailure { app.tweetOverrides.setLiked(tweet, !target) }
+                                        }
+                                    },
+                                )
+                                ReplyActionChip(
+                                    icon = Icons.Rounded.Repeat,
+                                    count = tweet.metrics.reposts,
+                                    tint = if (tweet.viewerState.reposted) actions.repost else cs.onSurfaceVariant,
+                                    onClick = {
+                                        val target = !tweet.viewerState.reposted
+                                        app.tweetOverrides.setReposted(tweet, target)
+                                        scope.launch {
+                                            runCatching { app.repository.setRepost(tweet.id, target) }
+                                                .onFailure { app.tweetOverrides.setReposted(tweet, !target) }
+                                        }
+                                    },
+                                )
+                                ReplyActionChip(
+                                    icon = if (tweet.viewerState.bookmarked) Icons.Rounded.Bookmark else Icons.Outlined.BookmarkBorder,
+                                    count = 0,
+                                    tint = if (tweet.viewerState.bookmarked) actions.bookmark else cs.onSurfaceVariant,
+                                    onClick = {
+                                        val target = !tweet.viewerState.bookmarked
+                                        app.tweetOverrides.setBookmarked(tweet, target)
+                                        scope.launch {
+                                            runCatching { app.repository.setBookmark(tweet.id, target) }
+                                                .onFailure { app.tweetOverrides.setBookmarked(tweet, !target) }
+                                        }
+                                    },
+                                )
+                            }
+                            if (!node.showMoreCursor.isNullOrBlank()) {
+                                Spacer(Modifier.height(6.dp))
+                                if (isExpanding) {
+                                    CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
+                                } else {
+                                    Text(
+                                        node.showMoreLabel,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = cs.primary,
+                                        fontWeight = FontWeight.SemiBold,
+                                        modifier = Modifier.clickable { onShowMore(node.showMoreCursor) },
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+                if (!node.isLastInBranch) {
+                    HorizontalDivider(
+                        modifier = Modifier.padding(start = 56.dp, end = 12.dp),
+                        color = cs.outlineVariant.copy(alpha = 0.25f),
+                    )
+                }
+            }
+        }
+    }
+
+    SwipeActions(
+        start = SwipeSpec(
+            icon = if (tweet.viewerState.liked) Icons.Rounded.Favorite else Icons.Outlined.FavoriteBorder,
+            color = actions.like,
+            onTrigger = {
+                val target = !tweet.viewerState.liked
+                app.tweetOverrides.setLiked(tweet, target)
+                scope.launch { runCatching { app.repository.setLike(tweet.id, target) } }
+            },
+        ),
+        end = SwipeSpec(
+            icon = Icons.AutoMirrored.Rounded.Reply,
+            color = cs.primary,
+            onTrigger = { nav.openComposer(replyToTweetId = tweet.id, replyToHandle = tweet.author.handle) },
+        ),
+        corner = if (node.isFirstInBranch && node.isLastInBranch) outerRadius else 0.dp,
+    ) {
+        rowContent()
+    }
+}
+
+@Composable
+private fun ReplyActionChip(icon: androidx.compose.ui.graphics.vector.ImageVector, count: Long, tint: Color, onClick: () -> Unit) {
+    Row(
+        Modifier
+            .clip(CircleShape)
+            .clickable(onClick = onClick)
+            .padding(vertical = 2.dp, horizontal = 2.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(3.dp),
+    ) {
+        Icon(icon, null, Modifier.size(16.dp), tint = tint)
+        if (count > 0) {
+            Text(formatCount(count.toInt()), style = MaterialTheme.typography.labelSmall, color = tint)
         }
     }
 }

@@ -19,6 +19,7 @@ import com.bennybar.luli_for_reddit.core.storage.SecureStore
 import com.bennybar.luli_for_reddit.data.XRepository
 import com.bennybar.luli_for_reddit.feature.digest.DigestModule
 import com.bennybar.luli_for_reddit.feature.feed.FeedModule
+import com.bennybar.luli_for_reddit.feature.foryou.ForYouModule
 import com.bennybar.luli_for_reddit.feature.inbox.InboxModule
 import com.bennybar.luli_for_reddit.feature.media.MediaModule
 import com.bennybar.luli_for_reddit.nav.AppNavigator
@@ -69,6 +70,7 @@ class AppContainer(val context: Context) {
         txIdProvider = txIdProvider,
         rateLimitTracker = rateLimitTracker,
         mediaUploader = mediaUploader,
+        onRateLimitUpdate = { rateLimit.value = it },
     )
     val authRepository = AuthRepository(secureStore, client)
     val session = SessionManager(secureStore, authRepository, client, hiddenBrowser, prefs, scope)
@@ -87,6 +89,7 @@ class AppContainer(val context: Context) {
 
     // Feature modules
     val feed by lazy { FeedModule(this) }
+    val forYou by lazy { ForYouModule(this) }
     val inbox by lazy { InboxModule(this) }
     val media by lazy { MediaModule(this) }
     val digest by lazy { DigestModule(this) }
@@ -105,6 +108,7 @@ class AppContainer(val context: Context) {
             offline,
             summaries,
             feed,
+            forYou,
             inbox,
             media,
             digest,
