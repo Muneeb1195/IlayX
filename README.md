@@ -85,7 +85,7 @@ This repository ships with two Node 24-ready GitHub Actions workflows:
 
 ### Zero-Setup Releases & Optional Production Signing
 
-- **Works immediately with zero secrets**: If production signing secrets are not set, the release workflow automatically signs all split-ABI and universal release APKs using the repository's committed `debug.keystore.base64` and notes the signing mode in the release body.
+- **Works immediately with zero secrets**: If production signing secrets are not set, the release workflow automatically uses `debug.keystore.base64` if present or generates an ephemeral debug keystore on the runner via `keytool` and notes the signing mode in the release body. (For in-place upgrades across releases, add the four optional signing secrets below.)
 - **Optional production release keystore**: For dedicated production signing, generate a keystore locally and add four repository secrets under **Settings → Secrets and variables → Actions**:
   1. Generate a keystore locally (never commit it):
      ```bash

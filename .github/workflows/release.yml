@@ -69,12 +69,8 @@ jobs:
           keyPassword=${KEY_PASSWORD}
           EOF
             echo "SIGNING_MODE=Production Release Keystore" >> "$GITHUB_ENV"
-          else
+          elif [ -f debug.keystore.base64 ]; then
             echo "::notice::Release signing secrets not configured; falling back to repository debug.keystore.base64."
-            if [ ! -f debug.keystore.base64 ]; then
-              echo "::error::Neither GitHub signing secrets nor debug.keystore.base64 were found."
-              exit 1
-            fi
             base64 --decode debug.keystore.base64 > release.jks
             cat <<'EOF' > key.properties
           storeFile=release.jks
@@ -82,7 +78,26 @@ jobs:
           keyAlias=androiddebugkey
           keyPassword=android
           EOF
-            echo "SIGNING_MODE=Debug Keystore (Fallback)" >> "$GITHUB_ENV"
+            echo "SIGNING_MODE=Debug Keystore (Repository Fallback)" >> "$GITHUB_ENV"
+          else
+            echo "::notice::Neither GitHub signing secrets nor debug.keystore.base64 were found; generating an ephemeral debug keystore for this release."
+            keytool -genkeypair -v \
+              -keystore release.jks \
+              -storetype PKCS12 \
+              -alias androiddebugkey \
+              -storepass android \
+              -keypass android \
+              -keyalg RSA \
+              -keysize 2048 \
+              -validity 10000 \
+              -dname "CN=Android Debug,O=Android,C=US"
+            cat <<'EOF' > key.properties
+          storeFile=release.jks
+          storePassword=android
+          keyAlias=androiddebugkey
+          keyPassword=android
+          EOF
+            echo "SIGNING_MODE=Ephemeral Debug Keystore (set GitHub Secrets for consistent in-place upgrades)" >> "$GITHUB_ENV"
           fi
 
       - name: Build signed split-ABI & universal release APKs
