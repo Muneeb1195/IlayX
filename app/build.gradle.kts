@@ -56,9 +56,14 @@ android {
         }
     }
 
+    val enableAbiSplits = providers.gradleProperty("enableAbiSplits").orNull == "true"
+
     splits {
         abi {
-            isEnable = false
+            isEnable = enableAbiSplits
+            reset()
+            include("arm64-v8a", "armeabi-v7a", "x86_64")
+            isUniversalApk = true
         }
     }
 

@@ -262,4 +262,42 @@ class XProtocolTest {
         assertNotNull(spoofed)
         assertEquals(checker.RELEASES_URL, spoofed!!.htmlUrl)
     }
+
+    @Test
+    fun `github release checker matches device ABI split apk and falls back to universal`() {
+        val checker = com.bennybar.luli_for_reddit.core.net.GitHubReleaseChecker
+        val splitJson = """
+            {
+              "tag_name": "v3.2.0",
+              "name": "Ilay for X v3.2.0",
+              "html_url": "https://github.com/Muneeb1195/IlayX/releases/tag/v3.2.0",
+              "assets": [
+                {
+                  "name": "Ilay-for-X-v3.2.0-armeabi-v7a.apk",
+                  "browser_download_url": "https://github.com/Muneeb1195/IlayX/releases/download/v3.2.0/Ilay-for-X-v3.2.0-armeabi-v7a.apk"
+                },
+                {
+                  "name": "Ilay-for-X-v3.2.0-arm64-v8a.apk",
+                  "browser_download_url": "https://github.com/Muneeb1195/IlayX/releases/download/v3.2.0/Ilay-for-X-v3.2.0-arm64-v8a.apk"
+                },
+                {
+                  "name": "Ilay-for-X-v3.2.0-universal.apk",
+                  "browser_download_url": "https://github.com/Muneeb1195/IlayX/releases/download/v3.2.0/Ilay-for-X-v3.2.0-universal.apk"
+                }
+              ]
+            }
+        """.trimIndent()
+
+        val arm64 = checker.parseLatestReleaseJson(splitJson, listOf("arm64-v8a", "armeabi-v7a"))
+        assertEquals(
+            "https://github.com/Muneeb1195/IlayX/releases/download/v3.2.0/Ilay-for-X-v3.2.0-arm64-v8a.apk",
+            arm64?.apkDownloadUrl,
+        )
+
+        val fallbackUniversal = checker.parseLatestReleaseJson(splitJson, listOf("riscv64"))
+        assertEquals(
+            "https://github.com/Muneeb1195/IlayX/releases/download/v3.2.0/Ilay-for-X-v3.2.0-universal.apk",
+            fallbackUniversal?.apkDownloadUrl,
+        )
+    }
 }

@@ -51,7 +51,7 @@ object LauncherShortcuts {
             .build()
         val compose = ShortcutInfoCompat.Builder(context, "compose")
             .setShortLabel("New Post")
-            .setIcon(IconCompat.createWithResource(context, R.drawable.ic_shortcut_subreddit))
+            .setIcon(IconCompat.createWithResource(context, R.drawable.ic_shortcut_compose))
             .setIntent(Intent(ACTION_COMPOSE).setComponent(activity))
             .setRank(1)
             .build()
@@ -61,7 +61,7 @@ object LauncherShortcuts {
                 .setLongLabel("@$handle on X")
                 .setIcon(
                     avatar.takeIf { it.isNotBlank() }?.let { iconBitmap(context, it) }?.let(IconCompat::createWithBitmap)
-                        ?: IconCompat.createWithResource(context, R.drawable.ic_shortcut_subreddit),
+                        ?: IconCompat.createWithResource(context, R.drawable.ic_shortcut_profile),
                 )
                 .setIntent(Intent(Intent.ACTION_VIEW, Uri.parse("https://x.com/$handle")).setComponent(activity))
                 .setRank(i + 2)

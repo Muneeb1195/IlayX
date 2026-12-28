@@ -1,4 +1,4 @@
-name: Build & Release APK
+name: Build & Release APKs
 
 on:
   push:
@@ -16,13 +16,13 @@ permissions:
 
 jobs:
   release:
-    name: Test, Sign & Publish Release APK
+    name: Test, Sign & Publish Split-ABI APKs
     runs-on: ubuntu-latest
     timeout-minutes: 35
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Resolve release tag
         id: tag
@@ -37,13 +37,13 @@ jobs:
           echo "tag=${TAG_NAME}" >> "$GITHUB_OUTPUT"
 
       - name: Set up JDK 21
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v6
         with:
           distribution: temurin
           java-version: '21'
 
       - name: Set up Gradle
-        uses: gradle/actions/setup-gradle@v4
+        uses: gradle/actions/setup-gradle@v6
 
       - name: Ensure gradlew is executable
         run: chmod +x gradlew
@@ -51,7 +51,7 @@ jobs:
       - name: Run unit test release gate
         run: ./gradlew :app:testDebugUnitTest --stacktrace
 
-      - name: Validate release signing secrets
+      - name: Prepare ephemeral signing keystore (secrets or debug fallback)
         shell: bash
         env:
           SIGNING_KEY_BASE64: ${{ secrets.SIGNING_KEY_BASE64 }}
@@ -59,43 +59,49 @@ jobs:
           KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
-          missing=()
-          [ -z "$SIGNING_KEY_BASE64" ] && missing+=("SIGNING_KEY_BASE64")
-          [ -z "$KEYSTORE_PASSWORD" ] && missing+=("KEYSTORE_PASSWORD")
-          [ -z "$KEY_ALIAS" ] && missing+=("KEY_ALIAS")
-          [ -z "$KEY_PASSWORD" ] && missing+=("KEY_PASSWORD")
-          if [ ${#missing[@]} -ne 0 ]; then
-            echo "::error::Missing required release signing GitHub Secrets: ${missing[*]}"
-            echo "Configure them under Settings -> Secrets and variables -> Actions (see README.md)."
-            exit 1
-          fi
-
-      - name: Prepare ephemeral signing keystore
-        shell: bash
-        env:
-          SIGNING_KEY_BASE64: ${{ secrets.SIGNING_KEY_BASE64 }}
-          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
-          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
-          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
-        run: |
-          printf '%s' "$SIGNING_KEY_BASE64" | base64 --decode > release.jks
-          cat <<EOF > key.properties
+          if [ -n "$SIGNING_KEY_BASE64" ] && [ -n "$KEYSTORE_PASSWORD" ] && [ -n "$KEY_ALIAS" ] && [ -n "$KEY_PASSWORD" ]; then
+            echo "Using production release keystore from GitHub Secrets."
+            printf '%s' "$SIGNING_KEY_BASE64" | base64 --decode > release.jks
+            cat <<EOF > key.properties
           storeFile=release.jks
           storePassword=${KEYSTORE_PASSWORD}
           keyAlias=${KEY_ALIAS}
           keyPassword=${KEY_PASSWORD}
           EOF
+            echo "SIGNING_MODE=Production Release Keystore" >> "$GITHUB_ENV"
+          else
+            echo "::notice::Release signing secrets not configured; falling back to repository debug.keystore.base64."
+            if [ ! -f debug.keystore.base64 ]; then
+              echo "::error::Neither GitHub signing secrets nor debug.keystore.base64 were found."
+              exit 1
+            fi
+            base64 --decode debug.keystore.base64 > release.jks
+            cat <<'EOF' > key.properties
+          storeFile=release.jks
+          storePassword=android
+          keyAlias=androiddebugkey
+          keyPassword=android
+          EOF
+            echo "SIGNING_MODE=Debug Keystore (Fallback)" >> "$GITHUB_ENV"
+          fi
 
-      - name: Build signed release APK
-        run: ./gradlew :app:assembleRelease --stacktrace
+      - name: Build signed split-ABI & universal release APKs
+        run: ./gradlew :app:assembleRelease -PenableAbiSplits=true --stacktrace
 
-      - name: Stage release APK and SHA-256 checksums
+      - name: Stage release APKs and SHA-256 checksums
         shell: bash
         run: |
           mkdir -p release-dist
-          APK_NAME="Ilay-for-X-${TAG_NAME}.apk"
-          cp app/build/outputs/apk/release/app-release.apk "release-dist/${APK_NAME}"
-          (cd release-dist && sha256sum "${APK_NAME}" > SHA256SUMS.txt)
+          for abi in arm64-v8a armeabi-v7a x86_64 universal; do
+            SRC="app/build/outputs/apk/release/app-${abi}-release.apk"
+            if [ ! -f "$SRC" ]; then
+              echo "::error::Expected split APK not found: $SRC"
+              ls -la app/build/outputs/apk/release/ || true
+              exit 1
+            fi
+            cp "$SRC" "release-dist/Ilay-for-X-${TAG_NAME}-${abi}.apk"
+          done
+          (cd release-dist && sha256sum Ilay-for-X-*.apk > SHA256SUMS.txt)
           cat release-dist/SHA256SUMS.txt
 
       - name: Clean up ephemeral signing files
@@ -104,11 +110,19 @@ jobs:
         run: rm -f release.jks key.properties
 
       - name: Publish GitHub Release
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@v3
         with:
           tag_name: ${{ env.TAG_NAME }}
           name: "Ilay for X ${{ env.TAG_NAME }}"
           generate_release_notes: true
+          body: |
+            ### Downloads
+            - **`arm64-v8a`** — Recommended for almost all modern Android phones and tablets
+            - **`armeabi-v7a`** — Older 32-bit ARM Android devices
+            - **`x86_64`** — Android emulators and x86_64 Chromebooks
+            - **`universal`** — Works on any device if you're unsure which architecture to pick
+
+            **Signing:** ${{ env.SIGNING_MODE }} — verify downloads against `SHA256SUMS.txt`.
           files: |
             release-dist/Ilay-for-X-*.apk
             release-dist/SHA256SUMS.txt

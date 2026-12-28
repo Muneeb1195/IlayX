@@ -26,7 +26,7 @@ A fast, native Android client for **X (Twitter)** built with Kotlin, Jetpack Com
 
 ## Install
 
-Download the latest signed APK from [**GitHub Releases**](https://github.com/Muneeb1195/IlayX/releases/latest) (verify integrity with the attached `SHA256SUMS.txt`), or check for updates anytime in **Settings → Privacy & About → Check for Updates**.
+Download the latest signed APK from [**GitHub Releases**](https://github.com/Muneeb1195/IlayX/releases/latest) (pick `arm64-v8a` for most modern Android phones, `armeabi-v7a` for older 32-bit devices, `x86_64` for emulators/Chromebooks, or `universal` if unsure—and verify integrity with `SHA256SUMS.txt`), or check for updates anytime in **Settings → Privacy & About → Check for Updates**.
 
 ---
 
@@ -51,11 +51,11 @@ Requires **JDK 21** (compiling Java 17 bytecode) and the **Android SDK** (`compi
 # Run JVM unit tests
 ./gradlew :app:testDebugUnitTest
 
-# Build a debug APK
+# Build a single universal debug APK
 ./gradlew :app:assembleDebug
 ```
 
-To build a signed release APK locally, place a keystore and `key.properties` in the repository root (both are gitignored):
+To build signed release APKs locally, place a keystore and `key.properties` in the repository root (both are gitignored):
 
 ```properties
 storeFile=release.jks
@@ -67,40 +67,37 @@ keyPassword=YOUR_KEY_PASSWORD
 Then run:
 
 ```bash
+# Single universal release APK
 ./gradlew :app:assembleRelease
+
+# Split-ABI (arm64-v8a, armeabi-v7a, x86_64) + universal release APKs
+./gradlew :app:assembleRelease -PenableAbiSplits=true
 ```
 
 ---
 
-## Automated GitHub CI & Signed Releases
+## Automated GitHub CI & Split-ABI Releases
 
-This repository ships with two GitHub Actions workflows:
+This repository ships with two Node 24-ready GitHub Actions workflows:
 
 1. **Android CI** (`.github/workflows/ci.yml`): Runs on pull requests and pushes to `main`. Executes all JVM unit tests (`:app:testDebugUnitTest`), compiles `:app:assembleDebug`, and uploads the debug APK and test reports as workflow artifacts.
-2. **Build & Release APK** (`.github/workflows/release.yml`): Runs whenever you push a version tag matching `v*` (or trigger manually via **Actions → Build & Release APK → Run workflow**).
+2. **Build & Release APKs** (`.github/workflows/release.yml`): Runs whenever you push a version tag matching `v*` (or trigger manually via **Actions → Build & Release APKs → Run workflow**). It builds and publishes `arm64-v8a`, `armeabi-v7a`, `x86_64`, and `universal` APKs along with `SHA256SUMS.txt`.
 
-### One-Time Signing Secret Setup
+### Zero-Setup Releases & Optional Production Signing
 
-1. Generate a release keystore locally (keep this file safe and never commit it):
-   ```bash
-   keytool -genkeypair -v -keystore release.jks -keyalg RSA -keysize 2048 -validity 10000 -alias ilayx
-   ```
-2. Base64-encode the keystore:
-   ```bash
-   base64 -w 0 release.jks   # Linux
-   base64 -i release.jks     # macOS
-   ```
-3. In GitHub, open **Settings → Secrets and variables → Actions** and add these four repository secrets:
-   - `SIGNING_KEY_BASE64`: Base64-encoded contents of `release.jks`
-   - `KEYSTORE_PASSWORD`: Keystore password
-   - `KEY_ALIAS`: Key alias (e.g., `ilayx`)
-   - `KEY_PASSWORD`: Key password
-4. Cut a release:
-   ```bash
-   git tag v3.0.0
-   git push origin v3.0.0
-   ```
-   GitHub Actions will verify unit tests, sign the release APK, generate `SHA256SUMS.txt`, wipe temporary signing files, and publish the GitHub Release automatically.
+- **Works immediately with zero secrets**: If production signing secrets are not set, the release workflow automatically signs all split-ABI and universal release APKs using the repository's committed `debug.keystore.base64` and notes the signing mode in the release body.
+- **Optional production release keystore**: For dedicated production signing, generate a keystore locally and add four repository secrets under **Settings → Secrets and variables → Actions**:
+  1. Generate a keystore locally (never commit it):
+     ```bash
+     keytool -genkeypair -v -keystore release.jks -keyalg RSA -keysize 2048 -validity 10000 -alias ilayx
+     base64 -w 0 release.jks   # Linux (use `base64 -i release.jks` on macOS)
+     ```
+  2. Add `SIGNING_KEY_BASE64`, `KEYSTORE_PASSWORD`, `KEY_ALIAS`, and `KEY_PASSWORD`.
+- Cut a release anytime:
+  ```bash
+  git tag v3.0.0
+  git push origin v3.0.0
+  ```
 
 ---
 

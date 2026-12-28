@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- A subreddit shortcut whose picture couldn't load (#317): adaptive, so the launcher draws it at full size. -->
+<!-- Adaptive launcher shortcut for composing a new post on X. -->
 <adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
     <background><color android:color="#EADDFF" /></background>
-    <foreground android:drawable="@drawable/ic_shortcut_subreddit_fg" />
+    <foreground android:drawable="@drawable/ic_shortcut_compose_fg" />
 </adaptive-icon>

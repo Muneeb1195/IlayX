@@ -12,7 +12,7 @@ Direct first-party X (Twitter) client for Android built on the Bloom Material 3 
 ```bash
 ./gradlew :app:testDebugUnitTest
 ./gradlew :app:assembleDebug
-./gradlew :app:assembleRelease   # requires root key.properties + release keystore
+./gradlew :app:assembleRelease -PenableAbiSplits=true   # split-ABI + universal release APKs
 ```
 
 ## Architecture
@@ -25,5 +25,5 @@ Direct first-party X (Twitter) client for Android built on the Bloom Material 3 
 
 ## Release Pipeline
 
-- `.github/workflows/ci.yml` — Runs unit tests and builds a debug APK on PRs and pushes to `main`.
-- `.github/workflows/release.yml` — Runs unit tests, injects ephemeral signing credentials from GitHub Secrets (`SIGNING_KEY_BASE64`, `KEYSTORE_PASSWORD`, `KEY_ALIAS`, `KEY_PASSWORD`), builds a signed release APK with `SHA256SUMS.txt`, cleans up signing files, and publishes a GitHub Release on `v*` tags.
+- `.github/workflows/ci.yml` — Runs unit tests and builds a debug APK on PRs and pushes to `main` (Node 24 actions).
+- `.github/workflows/release.yml` — Runs unit tests, injects ephemeral signing credentials from GitHub Secrets (`SIGNING_KEY_BASE64`, `KEYSTORE_PASSWORD`, `KEY_ALIAS`, `KEY_PASSWORD`) or falls back to `debug.keystore.base64`, builds signed `arm64-v8a`, `armeabi-v7a`, `x86_64`, and `universal` release APKs (`-PenableAbiSplits=true`) with `SHA256SUMS.txt`, cleans up signing files, and publishes a GitHub Release on `v*` tags.

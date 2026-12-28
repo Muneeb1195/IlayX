@@ -1,5 +1,6 @@
 package com.bennybar.luli_for_reddit.core.net
 
+import android.os.Build
 import com.bennybar.luli_for_reddit.core.AppJson
 import com.bennybar.luli_for_reddit.core.XConstants
 import com.bennybar.luli_for_reddit.core.str
@@ -36,11 +37,15 @@ object GitHubReleaseChecker {
         Http.client.await(req).use { resp ->
             if (!resp.isSuccessful) return@withContext null
             val body = resp.body.string()
-            parseLatestReleaseJson(body)
+            val abis = runCatching { Build.SUPPORTED_ABIS?.toList() }.getOrNull().orEmpty()
+            parseLatestReleaseJson(body, abis)
         }
     }
 
-    internal fun parseLatestReleaseJson(body: String): ReleaseInfo? {
+    internal fun parseLatestReleaseJson(
+        body: String,
+        supportedAbis: List<String> = emptyList(),
+    ): ReleaseInfo? {
         val obj = runCatching { AppJson.parseToJsonElement(body) as? JsonObject }.getOrNull() ?: return null
         val tag = obj["tag_name"].str()?.trim().orEmpty()
         if (tag.isBlank()) return null
@@ -48,22 +53,39 @@ object GitHubReleaseChecker {
         val htmlUrl = obj["html_url"].str()?.trim().orEmpty()
             .takeIf { it.startsWith("$REPO_URL/") }
             ?: RELEASES_URL
-        val assets = obj["assets"] as? JsonArray
-        val apkUrl = assets
+        val apkAssets = (obj["assets"] as? JsonArray)
             ?.mapNotNull { it as? JsonObject }
-            ?.firstOrNull { asset ->
+            ?.mapNotNull { asset ->
                 val assetName = asset["name"].str().orEmpty().lowercase()
-                assetName.endsWith(".apk") && !assetName.contains("debug")
+                val downloadUrl = asset["browser_download_url"].str()
+                    ?.takeIf { it.startsWith("$REPO_URL/") }
+                    ?: return@mapNotNull null
+                if (!assetName.endsWith(".apk") || assetName.contains("debug")) return@mapNotNull null
+                assetName to downloadUrl
             }
-            ?.get("browser_download_url")
-            .str()
-            ?.takeIf { it.startsWith("$REPO_URL/") }
+            .orEmpty()
+
+        val apkUrl = selectBestApkUrl(apkAssets, supportedAbis)
         return ReleaseInfo(
             tagName = tag,
             releaseName = name,
             htmlUrl = htmlUrl,
             apkDownloadUrl = apkUrl,
         )
+    }
+
+    private fun selectBestApkUrl(
+        apkAssets: List<Pair<String, String>>,
+        supportedAbis: List<String>,
+    ): String? {
+        if (apkAssets.isEmpty()) return null
+        for (abi in supportedAbis) {
+            val token = abi.trim().lowercase()
+            if (token.isBlank()) continue
+            apkAssets.firstOrNull { (name, _) -> name.contains(token) }?.let { return it.second }
+        }
+        apkAssets.firstOrNull { (name, _) -> name.contains("universal") }?.let { return it.second }
+        return apkAssets.firstOrNull()?.second
     }
 
     /**
