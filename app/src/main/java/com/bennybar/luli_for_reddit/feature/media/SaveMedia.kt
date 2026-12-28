@@ -43,10 +43,9 @@ import java.io.IOException
 import java.util.Locale
 import java.util.concurrent.TimeUnit
 
-// Reddit's CDN (v.redd.it) closes the connection mid-stream for requests
-// without a real User-Agent, so set one and allow a generous timeout.
+// X media CDNs expect a standard browser User-Agent for direct progressive downloads.
 private const val DOWNLOAD_UA =
-    "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36"
+    "Mozilla/5.0 (Linux; Android 15; Pixel 9) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/135.0.0.0 Mobile Safari/537.36"
 
 private val downloadClient by lazy { Http.client.newBuilder().readTimeout(90, TimeUnit.SECONDS).build() }
 
@@ -143,7 +142,7 @@ private suspend fun fetchAndStore(
     // An HLS playlist is saved as its mp4 (#261).
     if (ext.isEmpty() || ext.length > 4 || ext == "m3u8") ext = if (isVideo) "mp4" else "jpg"
     val ts = System.currentTimeMillis()
-    val tmp = File(app.context.cacheDir, "luli_$ts.$ext")
+    val tmp = File(app.context.cacheDir, "ilay_$ts.$ext")
     try {
         downloadTo(url, tmp, onProgress)
         val mime = mimeFor(ext, isVideo)

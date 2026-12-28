@@ -1,6 +1,7 @@
 package com.bennybar.luli_for_reddit.feature.settings
 
 import android.Manifest
+import android.net.Uri
 import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -20,6 +21,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.Code
 import androidx.compose.material.icons.rounded.ColorLens
 import androidx.compose.material.icons.rounded.FilterAlt
 import androidx.compose.material.icons.rounded.HealthAndSafety
@@ -29,12 +31,16 @@ import androidx.compose.material.icons.rounded.Notifications
 import androidx.compose.material.icons.rounded.OpenInBrowser
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Save
+import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material.icons.rounded.Translate
+import androidx.compose.material.icons.rounded.Visibility
+import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -57,12 +63,16 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.bennybar.luli_for_reddit.app
 import com.bennybar.luli_for_reddit.core.XConstants
+import com.bennybar.luli_for_reddit.core.net.GitHubReleaseChecker
 import com.bennybar.luli_for_reddit.core.relativeTime
 import com.bennybar.luli_for_reddit.feature.feed.BloomTopBar
+import com.bennybar.luli_for_reddit.feature.post.validateAiBaseUrl
 import com.bennybar.luli_for_reddit.feature.inbox.InboxNotifications
 import com.bennybar.luli_for_reddit.nav.LocalNavigator
 import com.bennybar.luli_for_reddit.nav.Route
@@ -295,6 +305,7 @@ fun SettingsScreen() {
 
             // 6. Privacy, Security & About
             item(key = "privacy_about") {
+                var checkingUpdates by remember { mutableStateOf(false) }
                 SettingsGroup("Privacy & About") {
                     SettingsSwitchRow(
                         title = "App lock",
@@ -302,9 +313,44 @@ fun SettingsScreen() {
                         checked = settings.appLock,
                     ) { v -> app.settings.update { copy(appLock = v) } }
 
+                    SettingsActionRow(
+                        title = if (checkingUpdates) "Checking GitHub Releases…" else "Check for Updates",
+                        subtitle = "Compare v${XConstants.APP_VERSION} against ${GitHubReleaseChecker.REPO_OWNER}/${GitHubReleaseChecker.REPO_NAME}",
+                        icon = Icons.Rounded.SystemUpdate,
+                        tag = "settings_check_updates",
+                    ) {
+                        if (checkingUpdates) return@SettingsActionRow
+                        checkingUpdates = true
+                        scope.launch {
+                            try {
+                                val release = GitHubReleaseChecker.fetchLatestRelease()
+                                if (release == null) {
+                                    nav.showSnackbar("No GitHub release published yet — opening releases page.")
+                                    nav.openInBrowser(Uri.parse(GitHubReleaseChecker.RELEASES_URL))
+                                } else if (GitHubReleaseChecker.isNewerVersion(XConstants.APP_VERSION, release.tagName)) {
+                                    nav.showSnackbar("Update available: ${release.tagName}")
+                                    nav.openInBrowser(Uri.parse(release.htmlUrl))
+                                } else {
+                                    nav.showSnackbar("You are on the latest version (${release.tagName}).")
+                                }
+                            } catch (e: Exception) {
+                                nav.showSnackbar("Update check failed: ${e.message ?: "network error"}")
+                            } finally {
+                                checkingUpdates = false
+                            }
+                        }
+                    }
+
+                    SettingsActionRow(
+                        title = "GitHub Repository",
+                        subtitle = GitHubReleaseChecker.REPO_URL.removePrefix("https://"),
+                        icon = Icons.Rounded.Code,
+                        tag = "settings_github_repo",
+                    ) { nav.openInBrowser(Uri.parse(GitHubReleaseChecker.REPO_URL)) }
+
                     ListItem(
                         headlineContent = { Text("Ilay for X") },
-                        supportingContent = { Text("Version ${XConstants.APP_VERSION} · 100% Direct First-Party X Engine") },
+                        supportingContent = { Text("Version ${XConstants.APP_VERSION} · 100% Direct First-Party X Engine · Zero Telemetry") },
                         leadingContent = { Icon(Icons.Rounded.Info, null, tint = MaterialTheme.colorScheme.primary) },
                     )
                 }
@@ -375,6 +421,8 @@ private fun AiConfigDialog(onDismiss: () -> Unit) {
     var baseUrl by remember { mutableStateOf(s.aiBaseUrl) }
     var model by remember { mutableStateOf(s.aiModel) }
     var apiKey by remember { mutableStateOf("") }
+    var showApiKey by remember { mutableStateOf(false) }
+    var urlError by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(Unit) { apiKey = app.secureStore.getOpenAiApiKey().orEmpty() }
 
     AlertDialog(
@@ -384,40 +432,63 @@ private fun AiConfigDialog(onDismiss: () -> Unit) {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 OutlinedTextField(
                     value = baseUrl,
-                    onValueChange = { baseUrl = it },
-                    label = { Text("Base URL") },
+                    onValueChange = { baseUrl = it; urlError = null },
+                    label = { Text("Base URL (HTTPS or localhost)") },
+                    isError = urlError != null,
+                    supportingText = urlError?.let { msg -> { Text(msg) } },
                     singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier.fillMaxWidth().testTag("ai_base_url_field"),
                 )
                 OutlinedTextField(
                     value = model,
                     onValueChange = { model = it },
                     label = { Text("Model") },
                     singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier.fillMaxWidth().testTag("ai_model_field"),
                 )
                 OutlinedTextField(
                     value = apiKey,
                     onValueChange = { apiKey = it },
                     label = { Text("API Key (stored encrypted)") },
                     singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
+                    visualTransformation = if (showApiKey) VisualTransformation.None else PasswordVisualTransformation(),
+                    trailingIcon = {
+                        IconButton(
+                            onClick = { showApiKey = !showApiKey },
+                            modifier = Modifier.testTag("ai_api_key_visibility_toggle"),
+                        ) {
+                            Icon(
+                                imageVector = if (showApiKey) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
+                                contentDescription = if (showApiKey) "Hide API key" else "Show API key",
+                            )
+                        }
+                    },
+                    modifier = Modifier.fillMaxWidth().testTag("ai_api_key_field"),
                 )
             }
         },
         confirmButton = {
-            Button(onClick = {
-                app.settings.update {
-                    copy(
-                        aiBaseUrl = baseUrl.trim().ifBlank { "https://api.openai.com" },
-                        aiModel = model.trim().ifBlank { "gpt-4o-mini" },
-                    )
-                }
-                scope.launch {
-                    app.secureStore.saveOpenAiApiKey(apiKey.trim())
-                    onDismiss()
-                }
-            }) { Text("Save") }
+            Button(
+                onClick = {
+                    val candidate = baseUrl.trim().ifBlank { "https://api.openai.com" }
+                    val validated = runCatching { validateAiBaseUrl(candidate) }
+                    if (validated.isFailure) {
+                        urlError = validated.exceptionOrNull()?.message ?: "Invalid endpoint URL"
+                        return@Button
+                    }
+                    app.settings.update {
+                        copy(
+                            aiBaseUrl = validated.getOrThrow(),
+                            aiModel = model.trim().ifBlank { "gpt-4o-mini" },
+                        )
+                    }
+                    scope.launch {
+                        app.secureStore.saveOpenAiApiKey(apiKey.trim())
+                        onDismiss()
+                    }
+                },
+                modifier = Modifier.testTag("ai_config_save_button"),
+            ) { Text("Save") }
         },
         dismissButton = {
             TextButton(onClick = onDismiss) { Text("Cancel") }

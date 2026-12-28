@@ -157,7 +157,7 @@ object AiService {
         chat(baseUrl, apiKey, model, listOf("system" to system, "user" to user), "digest")
 
     private suspend fun chat(baseUrl: String, apiKey: String, model: String, messages: List<Pair<String, String>>, feature: String): String {
-        val url = chatUrl(baseUrl)
+        val url = chatUrl(validateAiBaseUrl(baseUrl))
         val body = buildJsonObject {
             put("model", model)
             put("messages", JsonArray(messages.map { (role, content) -> buildJsonObject { put("role", role); put("content", content) } }))
@@ -267,6 +267,20 @@ object AiService {
 
     fun buildThreadText(tweet: Tweet, thread: ThreadConversation?, maxChars: Int): String =
         buildCitedThread(tweet, thread, maxChars).text
+}
+
+internal fun validateAiBaseUrl(baseUrl: String): String {
+    val trimmed = baseUrl.trim()
+    val uri = runCatching { java.net.URI(trimmed) }.getOrNull()
+        ?: throw IllegalArgumentException("Invalid AI endpoint URL.")
+    val scheme = uri.scheme?.lowercase().orEmpty()
+    val host = uri.host?.lowercase()?.removePrefix("[")?.removeSuffix("]").orEmpty()
+    if (host.isBlank()) throw IllegalArgumentException("AI endpoint URL must include a host.")
+    val isLocalHost = host == "localhost" || host == "127.0.0.1" || host == "::1" || host == "10.0.2.2" || host == "10.0.3.2"
+    if (scheme == "https" || (scheme == "http" && isLocalHost)) {
+        return trimmed
+    }
+    throw IllegalArgumentException("Remote AI endpoints must use HTTPS (HTTP is only allowed for local Ollama hosts).")
 }
 
 internal fun chatUrl(baseUrl: String): String {

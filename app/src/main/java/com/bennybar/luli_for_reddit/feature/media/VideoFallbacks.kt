@@ -3,10 +3,9 @@ package com.bennybar.luli_for_reddit.feature.media
 import androidx.media3.common.PlaybackException
 
 /**
- * A Reddit video's other addresses (its DASH manifest, its plain mp4), by the address
- * the players start with (#371): Reddit sometimes refuses one of them (an HLS playlist
- * answering 403) while another plays, so a failed load tries the next before giving up.
- * Filled by [postVideoUrl]; the most recent few hundred videos are kept.
+ * Alternative stream URLs (progressive mp4 / HLS variants) for an X video, keyed by the primary
+ * URL the player starts with: if one stream variant fails with 403/404, the player automatically
+ * falls back to the next bitrate variant before reporting an error.
  */
 object VideoFallbacks {
     private const val MAX = 300
@@ -33,7 +32,7 @@ object VideoFallbacks {
 internal fun videoErrorText(code: Int): String = when (code) {
     PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS, PlaybackException.ERROR_CODE_IO_FILE_NOT_FOUND,
     PlaybackException.ERROR_CODE_IO_NO_PERMISSION,
-    -> "Reddit didn't let Ilay load this video. It may have been removed, or be restricted."
+    -> "X didn't let Ilay load this video. It may have been removed, or be restricted."
     PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED, PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT,
     PlaybackException.ERROR_CODE_TIMEOUT,
     -> "Couldn't load this video. Check your connection and try again."

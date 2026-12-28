@@ -5,12 +5,15 @@
 .DS_Store
 /build
 /app/build
+/.build-outputs/
+/release-dist/
 /captures
 .externalNativeBuild
 .cxx
 .kotlin/
 /.claude/
-# Release signing (copied from the Flutter project's android/ folder)
+# Local release signing secrets (never commit)
 key.properties
 *.jks
 *.keystore
+!debug.keystore.base64

@@ -1,150 +1,121 @@
-# Ilay for Reddit
+# Ilay for X
 
-**Why Ilay:** a native, fast Reddit client with a For You feed that learns on
-your phone, not on a server, and that keeps working without an API key.
+A fast, native Android client for **X (Twitter)** built with Kotlin, Jetpack Compose, and Material 3 Expressive (Bloom). **Ilay for X** connects **100% directly to first-party X web and GraphQL endpoints**—with zero third-party proxy servers, zero Nitter dependencies, and zero external telemetry.
 
-A fast, modern Reddit client for Android, built natively with Kotlin and
-Jetpack Compose in a Material 3 Expressive design. You sign in on reddit.com
-itself; no API key needed. The app talks
-directly to Reddit; the only other data it sends is anonymous usage stats and
-crash reports, to Ilay's own server (app launches, version, OS, country, which
-feed you use, and a rough count of posts opened per visit — no account names,
-ad IDs, subreddits or posts). Turn it off in Settings → About → Send anonymous
-usage stats.
+[![Android CI](https://github.com/Muneeb1195/IlayX/actions/workflows/ci.yml/badge.svg)](https://github.com/Muneeb1195/IlayX/actions/workflows/ci.yml)
+[![Latest Release](https://img.shields.io/github/v/release/Muneeb1195/IlayX?display_name=tag)](https://github.com/Muneeb1195/IlayX/releases/latest)
+
+---
 
 ## Features
 
-- Browse the frontpage, subreddits, custom feeds, and users, with
-  Favorites a tap away from the title
-- A personalized **For You** feed built entirely on-device, with explainable
-  "why you're seeing this" labels and per-post tuning
-- **Digest**: the posts that stood out in the last 24 hours in your favourite
-  communities, in one short list, with an optional daily notification. Picked by
-  how unusual a post is for its own community — no AI needed
-- Full participation: vote, comment, reply, submit text/link/image/gallery/video
-  posts, edit, and delete — with
-  image/video attachments (and clipboard paste) in replies and messages
-- Inbox with Replies, Mentions and chat-style Messages, optional background
-  notifications (polling only — no Firebase/push services), and swipe to mark
-  read/unread or delete
-- Full-screen media: pictures grow out of the feed into the viewer, galleries,
-  videos and GIFs, and **Browse media** to swipe through a feed's photos and
-  videos
-- Swipe actions on posts and comments (vote, save, reply, hide, mark read —
-  your choice), collapsible threads, and in-thread search
-- Translation of posts and comments (including DeepL or an AI service with
-  your own key), and optional AI thread summaries with your own OpenAI-compatible
-  key
-- Themes: Material You or any colour you pick, palette styles, separate dark-mode
-  colours, AMOLED black, several fonts, post layouts and corner roundness
-- Saved, upvoted, history, read later, drafts, and post reminders
-- Content filters, multiple accounts, backup and restore, and moderation actions
-  on subreddits you moderate
-- Offline cache, rate-limit awareness, and an in-app updater
+- **Home Timelines & Threads**: Switch between **For You** and **Following** feeds, read full conversation threads with ancestor context, quoted posts, polls, Community Notes, and long-form **X Articles**.
+- **Full Participation**: Compose new posts with media attachments, reply in-thread, quote posts, like, repost, bookmark, and save local drafts.
+- **Explore, Search & Profiles**: Browse trends, run Top / Latest / People / Media searches with saved search history, and inspect full user profiles (Posts, Replies, Media, Highlights, Likes).
+- **X Lists & Communities**: Pin and manage your **X Lists** and **X Communities** directly in the app.
+- **Notifications & Direct Messages**: View mentions, replies, likes, reposts, and chat-style **Direct Messages**, with optional periodic background checks via WorkManager (no Firebase or third-party push relays).
+- **Daily Digest, AI Summaries & Translation**:
+  - **Daily Digest**: Highlights standout posts from the last 24 hours across your feeds.
+  - **AI Thread Summaries & Q&A**: Bring your own OpenAI-compatible API key (OpenAI, Groq, OpenRouter, Gemini OpenAI-compat, or local Ollama) with encrypted Keystore storage.
+  - **Translation**: Supports X's native translation with optional AI / DeepL / Azure Translator fallback.
+- **Rich Media Viewer**: Full-screen zoomable photos, galleries, inline and full-screen Media3 video playback with bitrate fallback, and direct gallery saving.
+- **Bloom Material 3 Expressive Design**: Dynamic Material You colors, custom color palettes, AMOLED dark mode, custom fonts, configurable swipe actions, content filters, offline reading cache, multi-account switching, and biometric/PIN App Lock.
+- **Self-Healing Direct X Protocol**: Automatically refreshes GraphQL operation hashes (`queryId`), patches missing feature flags on Code 336, generates real `x-client-transaction-id` headers, and falls back to an on-demand headless Chromium session only when an endpoint refresh is required.
 
-## Screenshots
-
-<p>
-  <img src="fastlane/metadata/android/en-US/images/phoneScreenshots/1.png" width="200" alt="A community feed">
-  <img src="fastlane/metadata/android/en-US/images/phoneScreenshots/2.png" width="200" alt="A post with its comments">
-  <img src="fastlane/metadata/android/en-US/images/phoneScreenshots/3.png" width="200" alt="Search">
-  <img src="fastlane/metadata/android/en-US/images/phoneScreenshots/4.png" width="200" alt="Appearance settings">
-  <img src="fastlane/metadata/android/en-US/images/phoneScreenshots/5.png" width="200" alt="Settings">
-</p>
-
-## Compared with Infinity and RedReader
-
-Two well-known open-source Android clients, as of December 2026:
-
-| | Ilay | Infinity | RedReader |
-|---|---|---|---|
-| Sign-in | Reddit's own website sign-in, no API key | Reddit's API | Reddit's API (accessibility exemption from 2023) |
-| Recommendations | On-device For You feed, Blend and Digest | Reddit's feeds | Reddit's feeds |
-| Design | Material 3 Expressive, Compose | Material, Views | Lightweight, built for screen readers |
-
-RedReader is the better pick if you rely on a screen reader; Infinity has years
-of polish and a large settings catalogue. Ilay is for you if you want a modern
-look, a feed that learns what you like, and a sign-in that doesn't depend on
-Reddit's API keys. Spotted something out of date? Open an issue.
-
-## How the "For You" feed works
-
-Reddit doesn't give third-party apps access to its own recommendation engine, so
-Ilay builds one on your device. Nothing about your interests ever leaves the
-phone.
-
-1. **Candidates.** Ilay pulls a pool of posts from the sources that actually
-   matter to you: your subscription frontpage, fresh posts from your favourite
-   subreddits, the communities you engage with most, what's rising in your
-   subscriptions, and a small slice of r/popular for discovery. The feed is
-   endless — scrolling past the first batch pages deeper into those sources and
-   re-ranks as you go.
-2. **On-device learning.** As you use the app it quietly learns which
-   subreddits you care about — commenting counts most, then saving, upvoting,
-   sharing, viewing media, and opening posts. It also learns *within* a
-   community from post titles (a tiny local keyword model — so it can tell your
-   F1 from your NBA). Everything decays over time, so the feed tracks your
-   current taste, not last month's binge. All of it lives only in local
-   storage, separately per account.
-3. **Ranking.** Each candidate is scored by *community weight* (favourites ≫
-   subscribed ≫ discovery, boosted by what you've learned), the post's
-   popularity *relative to its own community* (so small subreddits aren't
-   drowned out by big ones), recency, upvote ratio, and your keyword affinity.
-   Posts you've opened — or that were shown twice and ignored — are demoted, so
-   refreshes feel fresh.
-4. **Diversity.** No single subreddit can dominate — posts are capped per
-   community, and discovery picks are sprinkled in at roughly 1 in 6 so the
-   feed stays mostly *your* communities without becoming repetitive. Discovery
-   that matches your learned keywords outranks generic popular posts.
-5. **Explainable & tunable.** Every post shows why it's there ("★ Favourite",
-   "Because you engage with r/…", "Because you read posts about …",
-   "Trending"), and a long-press lets you ask for more or less of a community,
-   or mute it entirely.
+---
 
 ## Install
 
-Download the APK from the
-[latest release](https://github.com/bennybar/LuliReddit/releases/latest) and
-install it, or add it to Obtainium (Ilay is also listed in
-[Obtainium's app directory](https://apps.obtainium.imranr.dev/)):
+Download the latest signed APK from [**GitHub Releases**](https://github.com/Muneeb1195/IlayX/releases/latest) (verify integrity with the attached `SHA256SUMS.txt`), or check for updates anytime in **Settings → Privacy & About → Check for Updates**.
 
-[<img src="docs/badge_obtainium.png" alt="Get it on Obtainium" height="54">](https://apps.obtainium.imranr.dev/redirect?r=obtainium://app/%7B%22id%22%3A%22com.bennybar.luli_for_reddit%22%2C%22url%22%3A%22https%3A%2F%2Fgithub.com%2Fbennybar%2FLuliReddit%22%2C%22author%22%3A%22bennybar%22%2C%22name%22%3A%22Ilay%20for%20Reddit%22%7D)
+---
 
-The app checks GitHub for newer releases and can update itself. News, help and
-feedback: [r/IlayFR](https://www.reddit.com/r/IlayFR/).
+## Sign In
 
-## First run
+1. Tap **Sign in with X** to log in directly on `x.com` inside Ilay's hardened WebView.
+   - Your password is sent only to `x.com`.
+   - Includes a **Mobile / Desktop** mode toggle, **Verify Session** check, and **Diagnostics** panel if X or a cloud emulator ever interrupts login.
+2. Or switch to **Import Cookies** to paste an existing `Cookie` header (`auth_token` + `ct0`) from your browser.
 
-Tap **Sign in with Reddit**. Reddit's own sign-in page opens inside Ilay; your
-password goes only to Reddit, and no API key is needed.
+All session cookies and optional AI API keys are stored exclusively on-device using Android Keystore-backed AES256-SIV/GCM encryption (`EncryptedSharedPreferences`) and are excluded from Android cloud backups and device-to-device transfers.
 
-> ⚠️ This uses Reddit's website rather than its official API. It can stop
-> working if Reddit changes its site, and Reddit could treat it as against its
-> usage policy. (See `docs/hydra-fallback.md`.)
+> **Note:** Ilay for X uses X's first-party web endpoints rather than a paid developer API tier. If X changes its web protocol, Ilay's self-healing endpoint registry attempts to adapt automatically, though upstream changes can occasionally require an app update.
 
-**Signed in with an API key from an older version?** Reddit ended
-self-service API keys on 11 November 2025 and stopped taking new requests for
-API access on 31 October 2026. It starts cutting off personal keys on
-**12 January 2027** and ends the remaining public API in **March 2027**. Ilay
-shows a notice on Home; tap *Switch to website sign-in* (or Settings → Account)
-and sign in with the same username to keep all your data.
+---
 
-## Build from source
+## Build from Source
 
-Requires Android Studio (its bundled JDK) and the Android SDK.
+Requires **JDK 21** (compiling Java 17 bytecode) and the **Android SDK** (`compileSdk = 37`, `minSdk = 33`).
 
+```bash
+# Run JVM unit tests
+./gradlew :app:testDebugUnitTest
+
+# Build a debug APK
+./gradlew :app:assembleDebug
 ```
+
+To build a signed release APK locally, place a keystore and `key.properties` in the repository root (both are gitignored):
+
+```properties
+storeFile=release.jks
+storePassword=YOUR_KEYSTORE_PASSWORD
+keyAlias=YOUR_KEY_ALIAS
+keyPassword=YOUR_KEY_PASSWORD
+```
+
+Then run:
+
+```bash
 ./gradlew :app:assembleRelease
 ```
 
-Release signing reads `key.properties` and the keystore from the repo root
-(not committed). Without them, build a debug APK with `./gradlew :app:assembleDebug`.
+---
 
-## Tech
+## Automated GitHub CI & Signed Releases
 
-Kotlin, Jetpack Compose with Material 3 Expressive, Navigation Compose, OkHttp,
-kotlinx.serialization, Coil, Media3, WorkManager. Reddit's
-website sign-in, credentials stored in Android's encrypted storage.
-No Google Play Services.
+This repository ships with two GitHub Actions workflows:
 
-Not affiliated with Reddit, Inc.
+1. **Android CI** (`.github/workflows/ci.yml`): Runs on pull requests and pushes to `main`. Executes all JVM unit tests (`:app:testDebugUnitTest`), compiles `:app:assembleDebug`, and uploads the debug APK and test reports as workflow artifacts.
+2. **Build & Release APK** (`.github/workflows/release.yml`): Runs whenever you push a version tag matching `v*` (or trigger manually via **Actions → Build & Release APK → Run workflow**).
+
+### One-Time Signing Secret Setup
+
+1. Generate a release keystore locally (keep this file safe and never commit it):
+   ```bash
+   keytool -genkeypair -v -keystore release.jks -keyalg RSA -keysize 2048 -validity 10000 -alias ilayx
+   ```
+2. Base64-encode the keystore:
+   ```bash
+   base64 -w 0 release.jks   # Linux
+   base64 -i release.jks     # macOS
+   ```
+3. In GitHub, open **Settings → Secrets and variables → Actions** and add these four repository secrets:
+   - `SIGNING_KEY_BASE64`: Base64-encoded contents of `release.jks`
+   - `KEYSTORE_PASSWORD`: Keystore password
+   - `KEY_ALIAS`: Key alias (e.g., `ilayx`)
+   - `KEY_PASSWORD`: Key password
+4. Cut a release:
+   ```bash
+   git tag v3.0.0
+   git push origin v3.0.0
+   ```
+   GitHub Actions will verify unit tests, sign the release APK, generate `SHA256SUMS.txt`, wipe temporary signing files, and publish the GitHub Release automatically.
+
+---
+
+## Privacy & Security
+
+- **Zero Telemetry**: No analytics servers, crash trackers, ad SDKs, or Google Play Services.
+- **Encrypted On-Device Secrets**: X cookies (`auth_token`, `ct0`, `twid`) and optional AI keys stay in Android Keystore-backed `EncryptedSharedPreferences`, excluded from cloud backup and device transfer.
+- **Network & WebView Hardening**: Strict TLS verification, blocked private/loopback addresses for external link previews, disabled WebView local file/content URI access, and HTTPS enforcement for remote AI providers.
+
+---
+
+## Tech Stack
+
+Kotlin · Jetpack Compose · Material 3 Expressive · Navigation Compose · OkHttp · kotlinx.serialization · Coil 3 · Media3 (ExoPlayer) · WorkManager · AndroidX Security Crypto · AndroidX WebKit
+
+---
+
+*Not affiliated with X Corp.*

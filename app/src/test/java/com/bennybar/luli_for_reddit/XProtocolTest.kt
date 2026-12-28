@@ -182,4 +182,84 @@ class XProtocolTest {
         assertTrue(mounted!!.isHydrated)
         assertEquals(1, mounted.inputCount)
     }
+
+    @Test
+    fun `link preview resolver blocks loopback, private, metadata, and non-web urls`() {
+        val resolver = com.bennybar.luli_for_reddit.core.net.LinkPreviewResolver
+        assertTrue(resolver.isSafePublicUrl("https://example.com/news/story"))
+        assertTrue(resolver.isSafePublicUrl("https://github.com/Muneeb1195/IlayX"))
+
+        assertFalse(resolver.isSafePublicUrl("http://127.0.0.1/admin"))
+        assertFalse(resolver.isSafePublicUrl("http://localhost:8080/"))
+        assertFalse(resolver.isSafePublicUrl("http://169.254.169.254/latest/meta-data/"))
+        assertFalse(resolver.isSafePublicUrl("http://10.0.0.5/internal"))
+        assertFalse(resolver.isSafePublicUrl("http://192.168.1.1/router"))
+        assertFalse(resolver.isSafePublicUrl("http://100.64.0.1/cgnat"))
+        assertFalse(resolver.isSafePublicUrl("http://[::1]/"))
+        assertFalse(resolver.isSafePublicUrl("file:///etc/passwd"))
+        assertFalse(resolver.isSafePublicUrl("javascript:alert(1)"))
+        assertFalse(resolver.isSafePublicUrl("https://user:pass@example.com/"))
+    }
+
+    @Test
+    fun `ai base url validator enforces https for remote hosts and allows local ollama`() {
+        assertEquals(
+            "https://api.openai.com",
+            com.bennybar.luli_for_reddit.feature.post.validateAiBaseUrl("https://api.openai.com"),
+        )
+        assertEquals(
+            "http://localhost:11434",
+            com.bennybar.luli_for_reddit.feature.post.validateAiBaseUrl("http://localhost:11434"),
+        )
+        assertEquals(
+            "http://10.0.2.2:11434",
+            com.bennybar.luli_for_reddit.feature.post.validateAiBaseUrl("http://10.0.2.2:11434"),
+        )
+
+        var rejectedCleartextRemote = false
+        try {
+            com.bennybar.luli_for_reddit.feature.post.validateAiBaseUrl("http://api.openai.com")
+        } catch (_: IllegalArgumentException) {
+            rejectedCleartextRemote = true
+        }
+        assertTrue(rejectedCleartextRemote)
+    }
+
+    @Test
+    fun `github release checker compares versions accurately and restricts release links to Muneeb1195 IlayX`() {
+        val checker = com.bennybar.luli_for_reddit.core.net.GitHubReleaseChecker
+        assertTrue(checker.isNewerVersion("3.0.0", "v3.1.0"))
+        assertTrue(checker.isNewerVersion("3.0.0", "v3.0.1"))
+        assertFalse(checker.isNewerVersion("3.0.0", "v3.0.0"))
+        assertFalse(checker.isNewerVersion("3.0.0", "v2.9.9"))
+
+        val json = """
+            {
+              "tag_name": "v3.1.0",
+              "name": "Ilay for X v3.1.0",
+              "html_url": "https://github.com/Muneeb1195/IlayX/releases/tag/v3.1.0",
+              "assets": [
+                {
+                  "name": "Ilay-for-X-v3.1.0.apk",
+                  "browser_download_url": "https://github.com/Muneeb1195/IlayX/releases/download/v3.1.0/Ilay-for-X-v3.1.0.apk"
+                }
+              ]
+            }
+        """.trimIndent()
+        val parsed = checker.parseLatestReleaseJson(json)
+        assertNotNull(parsed)
+        assertEquals("v3.1.0", parsed!!.tagName)
+        assertEquals("https://github.com/Muneeb1195/IlayX/releases/tag/v3.1.0", parsed.htmlUrl)
+        assertEquals(
+            "https://github.com/Muneeb1195/IlayX/releases/download/v3.1.0/Ilay-for-X-v3.1.0.apk",
+            parsed.apkDownloadUrl,
+        )
+
+        // Spoofed external URL in release payload must fall back to official releases page
+        val spoofed = checker.parseLatestReleaseJson(
+            """{"tag_name":"v9.0.0","html_url":"https://evil.example/phish","assets":[]}""",
+        )
+        assertNotNull(spoofed)
+        assertEquals(checker.RELEASES_URL, spoofed!!.htmlUrl)
+    }
 }

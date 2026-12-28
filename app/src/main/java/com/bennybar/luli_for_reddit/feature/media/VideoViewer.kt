@@ -609,9 +609,8 @@ internal fun VideoViewer(route: MediaViewer.Video, progress: () -> Float = { 1f 
             ViewerControls(
                 title = route.title,
                 sourceUrl = link,
-                // A direct mp4 for saving; an HLS playlist only when it's Reddit's own,
-                // whose mp4 the save finds from it (#261).
-                downloadUrl = route.downloadUrl?.takeIf { ".m3u8" !in it || Uri.parse(it).host == "v.redd.it" },
+                // Offer direct progressive MP4 downloads (skip raw HLS playlists)
+                downloadUrl = route.downloadUrl?.takeIf { ".m3u8" !in it },
                 downloadIsVideo = true,
                 modifier = if (err == null) Modifier.graphicsLayer { alpha = controlsAlpha * progress() } else Modifier,
             )
