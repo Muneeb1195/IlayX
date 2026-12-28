@@ -29,10 +29,22 @@ data class FeedUiState(
  * Paginated X timeline controller backing Home (For You / Following), Bookmarks, Lists,
  * Communities, and Profile timelines.
  */
-class FeedController(
+class FeedController private constructor(
     private val app: AppContainer,
-    private val fetcher: suspend (cursor: String?) -> TimelinePage,
+    private val forceFetcher: suspend (cursor: String?, forceRefresh: Boolean) -> TimelinePage,
+    @Suppress("UNUSED_PARAMETER") marker: Unit,
 ) {
+    constructor(
+        app: AppContainer,
+        fetcher: suspend (cursor: String?) -> TimelinePage,
+    ) : this(app, { cursor, _ -> fetcher(cursor) }, Unit)
+
+    companion object {
+        fun withForceRefresh(
+            app: AppContainer,
+            fetcher: suspend (cursor: String?, forceRefresh: Boolean) -> TimelinePage,
+        ): FeedController = FeedController(app, fetcher, Unit)
+    }
     private val _state = MutableStateFlow(FeedUiState())
     val state: StateFlow<FeedUiState> = _state
 
@@ -55,7 +67,7 @@ class FeedController(
             )
             try {
                 val previousIds = if (refresh) _state.value.tweets.mapTo(HashSet()) { it.id } else emptySet()
-                val page = fetcher(null)
+                val page = forceFetcher(null, refresh)
                 val filtered = applyFilters(page.tweets)
                 val arrivedCount = if (refresh && previousIds.isNotEmpty()) {
                     filtered.count { it.id !in previousIds }
@@ -93,7 +105,7 @@ class FeedController(
         app.scope.launch {
             _state.value = _state.value.copy(loadingMore = true, loadMoreError = null)
             try {
-                val page = fetcher(cursor)
+                val page = forceFetcher(cursor, false)
                 val existingIds = _state.value.tweets.mapTo(HashSet()) { it.id }
                 val added = applyFilters(page.tweets).filter { it.id !in existingIds }
                 _state.value = _state.value.copy(
@@ -161,10 +173,18 @@ class FeedModule(private val app: AppContainer) : UserScoped {
 
     private val controllers = HashMap<String, FeedController>()
 
-    fun forYou(): FeedController = controller("for_you") { cursor -> app.repository.homeTimeline(forYou = true, cursor = cursor) }
-    fun following(): FeedController = controller("following") { cursor -> app.repository.homeTimeline(forYou = false, cursor = cursor) }
-    fun ilayMix(): FeedController = controller("ilay_mix") { _ -> app.forYou.loadIlayMix() }
-    fun bookmarks(): FeedController = controller("bookmarks") { cursor -> app.repository.bookmarks(cursor = cursor) }
+    fun forYou(): FeedController = controllerForce("for_you") { cursor, force ->
+        app.repository.homeTimeline(forYou = true, cursor = cursor, forceRefresh = force)
+    }
+    fun following(): FeedController = controllerForce("following") { cursor, force ->
+        app.repository.homeTimeline(forYou = false, cursor = cursor, forceRefresh = force)
+    }
+    fun ilayMix(): FeedController = controllerForce("ilay_mix") { _, force ->
+        app.forYou.loadIlayMix(forceRefresh = force)
+    }
+    fun bookmarks(): FeedController = controllerForce("bookmarks") { cursor, force ->
+        app.repository.bookmarks(cursor = cursor, forceRefresh = force)
+    }
 
     fun listFeed(listId: String): FeedController =
         controller("list:$listId") { cursor -> app.repository.listTimeline(listId, cursor = cursor) }
@@ -174,6 +194,9 @@ class FeedModule(private val app: AppContainer) : UserScoped {
 
     fun controller(key: String, fetcher: suspend (String?) -> TimelinePage): FeedController =
         controllers.getOrPut(key) { FeedController(app, fetcher) }
+
+    fun controllerForce(key: String, fetcher: suspend (String?, Boolean) -> TimelinePage): FeedController =
+        controllers.getOrPut(key) { FeedController.withForceRefresh(app, fetcher) }
 
     override fun onUserChanged(username: String) {
         controllers.values.forEach { it.clear() }

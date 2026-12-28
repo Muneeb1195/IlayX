@@ -180,9 +180,20 @@ class XRepository(
             "highlights" -> "UserHighlightsTweets"
             else -> "UserTweets"
         }
-        return client.fetchUserTimeline(acct, userId, op, cursor, handle = handle).mapCatching { raw ->
+        val primary = client.fetchUserTimeline(acct, userId, op, cursor, handle = handle).mapCatching { raw ->
             withContext(Dispatchers.Default) { XGraphqlParser.parseTimelinePage(raw) }
         }
+        val primaryTweets = primary.getOrNull()?.tweets
+        if (tab.equals("replies", ignoreCase = true) && cursor.isNullOrBlank() && !handle.isNullOrBlank() &&
+            (primary.isFailure || primaryTweets.isNullOrEmpty())
+        ) {
+            val pageUrl = com.bennybar.luli_for_reddit.core.net.XClient.profileTabUrl(handle, "UserTweetsAndReplies")
+            val browser = client.fetchOperationViaBrowserFallback(acct, "UserTweetsAndReplies", pageUrl).mapCatching { raw ->
+                withContext(Dispatchers.Default) { XGraphqlParser.parseTimelinePage(raw) }
+            }
+            if (browser.isSuccess && !browser.getOrNull()?.tweets.isNullOrEmpty()) return browser
+        }
+        return primary
     }
 
     suspend fun loadBookmarks(cursor: String? = null, forceRefresh: Boolean = false): Result<TimelinePage> {
@@ -214,6 +225,20 @@ class XRepository(
         }
         val primaryTweets = primary.getOrNull()?.tweets
         if (primary.isSuccess && (!primaryTweets.isNullOrEmpty() || !cursor.isNullOrBlank())) return primary
+        // First-party headless WebView capture for SearchTimeline on page 1 when OkHttp fails or returns empty
+        if (cursor.isNullOrBlank()) {
+            val encoded = java.net.URLEncoder.encode(query, "UTF-8")
+            val filterParam = when (tab) {
+                SearchTab.LATEST -> "&f=live"
+                SearchTab.MEDIA -> "&f=media"
+                else -> ""
+            }
+            val searchUrl = "https://x.com/search?q=$encoded&src=typed_query$filterParam"
+            val browser = client.fetchOperationViaBrowserFallback(acct, "SearchTimeline", searchUrl).mapCatching { raw ->
+                withContext(Dispatchers.Default) { XGraphqlParser.parseTimelinePage(raw) }
+            }
+            if (browser.isSuccess && !browser.getOrNull()?.tweets.isNullOrEmpty()) return browser
+        }
         // First-party fallback: REST v2 adaptive search when GraphQL fails or returns empty on page 1
         val fallback = client.searchAdaptiveFallback(acct, query, tab.product, cursor).mapCatching { raw ->
             withContext(Dispatchers.Default) { XGraphqlParser.parseAdaptiveSearch(raw).first }

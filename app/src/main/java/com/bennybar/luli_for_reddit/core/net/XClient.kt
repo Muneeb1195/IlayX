@@ -810,12 +810,17 @@ class XClient(
         val method = if (usePost) "POST" else "GET"
         val txId = txIdProvider.generate(method, path, activeAcct.cookieHeader)
 
+        val fieldToggles = resolved.fieldTogglesJson?.takeIf { it.isNotBlank() }
+            ?: XConstants.fieldTogglesFor(operationName)
         val req = if (usePost) {
             val featuresObj = runCatching { JSONObject(resolved.featuresJson) }.getOrElse { JSONObject() }
             val payload = JSONObject()
                 .put("variables", variables)
                 .put("features", featuresObj)
                 .put("queryId", resolved.queryId)
+            if (!fieldToggles.isNullOrBlank()) {
+                runCatching { JSONObject(fieldToggles) }.getOrNull()?.let { payload.put("fieldToggles", it) }
+            }
             buildBaseRequest("${XConstants.BASE_URL}$path", activeAcct, txId, refererOverride)
                 .post(payload.toString().toRequestBody(jsonMediaType))
                 .build()
@@ -823,8 +828,8 @@ class XClient(
             val urlBuilder = "${XConstants.BASE_URL}$path".toHttpUrl().newBuilder()
                 .addQueryParameter("variables", variables.toString())
                 .addQueryParameter("features", resolved.featuresJson)
-            XConstants.fieldTogglesFor(operationName)?.let { toggles ->
-                urlBuilder.addQueryParameter("fieldToggles", toggles)
+            if (!fieldToggles.isNullOrBlank()) {
+                urlBuilder.addQueryParameter("fieldToggles", fieldToggles)
             }
             val reqBuilder = buildBaseRequest(urlBuilder.build().toString(), activeAcct, txId, refererOverride).get()
             if (forceNetwork) reqBuilder.cacheControl(CacheControl.FORCE_NETWORK)
@@ -952,10 +957,52 @@ class XClient(
                 }
             }
 
-            is XApiException.AuthOrChallengeError,
-            is XApiException.GraphqlError,
-            -> Result.failure(classified)
+            is XApiException.GraphqlError -> {
+                if (!browserHealed) {
+                    val healed = registry.healOperationViaBrowser(
+                        operationName = operationName,
+                        cookieHeader = updatedAcct.cookieHeader,
+                        contextHint = refererOverride,
+                        forceRefresh = true,
+                    )
+                    if (healed) {
+                        executeGraphql(
+                            isPost, operationName, variables, updatedAcct,
+                            txIdRefreshed = true, featurePatched = featurePatched,
+                            csrfRetried = csrfRetried, browserHealed = true,
+                            transientRetries = transientRetries, refererOverride = refererOverride,
+                            validateData = validateData, useFastClient = useFastClient, forceNetwork = forceNetwork,
+                        )
+                    } else {
+                        Result.failure(classified)
+                    }
+                } else {
+                    Result.failure(classified)
+                }
+            }
+
+            is XApiException.AuthOrChallengeError -> Result.failure(classified)
         }
+    }
+
+    /**
+     * Last-resort first-party fallback: loads [pageUrl] inside the authenticated headless WebView,
+     * captures the live GraphQL JSON response that `x.com` receives for [operationName], and also
+     * persists any newly sniffed endpoint hashes/features/fieldToggles/method.
+     */
+    suspend fun fetchOperationViaBrowserFallback(
+        account: XAccountSession,
+        operationName: String,
+        pageUrl: String,
+    ): Result<String> = withContext(Dispatchers.IO) {
+        val activeAcct = latestAccountSnapshot(account)
+        val raw = registry.captureGraphqlResponseViaBrowser(
+            operationName = operationName,
+            pageUrl = pageUrl,
+            cookieHeader = activeAcct.cookieHeader,
+        )
+        if (!raw.isNullOrBlank()) Result.success(raw)
+        else Result.failure(XApiException.NotFoundOrInvalidTxId(operationName, 404))
     }
 
     private suspend fun executeRestGet(

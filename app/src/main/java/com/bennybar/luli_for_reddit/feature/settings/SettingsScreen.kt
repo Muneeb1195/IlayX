@@ -268,119 +268,122 @@ fun SettingsScreen() {
                 }
             }
         } else {
-            LazyColumn(
-                state = subListState,
-                contentPadding = PaddingValues(14.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
-                modifier = Modifier.fillMaxSize().padding(pad),
-            ) {
-                when (activeCategory) {
-                    SettingsCategory.APPEARANCE -> {
-                        item {
-                            Box(Modifier.padding(bottom = 4.dp)) { AppearancePreview() }
-                        }
-                        item {
-                            SettingsGroup("Colors & Theme") {
-                                SettingsActionRow(
-                                    title = "Theme & Bloom Colors",
-                                    subtitle = if (settings.amoled) "AMOLED True Black enabled" else "Dynamic Material 3 & Bloom palettes",
-                                    icon = Icons.Rounded.ColorLens,
-                                    tag = "settings_theme_colors",
-                                ) { nav.push(Route.ThemeColors) }
-                                SettingsSwitchRow(
-                                    title = "Dark theme",
-                                    subtitle = "Currently: ${settings.themeMode.label}",
-                                    checked = settings.themeMode == ThemeMode.DARK,
-                                ) { dark ->
-                                    app.settings.update { copy(themeMode = if (dark) ThemeMode.DARK else ThemeMode.SYSTEM) }
-                                }
-                                SettingsSwitchRow(
-                                    title = "AMOLED pure black",
-                                    subtitle = "Pure black surfaces in dark mode",
-                                    checked = settings.amoled,
-                                ) { v -> app.settings.update { copy(amoled = v) } }
-                                SettingsSwitchRow(
-                                    title = "Separate dark mode colors",
-                                    subtitle = "Choose a distinct palette and seed color in dark mode",
-                                    checked = settings.separateDarkColors,
-                                ) { v -> app.settings.setSeparateDarkColors(v) }
-                                PickerDialogRow(
-                                    title = "App icon",
-                                    valueLabel = AppIcon.parse(settings.appIcon).label,
-                                    options = AppIcon.entries.map { it.label to "" },
-                                    selectedIndex = AppIcon.entries.indexOf(AppIcon.parse(settings.appIcon)),
-                                ) { idx ->
-                                    val chosen = AppIcon.entries[idx]
-                                    app.settings.setAppIcon(chosen.key)
-                                    AppIcon.apply(app.context, chosen)
-                                }
-                            }
-                        }
-                        item {
-                            SettingsGroup("Layout & Typography") {
-                                InlineChoice(
-                                    title = "Post layout (7 styles)",
-                                    icon = Icons.Rounded.Palette,
-                                    choices = PostDisplay.entries.map { Choice(it, it.label, it.icon) },
-                                    selected = settings.postDisplay,
-                                    onSelect = app.settings::setPostDisplay,
-                                )
-                                if (settings.postDisplay == PostDisplay.MINI) {
-                                    SettingsSwitchRow(
-                                        title = "Thumbnail on the left",
-                                        subtitle = "Mini cards: place square thumbnail on the left edge",
-                                        checked = settings.miniThumbLeft,
-                                    ) { v -> app.settings.setMiniThumbLeft(v) }
-                                }
-                                SettingsSwitchRow(
-                                    title = "Like & repost corner glow",
-                                    subtitle = "Soft tinted glow in the top corner on engaged posts",
-                                    checked = settings.voteGlow,
-                                ) { v -> app.settings.setVoteGlow(v) }
-                                SegmentedSetting(
-                                    title = "Post text lines in feed",
-                                    options = listOf("Auto", "2", "3", "5", "10"),
-                                    selectedIndex = when (settings.postTextLines) {
-                                        2 -> 1; 3 -> 2; 5 -> 3; 10 -> 4; else -> 0
-                                    },
-                                ) { idx ->
-                                    app.settings.setPostTextLines(
-                                        when (idx) { 1 -> 2; 2 -> 3; 3 -> 5; 4 -> 10; else -> 0 },
+            Column(Modifier.fillMaxSize().padding(pad)) {
+                if (activeCategory == SettingsCategory.APPEARANCE) {
+                    Box(Modifier.padding(start = 14.dp, end = 14.dp, top = 8.dp, bottom = 6.dp)) {
+                        AppearancePreview()
+                    }
+                }
+                LazyColumn(
+                    state = subListState,
+                    contentPadding = PaddingValues(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                    modifier = Modifier.weight(1f).fillMaxWidth(),
+                ) {
+                    when (activeCategory) {
+                        SettingsCategory.APPEARANCE -> {
+                            item {
+                                SettingsGroup("Layout & Typography") {
+                                    InlineChoice(
+                                        title = "Post layout (7 styles)",
+                                        icon = Icons.Rounded.Palette,
+                                        choices = PostDisplay.entries.map { Choice(it, it.label, it.icon) },
+                                        selected = settings.postDisplay,
+                                        onSelect = app.settings::setPostDisplay,
                                     )
+                                    if (settings.postDisplay == PostDisplay.MINI) {
+                                        SettingsSwitchRow(
+                                            title = "Thumbnail on the left",
+                                            subtitle = "Mini cards: place square thumbnail on the left edge",
+                                            checked = settings.miniThumbLeft,
+                                        ) { v -> app.settings.setMiniThumbLeft(v) }
+                                    }
+                                    SettingsSwitchRow(
+                                        title = "Like & repost corner glow",
+                                        subtitle = "Soft tinted glow in the top corner on engaged posts",
+                                        checked = settings.voteGlow,
+                                    ) { v -> app.settings.setVoteGlow(v) }
+                                    SegmentedSetting(
+                                        title = "Post text lines in feed",
+                                        options = listOf("Auto", "2", "3", "5", "10"),
+                                        selectedIndex = when (settings.postTextLines) {
+                                            2 -> 1; 3 -> 2; 5 -> 3; 10 -> 4; else -> 0
+                                        },
+                                    ) { idx ->
+                                        app.settings.setPostTextLines(
+                                            when (idx) { 1 -> 2; 2 -> 3; 3 -> 5; 4 -> 10; else -> 0 },
+                                        )
+                                    }
+                                    SegmentedSetting(
+                                        title = "Author / title weight",
+                                        options = listOf("Default", "Bold", "Regular"),
+                                        selectedIndex = settings.postTitleWeight.coerceIn(0, 2),
+                                    ) { idx -> app.settings.setPostTitleWeight(idx) }
+
+                                    PickerDialogRow(
+                                        title = "Corner roundness",
+                                        valueLabel = settings.cornerRoundness.label,
+                                        options = CornerRoundness.entries.map { it.label to it.description },
+                                        selectedIndex = CornerRoundness.entries.indexOf(settings.cornerRoundness),
+                                    ) { idx -> app.settings.setCornerRoundness(CornerRoundness.entries[idx]) }
+
+                                    PickerDialogRow(
+                                        title = "Font",
+                                        valueLabel = settings.appFont.label,
+                                        options = AppFont.entries.map { it.label to it.description },
+                                        selectedIndex = AppFont.entries.indexOf(settings.appFont),
+                                    ) { idx -> app.settings.setAppFont(AppFont.entries[idx]) }
+
+                                    SliderSetting(
+                                        title = "Post text size",
+                                        value = settings.postTextScale.toFloat(),
+                                        range = 0.85f..1.35f,
+                                    ) { v -> app.settings.setPostTextScale(v.toDouble()) }
+
+                                    SliderSetting(
+                                        title = "UI text size",
+                                        value = settings.textScale.toFloat(),
+                                        range = 0.85f..1.25f,
+                                    ) { v -> app.settings.setTextScale(v.toDouble()) }
                                 }
-                                SegmentedSetting(
-                                    title = "Author / title weight",
-                                    options = listOf("Default", "Bold", "Regular"),
-                                    selectedIndex = settings.postTitleWeight.coerceIn(0, 2),
-                                ) { idx -> app.settings.setPostTitleWeight(idx) }
-
-                                PickerDialogRow(
-                                    title = "Corner roundness",
-                                    valueLabel = settings.cornerRoundness.label,
-                                    options = CornerRoundness.entries.map { it.label to it.description },
-                                    selectedIndex = CornerRoundness.entries.indexOf(settings.cornerRoundness),
-                                ) { idx -> app.settings.setCornerRoundness(CornerRoundness.entries[idx]) }
-
-                                PickerDialogRow(
-                                    title = "Font",
-                                    valueLabel = settings.appFont.label,
-                                    options = AppFont.entries.map { it.label to it.description },
-                                    selectedIndex = AppFont.entries.indexOf(settings.appFont),
-                                ) { idx -> app.settings.setAppFont(AppFont.entries[idx]) }
-
-                                SliderSetting(
-                                    title = "Post text size",
-                                    value = settings.postTextScale.toFloat(),
-                                    range = 0.85f..1.35f,
-                                ) { v -> app.settings.setPostTextScale(v.toDouble()) }
-
-                                SliderSetting(
-                                    title = "UI text size",
-                                    value = settings.textScale.toFloat(),
-                                    range = 0.85f..1.25f,
-                                ) { v -> app.settings.setTextScale(v.toDouble()) }
                             }
-                        }
+                            item {
+                                SettingsGroup("Colors & Theme") {
+                                    SettingsActionRow(
+                                        title = "Theme & Bloom Colors",
+                                        subtitle = if (settings.amoled) "AMOLED True Black enabled" else "Dynamic Material 3 & Bloom palettes",
+                                        icon = Icons.Rounded.ColorLens,
+                                        tag = "settings_theme_colors",
+                                    ) { nav.push(Route.ThemeColors) }
+                                    SettingsSwitchRow(
+                                        title = "Dark theme",
+                                        subtitle = "Currently: ${settings.themeMode.label}",
+                                        checked = settings.themeMode == ThemeMode.DARK,
+                                    ) { dark ->
+                                        app.settings.update { copy(themeMode = if (dark) ThemeMode.DARK else ThemeMode.SYSTEM) }
+                                    }
+                                    SettingsSwitchRow(
+                                        title = "AMOLED pure black",
+                                        subtitle = "Pure black surfaces in dark mode",
+                                        checked = settings.amoled,
+                                    ) { v -> app.settings.update { copy(amoled = v) } }
+                                    SettingsSwitchRow(
+                                        title = "Separate dark mode colors",
+                                        subtitle = "Choose a distinct palette and seed color in dark mode",
+                                        checked = settings.separateDarkColors,
+                                    ) { v -> app.settings.setSeparateDarkColors(v) }
+                                    PickerDialogRow(
+                                        title = "App icon",
+                                        valueLabel = AppIcon.parse(settings.appIcon).label,
+                                        options = AppIcon.entries.map { it.label to "" },
+                                        selectedIndex = AppIcon.entries.indexOf(AppIcon.parse(settings.appIcon)),
+                                    ) { idx ->
+                                        val chosen = AppIcon.entries[idx]
+                                        app.settings.setAppIcon(chosen.key)
+                                        AppIcon.apply(app.context, chosen)
+                                    }
+                                }
+                            }
                         item {
                             SettingsGroup("Replies") {
                                 SegmentedSetting(
@@ -864,6 +867,7 @@ fun SettingsScreen() {
                         }
                     }
                 }
+            }
             }
         }
     }

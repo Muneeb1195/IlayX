@@ -21,6 +21,7 @@ data class ResolvedXEndpoint(
     val queryId: String,
     val featuresJson: String,
     val httpMethod: String? = null,
+    val fieldTogglesJson: String? = null,
 )
 
 data class XEndpointDiagnostics(
@@ -53,6 +54,7 @@ class XEndpointRegistry(
     private val queryIds = ConcurrentHashMap<String, String>()
     private val perOpFeatures = ConcurrentHashMap<String, String>()
     private val perOpMethods = ConcurrentHashMap<String, String>()
+    private val perOpFieldToggles = ConcurrentHashMap<String, String>()
     private val globalPatchedFlags = ConcurrentHashMap<String, Boolean>()
     private val refreshMutex = Mutex()
     @Volatile private var lastRefreshAttemptMs = 0L
@@ -76,6 +78,7 @@ class XEndpointRegistry(
             queryId = qid,
             featuresJson = mergedFeatures,
             httpMethod = perOpMethods[operationName],
+            fieldTogglesJson = perOpFieldToggles[operationName],
         )
     }
 
@@ -119,11 +122,28 @@ class XEndpointRegistry(
             if (!cap.httpMethod.isNullOrBlank()) {
                 perOpMethods[op] = cap.httpMethod.uppercase()
             }
+            if (!cap.fieldTogglesJson.isNullOrBlank()) {
+                perOpFieldToggles[op] = cap.fieldTogglesJson
+            }
         }
         if (updated > 0) {
             persistToPrefs()
             updateDiagnostics(source = source, syncedNow = true)
         }
+    }
+
+    suspend fun captureGraphqlResponseViaBrowser(
+        operationName: String,
+        pageUrl: String,
+        cookieHeader: String?,
+    ): String? {
+        val raw = hiddenBrowser.captureGraphqlResponse(
+            operationName = operationName,
+            pageUrl = pageUrl,
+            cookieHeader = cookieHeader,
+        )
+        recordCapturedOperations(hiddenBrowser.capturedOperationsSnapshot(), source = "Headless WebView ($operationName)")
+        return raw
     }
 
     /** Non-blocking background refresh triggered after a 404 or on startup if stale (>12h). */
@@ -361,6 +381,15 @@ class XEndpointRegistry(
                     if (v.isNotBlank()) perOpMethods[k] = v.uppercase()
                 }
             }
+            prefs.getString(PREF_PER_OP_FIELD_TOGGLES)?.let { raw ->
+                val obj = JSONObject(raw)
+                val keys = obj.keys()
+                while (keys.hasNext()) {
+                    val k = keys.next()
+                    val v = obj.optString(k)
+                    if (v.isNotBlank()) perOpFieldToggles[k] = v
+                }
+            }
             val lastSync = prefs.getLong(PREF_LAST_SYNC) ?: 0L
             val source = prefs.getString(PREF_LAST_SOURCE) ?: "Bundled 2026 defaults"
             _diagnostics.value = XEndpointDiagnostics(
@@ -390,6 +419,10 @@ class XEndpointRegistry(
             val opMethodObj = JSONObject()
             perOpMethods.forEach { (k, v) -> opMethodObj.put(k, v) }
             prefs.setString(PREF_PER_OP_METHODS, opMethodObj.toString())
+
+            val opToggleObj = JSONObject()
+            perOpFieldToggles.forEach { (k, v) -> opToggleObj.put(k, v) }
+            prefs.setString(PREF_PER_OP_FIELD_TOGGLES, opToggleObj.toString())
         }
     }
 
@@ -415,6 +448,7 @@ class XEndpointRegistry(
         private const val PREF_PATCHED_FLAGS = "x_endpoint_patched_flags"
         private const val PREF_PER_OP_FEATURES = "x_endpoint_per_op_features"
         private const val PREF_PER_OP_METHODS = "x_endpoint_per_op_methods"
+        private const val PREF_PER_OP_FIELD_TOGGLES = "x_endpoint_per_op_field_toggles"
         private const val PREF_LAST_SYNC = "x_endpoint_last_sync_ms"
         private const val PREF_LAST_SOURCE = "x_endpoint_last_source"
 

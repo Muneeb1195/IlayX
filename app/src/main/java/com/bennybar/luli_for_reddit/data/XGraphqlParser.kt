@@ -65,9 +65,9 @@ object XGraphqlParser {
             val inst = instructions.optJSONObject(i) ?: continue
             val type = inst.optString("type")
             val entries = when (type) {
-                "TimelinePinEntry" -> {
-                    val pinned = inst.optJSONObject("entry")
-                    if (pinned != null) JSONArray().put(pinned) else null
+                "TimelinePinEntry", "TimelineReplaceEntry" -> {
+                    val single = inst.optJSONObject("entry")
+                    if (single != null) JSONArray().put(single) else null
                 }
                 else -> inst.optJSONArray("entries") ?: inst.optJSONArray("moduleItems")
             } ?: continue

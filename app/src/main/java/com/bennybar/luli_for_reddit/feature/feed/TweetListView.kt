@@ -32,12 +32,15 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
+import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
@@ -112,12 +115,23 @@ fun TweetListView(
     LaunchedEffect(controller) { controller.start() }
 
     val scrolling = remember(listState) { { listState.isScrollInProgress } }
+    val pullState = rememberPullToRefreshState()
+
+    LaunchedEffect(pullState) {
+        snapshotFlow { pullState.distanceFraction > 0f }.collect { pulling ->
+            com.bennybar.luli_for_reddit.ui.PullToRefreshActivity.pulling = pulling
+        }
+    }
+    DisposableEffect(Unit) {
+        onDispose { com.bennybar.luli_for_reddit.ui.PullToRefreshActivity.pulling = false }
+    }
 
     CompositionLocalProvider(LocalListScrolling provides scrolling) {
         Box(modifier.fillMaxSize()) {
             PullToRefreshBox(
                 isRefreshing = state.refreshing,
                 onRefresh = { controller.refresh() },
+                state = pullState,
                 modifier = Modifier.fillMaxSize(),
             ) {
                 when {

@@ -1,17 +1,26 @@
 package com.bennybar.luli_for_reddit.feature.home
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.PlayCircleOutline
 import androidx.compose.material.icons.outlined.VideoLibrary
@@ -24,9 +33,16 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import com.bennybar.luli_for_reddit.feature.feed.MenuGroup
 import com.bennybar.luli_for_reddit.feature.feed.MenuLabel
 import com.bennybar.luli_for_reddit.settings.PostDisplay
@@ -197,39 +213,90 @@ fun FrontpageTab(bottomBarSpace: Dp) {
 private fun showHomeQuickMenu(nav: com.bennybar.luli_for_reddit.nav.AppNavigator) {
     app.scope.launch {
         Overlays.show<Unit> { done ->
-            ModalBottomSheet(onDismissRequest = { done(null) }) {
+            val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+            val scope = rememberCoroutineScope()
+            val close: () -> Unit = {
+                scope.launch {
+                    runCatching { sheetState.hide() }
+                    done(null)
+                }
+            }
+            ModalBottomSheet(onDismissRequest = { done(null) }, sheetState = sheetState) {
                 val s by app.settings.state.collectAsStateWithLifecycle()
-                Column(Modifier.fillMaxWidth().navigationBarsPadding().padding(bottom = 14.dp)) {
+                val cs = MaterialTheme.colorScheme
+                Column(
+                    Modifier
+                        .fillMaxWidth()
+                        .verticalScroll(rememberScrollState())
+                        .navigationBarsPadding()
+                        .padding(bottom = 14.dp),
+                ) {
+                    MenuLabel("Layout")
+                    Column(
+                        Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 4.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        PostDisplay.entries.chunked(4).forEach { row ->
+                            Row(
+                                Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                row.forEach { d ->
+                                    val selected = s.postDisplay == d
+                                    Column(
+                                        Modifier
+                                            .weight(1f)
+                                            .clip(RoundedCornerShape(16.dp))
+                                            .background(if (selected) cs.secondaryContainer else cs.surfaceContainerHigh)
+                                            .selectable(selected = selected, role = Role.RadioButton) {
+                                                app.settings.setPostDisplay(d)
+                                            }
+                                            .padding(horizontal = 4.dp, vertical = 10.dp),
+                                        horizontalAlignment = Alignment.CenterHorizontally,
+                                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                                    ) {
+                                        Icon(
+                                            d.icon,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(20.dp),
+                                            tint = if (selected) cs.onSecondaryContainer else cs.onSurfaceVariant,
+                                        )
+                                        Text(
+                                            d.label,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                                            color = if (selected) cs.onSecondaryContainer else cs.onSurface,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            textAlign = TextAlign.Center,
+                                        )
+                                    }
+                                }
+                                repeat(4 - row.size) {
+                                    Spacer(Modifier.weight(1f))
+                                }
+                            }
+                        }
+                    }
+                    Spacer(Modifier.height(10.dp))
                     MenuLabel("Quick actions")
                     MenuGroup {
                         item("Browse media", Icons.Outlined.VideoLibrary) {
-                            done(null)
+                            close()
                             nav.push(Route.MediaBrowser("home_mix"))
                         }
                         item("Autoplay media", Icons.Outlined.PlayCircleOutline, trailing = {
-                            Switch(checked = s.autoplayMedia, onCheckedChange = { app.settings.setAutoplayMedia(it) })
+                            Switch(checked = s.autoplayMedia, onCheckedChange = null)
                         }) { app.settings.setAutoplayMedia(!s.autoplayMedia) }
                         item("Dark mode", Icons.Rounded.DarkMode, trailing = {
-                            Switch(
-                                checked = s.themeMode == ThemeMode.DARK,
-                                onCheckedChange = { app.settings.setThemeMode(if (it) ThemeMode.DARK else ThemeMode.SYSTEM) },
-                            )
+                            Switch(checked = s.themeMode == ThemeMode.DARK, onCheckedChange = null)
                         }) { app.settings.setThemeMode(if (s.themeMode == ThemeMode.DARK) ThemeMode.SYSTEM else ThemeMode.DARK) }
                         item("Hide read posts", Icons.Rounded.VisibilityOff, trailing = {
-                            Switch(checked = s.hideReadPosts, onCheckedChange = { app.settings.setHideReadPosts(it) })
+                            Switch(checked = s.hideReadPosts, onCheckedChange = null)
                         }) { app.settings.setHideReadPosts(!s.hideReadPosts) }
                         item("Settings", Icons.Rounded.Settings) {
-                            done(null)
+                            close()
                             nav.push(Route.Settings)
-                        }
-                    }
-                    MenuLabel("Layout")
-                    MenuGroup {
-                        PostDisplay.entries.forEach { d ->
-                            item(d.label, d.icon, selected = s.postDisplay == d) {
-                                app.settings.setPostDisplay(d)
-                                done(null)
-                            }
                         }
                     }
                 }

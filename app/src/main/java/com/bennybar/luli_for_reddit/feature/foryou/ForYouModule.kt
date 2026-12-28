@@ -62,9 +62,9 @@ class ForYouModule(private val c: AppContainer) : UserScoped {
      * Fetches candidate posts from Following + X For You (+ optional first pinned List),
      * then blends & ranks them 100% locally via [rankXForYou].
      */
-    suspend fun loadIlayMix(): TimelinePage = coroutineScope {
-        val followingDef = async { runCatching { c.repository.homeTimeline(forYou = false).tweets }.getOrDefault(emptyList()) }
-        val forYouDef = async { runCatching { c.repository.homeTimeline(forYou = true).tweets }.getOrDefault(emptyList()) }
+    suspend fun loadIlayMix(forceRefresh: Boolean = false): TimelinePage = coroutineScope {
+        val followingDef = async { runCatching { c.repository.homeTimeline(forYou = false, forceRefresh = forceRefresh).tweets }.getOrDefault(emptyList()) }
+        val forYouDef = async { runCatching { c.repository.homeTimeline(forYou = true, forceRefresh = forceRefresh).tweets }.getOrDefault(emptyList()) }
         val pinnedListId = c.settings.value.pinnedListIds.firstOrNull()
         val listDef = async {
             if (pinnedListId.isNullOrBlank()) emptyList()

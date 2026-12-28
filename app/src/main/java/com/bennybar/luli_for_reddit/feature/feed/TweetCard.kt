@@ -26,8 +26,10 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Article
 import androidx.compose.material.icons.automirrored.rounded.Reply
@@ -72,6 +74,7 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
@@ -1983,8 +1986,9 @@ private fun showRepostOrQuoteSheet(tweet: Tweet) {
     val nav = app.navigatorOrNull ?: return
     app.scope.launch {
         Overlays.show<Unit> { done ->
-            ModalBottomSheet(onDismissRequest = { done(null) }) {
-                Column(Modifier.fillMaxWidth().navigationBarsPadding().padding(bottom = 12.dp)) {
+            val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+            ModalBottomSheet(onDismissRequest = { done(null) }, sheetState = sheetState) {
+                Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).navigationBarsPadding().padding(bottom = 12.dp)) {
                     val already = tweet.viewerState.reposted
                     ListItem(
                         headlineContent = { Text(if (already) "Undo repost" else "Repost") },
@@ -2031,8 +2035,9 @@ private fun showTweetActionsSheet(
     val nav = app.navigatorOrNull ?: return
     app.scope.launch {
         Overlays.show<Unit> { done ->
-            ModalBottomSheet(onDismissRequest = { done(null) }) {
-                Column(Modifier.fillMaxWidth().navigationBarsPadding().padding(bottom = 14.dp)) {
+            val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+            ModalBottomSheet(onDismissRequest = { done(null) }, sheetState = sheetState) {
+                Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).navigationBarsPadding().padding(bottom = 14.dp)) {
                     MenuGroup {
                         if (onTuneForYou != null) {
                             item("Tune For You", Icons.Rounded.Tune, subtitle = "See why this appeared & adjust interests") {

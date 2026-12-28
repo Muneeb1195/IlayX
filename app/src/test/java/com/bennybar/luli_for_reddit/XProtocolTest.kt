@@ -374,4 +374,57 @@ class XProtocolTest {
         assertTrue(com.bennybar.luli_for_reddit.settings.PostDisplay.CALM_CARDS.isCalm)
         assertFalse(com.bennybar.luli_for_reddit.settings.PostDisplay.COMPACT_CARDS.isCalm)
     }
+
+    @Test
+    fun `parseTimelinePage handles TimelineReplaceEntry and module items`() {
+        val sample = """
+            {
+              "data": {
+                "user": {
+                  "result": {
+                    "timeline": {
+                      "instructions": [
+                        {
+                          "type": "TimelineReplaceEntry",
+                          "entry": {
+                            "entryId": "tweet-9001",
+                            "content": {
+                              "entryType": "TimelineTimelineItem",
+                              "itemContent": {
+                                "tweet_results": {
+                                  "result": {
+                                    "rest_id": "9001",
+                                    "core": {
+                                      "user_results": {
+                                        "result": {
+                                          "rest_id": "42",
+                                          "legacy": {
+                                            "screen_name": "tester",
+                                            "name": "Tester"
+                                          }
+                                        }
+                                      }
+                                    },
+                                    "legacy": {
+                                      "full_text": "Replace entry reply test",
+                                      "created_at": "Mon Dec 28 10:00:00 +0000 2026"
+                                    }
+                                  }
+                                }
+                              }
+                            }
+                          }
+                        }
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+        """.trimIndent()
+        val page = com.bennybar.luli_for_reddit.data.XGraphqlParser.parseTimelinePage(sample)
+        assertEquals(1, page.tweets.size)
+        assertEquals("9001", page.tweets.first().id)
+        assertEquals("Replace entry reply test", page.tweets.first().text)
+    }
 }

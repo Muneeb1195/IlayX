@@ -34,12 +34,13 @@ data class XDomSnapshot(
     val ondemandUrl: String,
 )
 
-/** Live GraphQL operation hash + optional features & HTTP method captured from real `x.com` traffic. */
+/** Live GraphQL operation hash + optional features, fieldToggles & HTTP method captured from real `x.com` traffic. */
 data class CapturedXOperation(
     val operationName: String,
     val queryId: String,
     val featuresJson: String? = null,
     val httpMethod: String? = null,
+    val fieldTogglesJson: String? = null,
 )
 
 /**
@@ -165,6 +166,60 @@ class XHiddenBrowser(private val appContext: Context) {
         return capturedOps[operationName]
     }
 
+    /**
+     * Loads [pageUrl] inside the authenticated headless WebView with a `fetch`/`XMLHttpRequest`
+     * interceptor injected on `onPageStarted` & `onPageFinished`, then returns the exact live
+     * JSON response body that `x.com`'s own web app receives for [operationName].
+     */
+    suspend fun captureGraphqlResponse(
+        operationName: String,
+        pageUrl: String,
+        cookieHeader: String?,
+        timeoutMs: Long = 14_000L,
+    ): String? = mutex.withLock {
+        if (!cookieHeader.isNullOrBlank()) {
+            WebSessionCookies.loadIntoWebView(cookieHeader)
+        }
+        activeConsumers.incrementAndGet()
+        try {
+            waitForMainIdle()
+            withTimeoutOrNull(timeoutMs) {
+                val view = ensureWebView()
+                val loaded = CompletableDeferred<Unit>()
+                withContext(Dispatchers.Main) {
+                    if (paused) {
+                        view.onResume()
+                        paused = false
+                    }
+                    view.webViewClient = buildClient(
+                        onStarted = { injectResponseHook(it) },
+                        onFinished = {
+                            injectResponseHook(view)
+                            if (!loaded.isCompleted) loaded.complete(Unit)
+                        },
+                    )
+                    view.loadUrl(pageUrl)
+                }
+                val deadline = System.currentTimeMillis() + (timeoutMs - 600L).coerceAtLeast(3_000L)
+                while (System.currentTimeMillis() < deadline) {
+                    val captured = readCapturedResponse(view, operationName)
+                    if (!captured.isNullOrBlank() && captured.length > 40) {
+                        return@withTimeoutOrNull captured
+                    }
+                    delay(350L)
+                }
+                null
+            }
+        } catch (t: Throwable) {
+            Log.w(TAG, "Hidden browser response capture failed for $operationName: ${t.message}")
+            null
+        } finally {
+            if (activeConsumers.decrementAndGet() <= 0) {
+                pauseIdleWebView()
+            }
+        }
+    }
+
     /** Tears down the offscreen WebView (e.g., on sign-out). */
     suspend fun destroy() = withContext(Dispatchers.Main) {
         val current = webView
@@ -203,15 +258,23 @@ class XHiddenBrowser(private val appContext: Context) {
         view
     }
 
-    private fun buildClient(onFinished: () -> Unit): WebViewClient = object : WebViewClient() {
+    private fun buildClient(
+        onStarted: ((WebView?) -> Unit)? = null,
+        onFinished: () -> Unit,
+    ): WebViewClient = object : WebViewClient() {
+        override fun onPageStarted(view: WebView?, url: String?, favicon: android.graphics.Bitmap?) {
+            onStarted?.invoke(view)
+        }
+
         override fun shouldInterceptRequest(view: WebView?, request: WebResourceRequest?): WebResourceResponse? {
             val url = request?.url?.toString() ?: return null
-            // Sniff live GraphQL operation hashes + features from real X web traffic
+            // Sniff live GraphQL operation hashes + features + fieldToggles from real X web traffic
             val match = gqlPathRegex.find(url)
             if (match != null) {
                 val queryId = match.groupValues[1]
                 val opName = match.groupValues[2]
                 val features = extractQueryParam(url, "features")
+                val fieldToggles = extractQueryParam(url, "fieldToggles")
                 val method = request.method?.uppercase()
                 if (queryId.isNotBlank() && opName.isNotBlank()) {
                     capturedOps[opName] = CapturedXOperation(
@@ -219,6 +282,7 @@ class XHiddenBrowser(private val appContext: Context) {
                         queryId = queryId,
                         featuresJson = features,
                         httpMethod = method,
+                        fieldTogglesJson = fieldToggles,
                     )
                 }
             }
@@ -257,6 +321,27 @@ class XHiddenBrowser(private val appContext: Context) {
             XWebViewSupport.destroyWebViewSafely(view)
             onFinished()
             return true
+        }
+    }
+
+    private fun injectResponseHook(view: WebView?) {
+        runCatching { view?.evaluateJavascript(RESPONSE_HOOK_JS, null) }
+    }
+
+    private suspend fun readCapturedResponse(view: WebView, operationName: String): String? = withTimeoutOrNull(1_500L) {
+        withContext(Dispatchers.Main) {
+            val deferred = CompletableDeferred<String?>()
+            val safeOp = operationName.replace(Regex("[^A-Za-z0-9_]"), "")
+            val js = "(function(){try{return (window.__ilayCaptured&&window.__ilayCaptured['$safeOp'])||null;}catch(e){return null;}})();"
+            view.evaluateJavascript(js) { result ->
+                if (!deferred.isCompleted) deferred.complete(result)
+            }
+            val raw = deferred.await() ?: return@withContext null
+            if (raw.isBlank() || raw == "null") return@withContext null
+            runCatching {
+                if (raw.startsWith("\"")) JSONObject("""{"v":$raw}""").getString("v")
+                else raw
+            }.getOrNull()
         }
     }
 
@@ -323,6 +408,60 @@ class XHiddenBrowser(private val appContext: Context) {
 
     companion object {
         private const val TAG = "XHiddenBrowser"
+
+        private val RESPONSE_HOOK_JS = """
+            (function() {
+              try {
+                if (window.__ilayHooked) return;
+                window.__ilayHooked = true;
+                window.__ilayCaptured = window.__ilayCaptured || {};
+                var re = /\/i\/api\/graphql\/[A-Za-z0-9_-]+\/([A-Za-z0-9_]+)/;
+                if (window.fetch) {
+                  var origFetch = window.fetch;
+                  window.fetch = function() {
+                    var arg = arguments[0];
+                    var url = (typeof arg === 'string') ? arg : (arg && arg.url ? arg.url : '');
+                    var p = origFetch.apply(this, arguments);
+                    var m = url ? url.match(re) : null;
+                    if (m && m[1]) {
+                      var op = m[1];
+                      p.then(function(resp) {
+                        if (resp && resp.ok && resp.clone) {
+                          resp.clone().text().then(function(txt) {
+                            if (txt && txt.length > 20) window.__ilayCaptured[op] = txt;
+                          }).catch(function(){});
+                        }
+                      }).catch(function(){});
+                    }
+                    return p;
+                  };
+                }
+                if (window.XMLHttpRequest) {
+                  var origOpen = XMLHttpRequest.prototype.open;
+                  var origSend = XMLHttpRequest.prototype.send;
+                  XMLHttpRequest.prototype.open = function(method, url) {
+                    this.__ilayUrl = (typeof url === 'string') ? url : '';
+                    return origOpen.apply(this, arguments);
+                  };
+                  XMLHttpRequest.prototype.send = function() {
+                    var self = this;
+                    var m = self.__ilayUrl ? self.__ilayUrl.match(re) : null;
+                    if (m && m[1]) {
+                      var op = m[1];
+                      self.addEventListener('load', function() {
+                        try {
+                          if (self.status >= 200 && self.status < 300 && self.responseText && self.responseText.length > 20) {
+                            window.__ilayCaptured[op] = self.responseText;
+                          }
+                        } catch (e) {}
+                      });
+                    }
+                    return origSend.apply(this, arguments);
+                  };
+                }
+              } catch (e) {}
+            })();
+        """.trimIndent()
 
         private val DOM_EXTRACT_JS = """
             (function() {
