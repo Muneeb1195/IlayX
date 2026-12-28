@@ -1,7 +1,9 @@
 package com.bennybar.luli_for_reddit.feature.auth
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
@@ -13,93 +15,121 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Login
+import androidx.compose.material.icons.rounded.Key
+import androidx.compose.material.icons.rounded.Security
+import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.bennybar.luli_for_reddit.app
 import com.bennybar.luli_for_reddit.core.AppIcon
-import com.bennybar.luli_for_reddit.ui.AppIconPreview
 import com.bennybar.luli_for_reddit.nav.LocalNavigator
 import com.bennybar.luli_for_reddit.nav.Route
+import com.bennybar.luli_for_reddit.ui.AppIconPreview
 
 /**
- * The first-run flow: the user signs in through the website. Reddit stopped issuing
- * API keys and is ending them in 2027, so new sign-ins no longer take one, and
- * browsing without an account (an app-only token from a saved Client ID) isn't
- * offered any more: from January 12, 2027 Reddit refuses those. Accounts already
- * signed in with a key, and sessions already browsing without one, keep working
- * until then. The root navigates on its own once a session exists.
+ * First-run Bloom Material 3 sign-in screen for Ilay for X.
+ * Supports direct in-app X web sign-in or importing existing session cookies.
  */
 @Composable
 fun LoginScreen() {
     val nav = LocalNavigator.current
     val cs = MaterialTheme.colorScheme
 
-    // Website-session login (no API key): a Reddit login page inside Ilay,
-    // which stores the session itself. Its caveat is shown in the panel.
-    fun webLogin() {
-        nav.push(Route.WebLogin())
-    }
-
     Column(
-        Modifier
+        modifier = Modifier
             .fillMaxSize()
             .background(cs.surface)
             .imePadding()
             .verticalScroll(rememberScrollState())
             .statusBarsPadding()
             .navigationBarsPadding()
-            .padding(start = 24.dp, end = 24.dp, top = 32.dp, bottom = 32.dp),
+            .padding(horizontal = 24.dp, vertical = 32.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        // Brand
-        AppIconPreview(AppIcon.parse(app.settings.value.appIcon), 72.dp)
-        Spacer(Modifier.height(20.dp))
-        Text("Ilay for Reddit", style = MaterialTheme.typography.headlineMedium.copy(fontWeight = FontWeight.ExtraBold))
-        Spacer(Modifier.height(8.dp))
-        Text(
-            "Sign in with your Reddit account.",
-            style = MaterialTheme.typography.bodyMedium,
-            color = cs.onSurfaceVariant,
-        )
-        Spacer(Modifier.height(24.dp))
+        Column(Modifier.fillMaxWidth().widthIn(max = 560.dp)) {
+            AppIconPreview(AppIcon.parse(app.settings.value.appIcon), 76.dp)
+            Spacer(Modifier.height(20.dp))
+            Text(
+                "Ilay for X",
+                style = MaterialTheme.typography.headlineMedium.copy(fontWeight = FontWeight.ExtraBold),
+            )
+            Spacer(Modifier.height(8.dp))
+            Text(
+                "A fast, clean Material 3 client that talks directly to X with zero third-party proxies.",
+                style = MaterialTheme.typography.bodyMedium,
+                color = cs.onSurfaceVariant,
+            )
+            Spacer(Modifier.height(24.dp))
 
-        BloomCard(Modifier.fillMaxWidth()) {
-            Column(Modifier.padding(20.dp)) {
-                Text("Sign in on reddit.com", style = MaterialTheme.typography.titleMedium)
-                Spacer(Modifier.height(6.dp))
-                Text(
-                    "Reddit's own sign-in page opens inside Ilay. No API key needed, and your password " +
-                        "goes only to Reddit.",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = cs.onSurfaceVariant,
-                )
-                Spacer(Modifier.height(12.dp))
-                Text(
-                    "This uses the website rather than Reddit's official API. It can stop working if Reddit " +
-                        "changes its site, and Reddit could treat it as against its usage policy.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = cs.onSurfaceVariant,
-                )
+            BloomCard(Modifier.fillMaxWidth()) {
+                Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        Icon(Icons.Rounded.Security, contentDescription = null, tint = cs.primary)
+                        Column {
+                            Text("Direct X Web Session", style = MaterialTheme.typography.titleMedium)
+                            Text(
+                                "Sign in directly on x.com inside Ilay. Your password only goes to X, and session cookies are encrypted in Android Keystore.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = cs.onSurfaceVariant,
+                            )
+                        }
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        Icon(Icons.Rounded.Speed, contentDescription = null, tint = cs.primary)
+                        Column {
+                            Text("Self-Healing Protocol", style = MaterialTheme.typography.titleMedium)
+                            Text(
+                                "Fast native GraphQL feeds, threads, X Articles, Lists, Communities, DMs, Daily Digest, and AI summaries with automatic endpoint refresh.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = cs.onSurfaceVariant,
+                            )
+                        }
+                    }
+                }
             }
-        }
-        Spacer(Modifier.height(24.dp))
-        Button(
-            onClick = ::webLogin,
-            modifier = Modifier.fillMaxWidth().defaultMinSize(minHeight = 52.dp),
-        ) {
-            Icon(Icons.AutoMirrored.Rounded.Login, null, Modifier.size(18.dp))
-            Spacer(Modifier.width(8.dp))
-            Text("Sign in with Reddit", fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+
+            Spacer(Modifier.height(24.dp))
+
+            Button(
+                onClick = { nav.push(Route.WebLogin(clearFirst = false, startOnImport = false)) },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .defaultMinSize(minHeight = 54.dp)
+                    .testTag("sign_in_x_button"),
+            ) {
+                Icon(Icons.AutoMirrored.Rounded.Login, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(8.dp))
+                Text("Sign in with X", fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+            }
+
+            Spacer(Modifier.height(12.dp))
+
+            OutlinedButton(
+                onClick = { nav.push(Route.WebLogin(clearFirst = false, startOnImport = true)) },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .defaultMinSize(minHeight = 52.dp)
+                    .testTag("import_cookies_button"),
+            ) {
+                Icon(Icons.Rounded.Key, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(8.dp))
+                Text("Import Session Cookies", fontSize = 15.sp, fontWeight = FontWeight.Medium)
+            }
         }
     }
 }

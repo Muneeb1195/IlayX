@@ -154,8 +154,6 @@ fun FeedFab(
         HomeFab.SEARCH -> SearchIcon to onSearch
         HomeFab.SCROLL_TOP -> Icons.Rounded.VerticalAlignTop to onTop
         HomeFab.REFRESH -> Icons.Rounded.Refresh to onRefresh
-        HomeFab.HIDE_READ -> Icons.Outlined.VisibilityOff to onHideRead
-        HomeFab.BROWSE_MEDIA -> Icons.Rounded.VideoLibrary to onBrowseMedia
     }
     if (hideOnScroll) {
         // Gone while scrolling down, back whole on the way up (#301), as Material's FABs hide.

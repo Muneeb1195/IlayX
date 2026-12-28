@@ -8,117 +8,151 @@ import com.bennybar.luli_for_reddit.nav.Route
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.Request
-
-/** True for reddit.com / *.reddit.com / redd.it / *.redd.it (media) hosts. */
-fun isRedditHost(host: String?): Boolean {
-    val h = host?.lowercase() ?: return false
-    return h == "redd.it" || h.endsWith(".redd.it") || h == "reddit.com" || h.endsWith(".reddit.com")
-}
+import java.net.URI
 
 /**
- * The first reddit.com / redd.it link in shared text. Apps share a post as
- * the bare URL or as "title https://…", sometimes with trailing punctuation.
+ * Pure JVM + Android deep-link parser for X links.
+ * Handles `x.com`, `twitter.com`, `mobile.x.com`, `t.co`, and locally extracts tweet IDs
+ * from `fxtwitter.com` / `fixupx.com` / `vxtwitter.com` links without making any third-party API calls.
  */
-fun redditUrlInText(text: String?): String? =
-    Regex("""https?://[^\s<>"]+""").findAll(text ?: return null)
-        .map { it.value.trimEnd('.', ',', ')', '!', '?') }
-        .firstOrNull { isRedditHost(runCatching { java.net.URI(it).host }.getOrNull()) }
+object XDeepLinks {
+    private val X_HOSTS = setOf(
+        "x.com", "www.x.com", "mobile.x.com",
+        "twitter.com", "www.twitter.com", "mobile.twitter.com",
+        "fxtwitter.com", "www.fxtwitter.com",
+        "fixupx.com", "www.fixupx.com",
+        "vxtwitter.com", "www.vxtwitter.com",
+        "t.co",
+    )
 
-/**
- * A VIEW intent for [uri] outside Ilay. When Ilay is set to open Reddit links
- * by default, a plain VIEW of a reddit.com / redd.it URL would land straight
- * back in Ilay, so those go to the default web browser explicitly.
- */
-fun externalViewIntent(context: Context, uri: Uri): Intent {
-    val intent = Intent(Intent.ACTION_VIEW, uri).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-    if (!isRedditHost(uri.host)) return intent
-    val pm = context.packageManager
-    val probe = Intent(Intent.ACTION_VIEW, Uri.parse("https://example.com"))
-    val browser = pm.resolveActivity(probe, 0)?.activityInfo?.packageName?.takeIf { it != context.packageName && it != "android" }
-        ?: pm.queryIntentActivities(probe, 0).map { it.activityInfo.packageName }.firstOrNull { it != context.packageName }
-    browser?.let(intent::setPackage)
-    return intent
+    private val RESERVED_PATHS = setOf(
+        "home", "explore", "notifications", "messages", "settings",
+        "search", "i", "compose", "login", "signup", "hashtag", "intent",
+    )
+
+    fun isXHost(host: String?): Boolean {
+        val h = host?.lowercase()?.trim() ?: return false
+        return h in X_HOSTS || h.endsWith(".x.com") || h.endsWith(".twitter.com")
+    }
+
+    fun isTcoShortLink(url: String?): Boolean {
+        val host = runCatching { URI(url ?: return false).host?.lowercase() }.getOrNull()
+        return host == "t.co"
+    }
+
+    /** Extracts the first X/Twitter URL from shared plain text. */
+    fun xUrlInText(text: String?): String? =
+        Regex("""https?://[^\s<>"]+""").findAll(text ?: return null)
+            .map { it.value.trimEnd('.', ',', ')', '!', '?') }
+            .firstOrNull { isXHost(runCatching { URI(it).host }.getOrNull()) }
+
+    /** Pure JVM route resolver from a raw URL string (unit-testable without android.net.Uri). */
+    fun routeForUrlString(rawUrl: String): Route? {
+        val uri = runCatching { URI(rawUrl.trim()) }.getOrNull() ?: return null
+        val host = uri.host?.lowercase() ?: return null
+        if (!isXHost(host) || host == "t.co") return null
+
+        val segs = (uri.path ?: "").split('/').filter { it.isNotBlank() }
+        if (segs.isEmpty()) return Route.Home
+
+        // Tweet status: /{handle}/status/{tweetId} or /i/status/{tweetId} or /i/web/status/{tweetId}
+        val statusIdx = segs.indexOfFirst { it.equals("status", ignoreCase = true) || it.equals("statuses", ignoreCase = true) }
+        if (statusIdx >= 0 && statusIdx + 1 < segs.size) {
+            val tweetId = segs[statusIdx + 1].takeWhile(Char::isDigit)
+            if (tweetId.isNotBlank()) {
+                val handle = if (statusIdx >= 1 && segs[0] != "i") segs[0] else ""
+                return Route.Thread(tweetId = tweetId, authorHandle = handle)
+            }
+        }
+
+        // X List: /i/lists/{listId}
+        if (segs.size >= 3 && segs[0] == "i" && segs[1] == "lists") {
+            val listId = segs[2].takeWhile(Char::isDigit)
+            if (listId.isNotBlank()) return Route.ListFeed(listId = listId, listName = "List")
+        }
+
+        // X Community: /i/communities/{communityId}
+        if (segs.size >= 3 && segs[0] == "i" && segs[1] == "communities") {
+            val cid = segs[2].takeWhile(Char::isDigit)
+            if (cid.isNotBlank()) return Route.CommunityFeed(communityId = cid, communityName = "Community")
+        }
+
+        // Search: /search?q=...
+        if (segs[0].equals("search", ignoreCase = true)) {
+            val q = extractQueryParam(uri.rawQuery, "q").orEmpty()
+            return Route.Search(query = q)
+        }
+
+        // Hashtag: /hashtag/{tag}
+        if (segs.size >= 2 && segs[0].equals("hashtag", ignoreCase = true)) {
+            return Route.Search(query = "#${segs[1]}")
+        }
+
+        // Messages / Notifications / Bookmarks
+        if (segs[0].equals("messages", ignoreCase = true)) return Route.Inbox(initialTab = 3)
+        if (segs[0].equals("notifications", ignoreCase = true)) return Route.Inbox(initialTab = 0)
+        if (segs.size >= 2 && segs[0] == "i" && segs[1] == "bookmarks") return Route.Bookmarks
+
+        // Profile: /{handle}
+        val first = segs[0]
+        if (first.lowercase() !in RESERVED_PATHS && first.matches(Regex("""^[A-Za-z0-9_]{1,15}$"""))) {
+            return Route.User(handle = first)
+        }
+        return null
+    }
+
+    private fun extractQueryParam(rawQuery: String?, key: String): String? {
+        if (rawQuery.isNullOrBlank()) return null
+        for (pair in rawQuery.split('&')) {
+            val eq = pair.indexOf('=')
+            if (eq <= 0) continue
+            if (pair.substring(0, eq) == key) {
+                return runCatching { java.net.URLDecoder.decode(pair.substring(eq + 1), "UTF-8") }.getOrNull()
+            }
+        }
+        return null
+    }
 }
 
-/** Reddit's media hosts (i.redd.it, v.redd.it, preview.redd.it…): open in the image / video viewer. */
-fun isRedditMediaHost(host: String?): Boolean = host?.lowercase()?.endsWith(".redd.it") == true
+fun isXHost(host: String?): Boolean = XDeepLinks.isXHost(host)
 
-/** A share link (`reddit.com/r/<sub>/s/<code>`, or `/u/<name>/s/<code>` for a custom feed): it only redirects to the real post / comment / feed URL. */
-fun isShareLink(uri: Uri): Boolean {
-    if (!isRedditHost(uri.host)) return false
-    val s = uri.pathSegments.filter { it.isNotEmpty() }
-    return s.size >= 4 && (s[0] == "r" || s[0] == "u" || s[0] == "user") && s[2] == "s"
-}
+fun isTcoLink(uri: Uri): Boolean = XDeepLinks.isTcoShortLink(uri.toString())
 
-/** Follows a [isShareLink] URL's redirects (up to 3) to the link it stands for; null if it can't. */
-suspend fun resolveShareLink(uri: Uri): Uri? = withContext(Dispatchers.IO) {
+fun isTcoLink(url: String?): Boolean = XDeepLinks.isTcoShortLink(url)
+
+fun xUrlInText(text: String?): String? = XDeepLinks.xUrlInText(text)
+
+fun routeForXUrl(uri: Uri): Route? = XDeepLinks.routeForUrlString(uri.toString())
+
+/** Resolves a `t.co` short link redirect target without fetching its full page body. */
+suspend fun resolveTcoLink(uri: Uri): Uri? = resolveShortLink(uri)
+
+suspend fun resolveShortLink(uri: Uri): Uri? = withContext(Dispatchers.IO) {
+    if (!XDeepLinks.isTcoShortLink(uri.toString())) return@withContext uri
     val client = Http.client.newBuilder().followRedirects(false).followSslRedirects(false).build()
     var url = uri.toString()
-    fun location(head: Boolean): String? = runCatching {
-        val req = Request.Builder().url(url).header("User-Agent", RedditConstants.WEB_USER_AGENT)
-            .apply { if (head) head() }.build()
-        client.newCall(req).execute().use { it.header("location") }
-    }.getOrNull()
     repeat(3) {
-        // HEAD first (no body); some servers only redirect a GET.
-        val next = location(head = true) ?: location(head = false) ?: return@withContext null
-        val target = if (next.startsWith("/")) "https://www.reddit.com$next" else next
-        val u = Uri.parse(target)
-        if (!isShareLink(u)) return@withContext u
-        url = target
+        val next = runCatching {
+            val req = Request.Builder().url(url).header("User-Agent", XConstants.WEB_USER_AGENT).head().build()
+            client.newCall(req).execute().use { it.header("location") }
+        }.getOrNull() ?: return@withContext null
+        val parsed = Uri.parse(next)
+        if (!XDeepLinks.isTcoShortLink(next)) return@withContext parsed
+        url = next
     }
     null
 }
 
-/**
- * The in-app post a link to a Reddit post opens — a permalink, relative
- * (`/r/…/comments/…`, `/user/…/comments/…`, a crosspost's own url) or on
- * reddit.com, or a redd.it short link — or null for any other link.
- */
-fun redditPostRoute(url: String): Route.Post? =
-    routeForRedditUrl(Uri.parse(if (url.startsWith("/")) "https://www.reddit.com$url" else url)) as? Route.Post
-
-/** Maps a reddit.com / redd.it URL to an in-app route, or null if unsupported. */
-fun routeForRedditUrl(uri: Uri): Route? {
-    val host = uri.host?.lowercase() ?: return null
-    val segs = uri.pathSegments.filter { it.isNotEmpty() }
-
-    // Short links: redd.it/<postId>
-    if (host == "redd.it") return segs.firstOrNull()?.let { Route.Post("_", it) }
-    if (!(host == "reddit.com" || host.endsWith(".reddit.com"))) return null
-
-    // Comment / post permalinks: /r/<sub>/comments/<id>/<slug>/<commentId> or
-    // /comments/<id>. A segment after the title slug is a focused comment.
-    val ci = segs.indexOf("comments")
-    if (ci != -1 && ci + 1 < segs.size) {
-        val id = segs[ci + 1]
-        val sub = if (ci >= 2 && segs[ci - 2] == "r") segs[ci - 1] else "_"
-        val commentId = if (segs.size > ci + 3) segs[ci + 3] else null
-        return Route.Post(sub, id, focusCommentId = commentId)
-    }
-
-    // Gallery: /gallery/<id> is the post itself.
-    if (segs.size >= 2 && segs[0] == "gallery") return Route.Post("_", segs[1])
-    // A share link must be resolved first (resolveShareLink): /r/<sub>/s/<code>
-    // is a post, not the subreddit; /u/<name>/s/<code> a custom feed, not the user.
-    if (segs.size >= 4 && (segs[0] == "r" || segs[0] == "u" || segs[0] == "user") && segs[2] == "s") return null
-
-    // Search: /search?q=… or /r/<sub>/search?q=…
-    if (segs.lastOrNull() == "search" && (segs.size == 1 || segs.size == 3 && segs[0] == "r")) {
-        val q = uri.getQueryParameter("q")
-        if (!q.isNullOrBlank()) return Route.Search(subreddit = segs.getOrNull(1), query = q)
-        if (segs.size == 1) return null
-    }
-    // A community's pages Ilay has no screen for: the caller opens them on the web.
-    if (segs.size >= 3 && segs[0] == "r" && segs[2] in setOf("wiki", "w", "about", "submit")) return null
-
-    // Multireddit: /user/<name>/m/<multi>
-    if (segs.size >= 4 && (segs[0] == "user" || segs[0] == "u") && segs[2] == "m") {
-        return Route.Multireddit(segs[1], segs[3])
-    }
-    // User: /u/<name> or /user/<name>
-    if (segs.size >= 2 && (segs[0] == "u" || segs[0] == "user")) return Route.User(segs[1])
-    // Subreddit: /r/<sub>
-    if (segs.size >= 2 && segs[0] == "r") return Route.Subreddit(segs[1])
-    return null
+/** Opens [uri] in the system browser, explicitly avoiding routing back into Ilay for X links. */
+fun externalViewIntent(context: Context, uri: Uri): Intent {
+    val intent = Intent(Intent.ACTION_VIEW, uri).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    if (!isXHost(uri.host)) return intent
+    val pm = context.packageManager
+    val probe = Intent(Intent.ACTION_VIEW, Uri.parse("https://example.com"))
+    val browser = pm.resolveActivity(probe, 0)?.activityInfo?.packageName
+        ?.takeIf { it != context.packageName && it != "android" }
+        ?: pm.queryIntentActivities(probe, 0).map { it.activityInfo.packageName }
+            .firstOrNull { it != context.packageName }
+    browser?.let(intent::setPackage)
+    return intent
 }

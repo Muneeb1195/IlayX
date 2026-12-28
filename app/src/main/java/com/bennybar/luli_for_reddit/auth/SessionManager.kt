@@ -1,8 +1,11 @@
 package com.bennybar.luli_for_reddit.auth
 
-import com.bennybar.luli_for_reddit.core.net.clearWebSessionCookies
+import com.bennybar.luli_for_reddit.core.net.WebSessionCookies
+import com.bennybar.luli_for_reddit.core.net.XClient
+import com.bennybar.luli_for_reddit.core.net.XHiddenBrowser
 import com.bennybar.luli_for_reddit.core.storage.Prefs
 import com.bennybar.luli_for_reddit.core.storage.SecureStore
+import com.bennybar.luli_for_reddit.core.storage.XAccountSession
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -11,14 +14,17 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
-/** The signed-in session. */
+/** The signed-in X session. */
 data class AuthSession(
-    val username: String, // "" when [anonymous]
-    /** Browsing without an account (app-only token): read-only. */
-    val anonymous: Boolean = false,
+    val account: XAccountSession,
 ) {
-    /** Identity for "did the account change?" checks (anonymous is its own identity). */
-    val identity: String get() = if (anonymous) "\u0000anon" else username
+    val username: String get() = account.handle
+    val handle: String get() = account.handle
+    val userId: String get() = account.userId
+    val displayName: String get() = account.displayName
+    val avatarUrl: String get() = account.avatarUrl
+    val anonymous: Boolean get() = false
+    val identity: String get() = account.handle.lowercase()
 }
 
 sealed interface SessionState {
@@ -28,43 +34,58 @@ sealed interface SessionState {
 }
 
 /**
- * Owns the auth state (the Kotlin counterpart of Flutter's AuthController):
- * restores the session from secure storage, logs in/out, adds and switches
- * accounts.
+ * Owns the active X authentication state, multi-account switching, Keystore cold-start retry,
+ * and synchronization with [XClient] and [WebSessionCookies].
  */
 class SessionManager(
     private val store: SecureStore,
     private val repo: AuthRepository,
+    private val xClient: XClient,
+    private val hiddenBrowser: XHiddenBrowser,
     private val prefs: Prefs,
     private val scope: CoroutineScope,
 ) {
     private val _state = MutableStateFlow<SessionState>(SessionState.Loading)
     val state: StateFlow<SessionState> = _state
+
+    private val _accountsVersion = MutableStateFlow(0)
+    val accountsVersion: StateFlow<Int> = _accountsVersion
+
+    @Volatile private var cachedAccounts: List<XAccountSession> = emptyList()
+
     private val lock = Mutex()
 
     val session: AuthSession? get() = (_state.value as? SessionState.LoggedIn)?.session
     val username: String get() = session?.username ?: ""
+    val handle: String get() = username
+    val account: XAccountSession? get() = session?.account
+    val isSignedIn: Boolean get() = session != null
 
-    /**
-     * Durable "an account exists on this device" flag, kept in plain prefs so
-     * the UI can tell a real logout from a transient keystore read failure
-     * (which must not bounce the user to the login screen).
-     */
     val hasAccount: Boolean get() = prefs.getBool(HAS_ACCOUNT) ?: false
-
     private fun setHasAccount(v: Boolean) = prefs.setBool(HAS_ACCOUNT, v)
 
-    /** Re-reads the session from storage (cold start, and on every resume). */
-    fun reload() {
-        scope.launch { lock.withLock { _state.value = load() } }
+    private suspend fun refreshSavedAccountsCache() {
+        cachedAccounts = runCatching { store.accounts() }.getOrDefault(emptyList())
     }
 
-    /**
-     * The keystore can transiently return null (not just throw) on a cold
-     * start or resume, which used to bounce a signed-in user to the login
-     * screen. Retry the critical reads (3 × 150ms), as the Flutter build did.
-     */
-    private suspend fun readRetry(read: suspend () -> String?): String? {
+    fun savedAccounts(): List<XAccountSession> = cachedAccounts
+
+    fun reload() {
+        scope.launch {
+            lock.withLock {
+                val next = load()
+                refreshSavedAccountsCache()
+                _state.value = next
+                val acct = (next as? SessionState.LoggedIn)?.session?.account
+                xClient.setActiveAccount(acct)
+                if (acct != null) {
+                    xClient.registry.scheduleBackgroundRefresh(acct.cookieHeader)
+                }
+            }
+        }
+    }
+
+    private suspend fun <T> readRetry(read: suspend () -> T?): T? {
         repeat(3) {
             runCatching { read() }.getOrNull()?.let { return it }
             delay(150)
@@ -73,112 +94,113 @@ class SessionManager(
     }
 
     private suspend fun load(): SessionState {
-        val out = SessionState.LoggedOut
-        try {
-            if (store.authMode() == "anon") {
-                if (readRetry { store.clientId() } == null) return out
-                setHasAccount(true)
-                return SessionState.LoggedIn(AuthSession("", anonymous = true))
-            }
-            val username = readRetry { store.username() }
-            if (username == null) {
-                // If the store reads fine and simply holds no account (e.g.
-                // restored onto a new phone, where it isn't backed up), clear
-                // the flag so the login screen shows instead of an empty Home.
+        return try {
+            val active = readRetry { store.activeAccount() }
+            if (active == null) {
                 try {
-                    if (!store.hasUsername()) setHasAccount(false)
-                } catch (_: Exception) { /* still unreadable: treat as transient */ }
-                return out
-            }
-            if (store.authMode() == "web") {
-                val cookie = readRetry { store.webCookie() } ?: return out
-                if (username !in store.accounts()) store.upsertWebAccount(username, cookie, store.webModhash())
+                    if (!store.hasActiveAccount()) setHasAccount(false)
+                } catch (_: Exception) { /* transient keystore error */ }
+                SessionState.LoggedOut
+            } else {
                 setHasAccount(true)
-                return SessionState.LoggedIn(AuthSession(username))
+                SessionState.LoggedIn(AuthSession(active))
             }
-            // OAuth (default).
-            val refresh = readRetry { store.refreshToken() }
-            val token = store.accessToken()
-            if (token == null && refresh == null) return out
-            // Migrate pre-multi-account installs: ensure the current user is in the map.
-            if (refresh != null && username !in store.accounts()) store.upsertAccount(username, refresh)
-            setHasAccount(true)
-            return SessionState.LoggedIn(AuthSession(username))
         } catch (_: Exception) {
-            return out
+            SessionState.LoggedOut
         }
     }
 
-    /** Website-session login (no API key). [cookie] is captured by the WebView. */
-    suspend fun loginWithWebSession(cookie: String) {
-        val (username, modhash) = repo.completeWebLogin(cookie)
+    suspend fun loginWithWebSession(cookieHeader: String): XAccountSession {
+        val verified = repo.completeWebLogin(cookieHeader)
         lock.withLock {
-            store.upsertWebAccount(username, cookie, modhash)
-            repo.forgetRefresh()
+            xClient.setActiveAccount(verified)
+            WebSessionCookies.loadIntoWebView(verified.cookieHeader)
             setHasAccount(true)
-            _state.value = SessionState.LoggedIn(AuthSession(username))
-            // The account signed in with an API key can sign in here too: its entry
-            // (by username) becomes the website one, and the session state stays the
-            // same, so this is what tells the client and screens its login changed.
+            refreshSavedAccountsCache()
+            _state.value = SessionState.LoggedIn(AuthSession(verified))
             _accountsVersion.value++
+            xClient.registry.scheduleBackgroundRefresh(verified.cookieHeader)
+        }
+        return verified
+    }
+
+    suspend fun importCookies(rawHeader: String, authToken: String = "", ct0: String = ""): XAccountSession {
+        val normalized = WebSessionCookies.normalizeImportedCookies(rawHeader, authToken, ct0)
+        return loginWithWebSession(normalized)
+    }
+
+    suspend fun updateCurrentCookiesFromWebView() {
+        val current = account ?: return
+        val jarCookies = WebSessionCookies.readWebViewCookies()
+        if (jarCookies.isBlank()) return
+        val jarAuth = WebSessionCookies.cookieValue(jarCookies, "auth_token")
+        val jarCt0 = WebSessionCookies.cookieValue(jarCookies, "ct0")
+        if (jarAuth.isNullOrBlank() || jarCt0.isNullOrBlank()) return
+        lock.withLock {
+            val updated = current.copy(cookieHeader = jarCookies, authToken = jarAuth, ct0 = jarCt0)
+            store.updateAccountCookie(current.handle, jarCookies)
+            refreshSavedAccountsCache()
+            xClient.setActiveAccount(updated)
+            _state.value = SessionState.LoggedIn(AuthSession(updated))
         }
     }
 
-    // Account changes hold [lock], like reload(): a resume's reload reading the
-    // old account mid-switch could otherwise publish it over the new one.
-    suspend fun switchAccount(username: String) = lock.withLock {
-        if (username == session?.username) return@withLock
-        if (!store.activateAccount(username)) return@withLock
-        repo.forgetRefresh()
-        _state.value = SessionState.LoggedIn(AuthSession(username))
+    suspend fun switchAccount(handle: String) = lock.withLock {
+        if (handle.equals(session?.username, ignoreCase = true)) return@withLock
+        val next = store.activateAccount(handle) ?: return@withLock
+        xClient.setActiveAccount(next)
+        WebSessionCookies.loadIntoWebView(next.cookieHeader)
+        refreshSavedAccountsCache()
+        _state.value = SessionState.LoggedIn(AuthSession(next))
+        _accountsVersion.value++
     }
 
-    /** Signs out one account; switches to another if any remain. */
-    suspend fun removeAccount(username: String) = lock.withLock {
-        store.removeAccountEntry(username)
-        if (username != session?.username) {
-            _state.value = _state.value // accounts list changed; screens re-query
+    suspend fun removeAccount(handle: String) = lock.withLock {
+        store.removeAccountEntry(handle)
+        if (!handle.equals(session?.username, ignoreCase = true)) {
+            refreshSavedAccountsCache()
             _accountsVersion.value++
             return@withLock
         }
         val remaining = store.accounts()
         if (remaining.isEmpty()) {
-            store.clearSession()
             store.clearAccounts()
-            clearWebSessionCookies()
+            WebSessionCookies.clearAll()
+            hiddenBrowser.destroy()
+            xClient.setActiveAccount(null)
             setHasAccount(false)
             _state.value = SessionState.LoggedOut
         } else {
-            store.activateAccount(remaining.first())
-            repo.forgetRefresh()
-            _state.value = SessionState.LoggedIn(AuthSession(remaining.first()))
+            val next = store.activateAccount(remaining.first().handle)
+            if (next != null) {
+                xClient.setActiveAccount(next)
+                WebSessionCookies.loadIntoWebView(next.cookieHeader)
+                _state.value = SessionState.LoggedIn(AuthSession(next))
+            } else {
+                xClient.setActiveAccount(null)
+                setHasAccount(false)
+                _state.value = SessionState.LoggedOut
+            }
         }
+        refreshSavedAccountsCache()
         _accountsVersion.value++
     }
 
-    /** Full sign-out of every account. */
     suspend fun logout() = lock.withLock {
-        store.clearSession()
         store.clearAccounts()
-        // The web view's too, or the sign-in page signs the same account back in.
-        clearWebSessionCookies()
-        repo.forgetRefresh()
+        WebSessionCookies.clearAll()
+        hiddenBrowser.destroy()
+        xClient.setActiveAccount(null)
         setHasAccount(false)
+        cachedAccounts = emptyList()
         _state.value = SessionState.LoggedOut
         _accountsVersion.value++
     }
 
-    private val _accountsVersion = MutableStateFlow(0)
-
-    /** Bumped when the stored account list changes. */
-    val accountsVersion: StateFlow<Int> = _accountsVersion
-
-    suspend fun accounts(): List<String> = runCatching { store.accounts() }.getOrDefault(emptyList())
-
-    /** 'oauth' (API key), 'web' (website session) or 'anon'. */
-    suspend fun authMode(): String = store.authMode()
+    suspend fun accounts(): List<String> = runCatching { store.accountHandles() }.getOrDefault(emptyList())
+    suspend fun accountSessions(): List<XAccountSession> = runCatching { store.accounts() }.getOrDefault(emptyList())
 
     companion object {
-        const val HAS_ACCOUNT = "has_account"
+        const val HAS_ACCOUNT = "has_x_account"
     }
 }

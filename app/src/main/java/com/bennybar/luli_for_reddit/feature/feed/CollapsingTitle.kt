@@ -3,7 +3,6 @@ package com.bennybar.luli_for_reddit.feature.feed
 import androidx.compose.animation.core.Spring
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.ui.input.nestedscroll.nestedScroll
-import com.bennybar.luli_for_reddit.settings.TopBarMode
 import androidx.compose.animation.core.animate
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
@@ -195,7 +194,7 @@ fun rememberCollapsingTitle(extra: Dp? = null, foldOffTop: Boolean = true, atTop
  */
 @Composable
 fun rememberPageHeader(listState: LazyListState): CollapsingTitle? {
-    val expandable = app.settings.state.collectAsStateWithLifecycle().value.topBarMode == TopBarMode.EXPANDABLE
+    val expandable = app.settings.state.collectAsStateWithLifecycle().value.headerHeight != HeaderHeight.FOLDED
     val header = rememberCollapsingTitle { listState.firstVisibleItemIndex == 0 && listState.firstVisibleItemScrollOffset == 0 }
     return header.takeIf { expandable }
 }

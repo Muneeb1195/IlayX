@@ -79,6 +79,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
 import coil3.compose.AsyncImage
+import com.bennybar.luli_for_reddit.app
 import com.bennybar.luli_for_reddit.feature.media.MediaSources
 import com.bennybar.luli_for_reddit.feature.media.mediaSource
 import com.bennybar.luli_for_reddit.feature.media.rememberPauseWhileScrolling
@@ -491,7 +492,7 @@ private fun MdText(s: AnnotatedString, ctx: MdContext, style: TextStyle, modifie
                     tapped -> onLink(href)
                     held -> {
                         haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                        com.bennybar.luli_for_reddit.feature.post.showLinkActionsSheet(href)
+                        app.navigatorOrNull?.showLinkActionsSheet(href)
                         // The rest of this press is the sheet's opening, not a tap on the link.
                         do {
                             val e = awaitPointerEvent(PointerEventPass.Initial)

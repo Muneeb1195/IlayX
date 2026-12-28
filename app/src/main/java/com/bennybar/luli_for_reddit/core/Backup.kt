@@ -4,6 +4,7 @@ import com.bennybar.luli_for_reddit.auth.SessionManager
 import com.bennybar.luli_for_reddit.core.storage.Prefs
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonObject
@@ -11,16 +12,13 @@ import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 
 /**
- * Exports / imports all local prefs — settings, the on-device For You model,
- * history, mutes, content filters, etc. Same file format as the Flutter
- * build, so backups move between them. API credentials and tokens live in
- * secure storage and are intentionally NOT included.
+ * Exports / imports local Ilay for X settings, filters, pinned lists, and history.
+ * Session cookies and API keys live in Android Keystore-backed SecureStore and are never exported.
  */
 object Backup {
-    // The backup folder (#116) is a permission on this device only, and has_account
-    // says an account is signed in on it.
     private fun skip(key: String) =
-        key.startsWith("draft_") || key.startsWith("__") || key == "backupFolderUri" || key == SessionManager.HAS_ACCOUNT
+        key.startsWith("draft_") || key.startsWith("__") || key == "backupFolderUri" ||
+            key == SessionManager.HAS_ACCOUNT || key.startsWith("x_endpoint_")
 
     fun export(p: Prefs): String {
         val data = buildJsonObject {
@@ -38,24 +36,22 @@ object Backup {
             }
         }
         val root = buildJsonObject {
-            put("app", "ilay_for_reddit")
+            put("app", "ilay_for_x")
             put("version", 1)
             put("data", data)
         }
         return PrettyJson.encodeToString(JsonElement.serializer(), root)
     }
 
-    /** Restores from a backup [json] string. Returns the number of keys written. */
     fun import(p: Prefs, json: String): Int {
         val decoded = runCatching { AppJson.parseToJsonElement(json).jsonObject }.getOrNull()
-        val data = decoded?.get("data") as? kotlinx.serialization.json.JsonObject
-            ?: throw IllegalArgumentException("Not a valid Ilay backup file.")
+        val data = decoded?.get("data") as? JsonObject
+            ?: throw IllegalArgumentException("Not a valid Ilay for X backup file.")
         var n = 0
         for ((key, m) in data) {
-            if (key == SessionManager.HAS_ACCOUNT) continue // older backups have it
-            val o = m as? kotlinx.serialization.json.JsonObject ?: continue
+            if (skip(key)) continue
+            val o = m as? JsonObject ?: continue
             val v = o["v"] ?: continue
-            // A malformed entry is skipped, never thrown on: that left the restore half-written.
             when ((o["t"] as? JsonPrimitive)?.content) {
                 "b" -> v.bool()?.let { p.setBool(key, it); n++ }
                 "i" -> v.long()?.let { p.setLong(key, it); n++ }

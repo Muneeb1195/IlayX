@@ -125,7 +125,7 @@ private suspend fun promptDialog(title: String, name: String, instruction: Strin
                     )
                     Spacer(Modifier.height(8.dp))
                     Text(
-                        "Told to the AI with each summary, after \"You summarize Reddit threads accurately and neutrally\". " +
+                        "Told to the AI with each summary, after \"You summarize X threads accurately and neutrally\". " +
                             "The summary language setting still applies.",
                         fontSize = 12.sp,
                     )

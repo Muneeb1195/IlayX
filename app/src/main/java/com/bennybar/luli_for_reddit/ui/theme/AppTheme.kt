@@ -344,8 +344,9 @@ fun IlayTheme(settings: Settings, content: @Composable () -> Unit) {
     ) {
         CompositionLocalProvider(
             LocalVoteColors provides if (dark) AppTheme.voteDark else AppTheme.voteLight,
+            LocalActionColors provides if (dark) XActionColors.dark else XActionColors.light,
             LocalDensity provides Density(density.density, settings.textScale.toFloat()),
-            LocalTextScales provides TextScales(settings.titleTextScale.toFloat(), settings.postTextScale.toFloat(), settings.commentTextScale.toFloat()),
+            LocalTextScales provides TextScales(1f, settings.postTextScale.toFloat(), settings.postTextScale.toFloat()),
             LocalCornerScale provides settings.cornerRoundness.factor,
             LocalCommentCornerScale provides settings.commentCornerRoundness.factor,
             content = content,
@@ -353,7 +354,45 @@ fun IlayTheme(settings: Settings, content: @Composable () -> Unit) {
     }
 }
 
-/** Settings › Appearance › the three text sizes on top of the app's (#234). */
+/** X engagement & badge semantic colors. */
+@androidx.compose.runtime.Immutable
+data class XActionColors(
+    val like: Color,
+    val repost: Color,
+    val bookmark: Color,
+    val verifiedBlue: Color,
+    val verifiedGold: Color,
+    val verifiedGrey: Color,
+    val noteBg: Color,
+    val noteFg: Color,
+) {
+    companion object {
+        val light = XActionColors(
+            like = Color(0xFFE0245E),
+            repost = Color(0xFF17BF63),
+            bookmark = Color(0xFF1D9BF0),
+            verifiedBlue = Color(0xFF1D9BF0),
+            verifiedGold = Color(0xFFE5A00D),
+            verifiedGrey = Color(0xFF6B7280),
+            noteBg = Color(0xFFFFF4DB),
+            noteFg = Color(0xFF5C3D00),
+        )
+        val dark = XActionColors(
+            like = Color(0xFFFF4D82),
+            repost = Color(0xFF2CD37A),
+            bookmark = Color(0xFF4FB6FF),
+            verifiedBlue = Color(0xFF4FB6FF),
+            verifiedGold = Color(0xFFF6C445),
+            verifiedGrey = Color(0xFF9CA3AF),
+            noteBg = Color(0xFF33260C),
+            noteFg = Color(0xFFFFDE99),
+        )
+    }
+}
+
+val LocalActionColors = androidx.compose.runtime.staticCompositionLocalOf { XActionColors.light }
+
+/** Settings › Appearance › text sizes on top of the app's. */
 @androidx.compose.runtime.Immutable
 data class TextScales(val title: Float = 1f, val postText: Float = 1f, val comment: Float = 1f)
 

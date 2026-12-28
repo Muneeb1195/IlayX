@@ -8,7 +8,7 @@ import androidx.compose.foundation.gestures.rememberDraggableState
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.platform.LocalDensity
-import com.bennybar.luli_for_reddit.core.net.Redgifs
+import com.bennybar.luli_for_reddit.core.XConstants
 import com.bennybar.luli_for_reddit.nav.LocalNavigator
 import kotlinx.coroutines.launch
 import kotlin.math.abs
@@ -129,19 +129,18 @@ import com.bennybar.luli_for_reddit.core.Analytics
 import java.io.File
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
-import com.bennybar.luli_for_reddit.core.RedditConstants
 import com.bennybar.luli_for_reddit.core.net.Http
 import com.bennybar.luli_for_reddit.nav.MediaViewer
 import kotlinx.coroutines.delay
 
 /**
- * An ExoPlayer on the shared OkHttp pool (warm connections to v.redd.it).
+ * An ExoPlayer on the shared OkHttp pool.
  * [audioFocus]: only the full-screen viewer takes audio focus — muted feed
  * autoplay must never pause the user's music.
  */
 @OptIn(UnstableApi::class)
 internal fun buildPlayer(context: Context, audioFocus: Boolean): ExoPlayer {
-    val upstream = OkHttpDataSource.Factory(Http.client).setUserAgent(RedditConstants.WEB_USER_AGENT)
+    val upstream = OkHttpDataSource.Factory(Http.client).setUserAgent(XConstants.DESKTOP_USER_AGENT)
     // One disk cache for the feed and the full-screen player: opening a clip
     // that was playing in the feed reuses its playlists and chunks (it used to
     // download everything again: ~1-2 s before the first frame), and a loop
@@ -322,25 +321,6 @@ internal fun VideoViewer(route: MediaViewer.Video, progress: () -> Float = { 1f 
                     playingSrc = next
                     player.setMediaItem(mediaItemFor(next), player.currentPosition.coerceAtLeast(0L))
                     player.prepare()
-                    return
-                }
-                val page = route.externalUrl
-                if (page != null && !reresolved && Redgifs.id(page) != null) {
-                    // RedGifs' addresses stop working after a while, or on another network:
-                    // ask for them again, once, before giving up.
-                    reresolved = true
-                    Redgifs.forget(page)
-                    val at = player.currentPosition.coerceAtLeast(0L)
-                    scope.launch {
-                        val fresh = Redgifs.resolve(page)
-                        if (fresh == null) {
-                            error = videoErrorText(e.errorCode)
-                            return@launch
-                        }
-                        playingSrc = fresh
-                        player.setMediaItem(mediaItemFor(fresh), at)
-                        player.prepare()
-                    }
                     return
                 }
                 error = videoErrorText(e.errorCode)

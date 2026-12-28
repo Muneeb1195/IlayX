@@ -145,12 +145,7 @@ private suspend fun fetchAndStore(
     val ts = System.currentTimeMillis()
     val tmp = File(app.context.cacheDir, "luli_$ts.$ext")
     try {
-        // Reddit's own videos: with their sound (stored as a separate file).
-        if (isVideo && android.net.Uri.parse(url).host == "v.redd.it") {
-            if (!downloadRedditVideo(url, tmp, onProgress)) onSoundLost()
-        } else {
-            downloadTo(url, tmp, onProgress)
-        }
+        downloadTo(url, tmp, onProgress)
         val mime = mimeFor(ext, isVideo)
         // Named after the post (#212); the folder / gallery adds " (1)" to a repeat.
         val name = "${savedFileName(title, ts)}$suffix.$ext"

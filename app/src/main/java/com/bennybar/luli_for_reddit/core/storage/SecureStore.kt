@@ -8,27 +8,38 @@ import android.util.Log
 import androidx.security.crypto.EncryptedSharedPreferences
 import androidx.security.crypto.MasterKey
 import com.bennybar.luli_for_reddit.core.AppJson
+import com.bennybar.luli_for_reddit.core.net.WebSessionCookies
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
-import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonObject
-import kotlinx.serialization.json.put
 
 /**
- * Everything sensitive: the user's Reddit API credentials (entered at login),
- * OAuth tokens, website-session cookies and the multi-account map.
- *
- * Reads and writes the very same encrypted file the Flutter build used
- * (flutter_secure_storage 9 with `encryptedSharedPreferences: true`): an
- * androidx EncryptedSharedPreferences named `FlutterSecureStorage`, keys
- * prefixed with [KEY_PREFIX], AES256-SIV/GCM under the default master key.
- * So an existing login simply carries over — nobody has to sign in again.
+ * Stored authenticated X account credentials.
+ * Contains the full browser cookie bundle (including `auth_token`, `ct0`, `twid`, `kdt`, `guest_id`,
+ * `__cf_bm`, etc.) so Cloudflare/browser trust cookies survive across app launches.
+ */
+@Serializable
+data class XAccountSession(
+    val userId: String,
+    val handle: String,
+    val displayName: String,
+    val avatarUrl: String = "",
+    val cookieHeader: String,
+    val authToken: String,
+    val ct0: String,
+)
+
+/**
+ * Android Keystore-backed AES256-SIV/GCM encrypted storage for X session cookies,
+ * multi-account credentials, and user-provided AI/translation API keys.
  */
 class SecureStore(private val context: Context) {
     private val mutex = Mutex()
@@ -57,10 +68,7 @@ class SecureStore(private val context: Context) {
         ).also { prefs = it }
     }
 
-    /**
-     * The Keystore can transiently fail right after boot / on a cold start,
-     * which used to bounce a logged-in user to the login screen. Retry.
-     */
+    /** Retries transient Keystore read failures right after boot or cold start. */
     private suspend fun <T> withPrefs(block: (SharedPreferences) -> T): T = withContext(Dispatchers.IO) {
         var last: Exception? = null
         repeat(3) {
@@ -78,7 +86,6 @@ class SecureStore(private val context: Context) {
 
     suspend fun read(key: String): String? = withPrefs { it.getString(KEY_PREFIX + key, null) }
 
-    /** Like [read] but never throws (a failure reads as null). */
     suspend fun readOrNull(key: String): String? = runCatching { read(key) }.getOrNull()
 
     private suspend fun write(key: String, value: String?) = mutex.withLock {
@@ -97,173 +104,125 @@ class SecureStore(private val context: Context) {
         }
     }
 
-    /** Whether a username is stored. Unlike [username], a read failure throws. */
-    suspend fun hasUsername(): Boolean = withPrefs { it.contains(KEY_PREFIX + K_USERNAME) }
+    suspend fun hasActiveAccount(): Boolean = withPrefs { it.contains(KEY_PREFIX + K_ACTIVE_HANDLE) }
 
-    // --- API credentials ---
-    suspend fun clientId(): String? = readOrNull(K_CLIENT_ID)
-    suspend fun redirectUri(): String? = readOrNull(K_REDIRECT_URI)
-    suspend fun giphyKey(): String? = readOrNull(K_GIPHY_KEY)
-
-    /** OpenAI (or compatible) API key for AI thread summaries. Account-independent. */
+    // --- User-provided AI / Translation API keys (account-independent) ---
     suspend fun openaiKey(): String? = readOrNull(K_OPENAI_KEY)
     suspend fun saveOpenaiKey(value: String?) = write(K_OPENAI_KEY, value?.ifEmpty { null })
+    suspend fun getOpenAiApiKey(): String? = openaiKey()
+    suspend fun saveOpenAiApiKey(value: String?) = saveOpenaiKey(value)
 
-    suspend fun saveGiphyKey(value: String?) = write(K_GIPHY_KEY, value?.ifEmpty { null })
-
-    /** Azure Translator key (Settings → Translation service). Account-independent. */
     suspend fun azureTranslatorKey(): String? = readOrNull(K_AZURE_TRANSLATOR_KEY)
     suspend fun saveAzureTranslatorKey(value: String?) = write(K_AZURE_TRANSLATOR_KEY, value?.ifEmpty { null })
 
-    /** DeepL key (Settings → Translation service, #184). Account-independent. */
     suspend fun deeplKey(): String? = readOrNull(K_DEEPL_KEY)
     suspend fun saveDeeplKey(value: String?) = write(K_DEEPL_KEY, value?.ifEmpty { null })
 
-    suspend fun saveCredentials(clientId: String, redirectUri: String, giphyKey: String? = null) {
-        write(K_CLIENT_ID, clientId)
-        write(K_REDIRECT_URI, redirectUri)
-        write(K_GIPHY_KEY, giphyKey?.ifEmpty { null })
+    // --- Active X session & multi-account map ---
+    suspend fun activeHandle(): String? = readOrNull(K_ACTIVE_HANDLE)
+
+    suspend fun activeAccount(): XAccountSession? {
+        val handle = activeHandle() ?: return null
+        return accountsMap()[handle.lowercase()]
+            ?: accountsMap().values.firstOrNull { it.handle.equals(handle, ignoreCase = true) }
     }
 
-    // --- Tokens ---
-    suspend fun accessToken(): String? = readOrNull(K_ACCESS_TOKEN)
-    suspend fun refreshToken(): String? = readOrNull(K_REFRESH_TOKEN)
-    suspend fun username(): String? = readOrNull(K_USERNAME)
-
-    /** Access-token expiry, millis since epoch. */
-    suspend fun tokenExpiry(): Long? = readOrNull(K_TOKEN_EXPIRY)?.toLongOrNull()
-
-    suspend fun saveTokens(accessToken: String, refreshToken: String?, expiryMillis: Long) {
-        write(K_ACCESS_TOKEN, accessToken)
-        if (refreshToken != null) write(K_REFRESH_TOKEN, refreshToken)
-        write(K_TOKEN_EXPIRY, expiryMillis.toString())
-    }
-
-    suspend fun saveUsername(username: String?) = write(K_USERNAME, username)
-
-    // --- Auth mode + website session (no-API-key fallback) ---
-    /** 'oauth' (default), 'web', or 'anon' (browsing without an account). */
-    suspend fun authMode(): String = readOrNull(K_AUTH_MODE) ?: "oauth"
-    suspend fun webCookie(): String? = readOrNull(K_WEB_COOKIE)
-    suspend fun webModhash(): String? = readOrNull(K_WEB_MODHASH)
-
-    suspend fun saveWebSession(username: String, cookie: String, modhash: String?) {
-        write(K_AUTH_MODE, "web")
-        write(K_WEB_COOKIE, cookie)
-        write(K_WEB_MODHASH, modhash)
-        write(K_USERNAME, username)
-        delete(K_ACCESS_TOKEN, K_REFRESH_TOKEN, K_TOKEN_EXPIRY)
-    }
-
-    // --- Multi-account ---
-    // {username: account} where each value is an OAuth account
-    // {"mode":"oauth","rt":...} or a website-session account
-    // {"mode":"web","cookie":...,"modhash":...}. Legacy plain-string values are
-    // an OAuth refresh token. The "active slot" keys mirror the current account.
-
-    private suspend fun accountsMap(): MutableMap<String, JsonObject> {
-        val raw = readOrNull(K_ACCOUNTS)
+    private suspend fun accountsMap(): MutableMap<String, XAccountSession> {
+        val raw = readOrNull(K_X_ACCOUNTS)
         if (raw.isNullOrEmpty()) return linkedMapOf()
-        return try {
-            val m = AppJson.parseToJsonElement(raw).jsonObject
-            m.mapValuesTo(linkedMapOf()) { (_, v) ->
-                (v as? JsonObject) ?: buildJsonObject {
-                    put("mode", "oauth")
-                    put("rt", (v as? JsonPrimitive)?.content)
-                }
+        return runCatching {
+            val obj = AppJson.parseToJsonElement(raw).jsonObject
+            val out = LinkedHashMap<String, XAccountSession>()
+            for ((k, v) in obj) {
+                val parsed = runCatching { AppJson.decodeFromJsonElement(XAccountSession.serializer(), v) }.getOrNull()
+                if (parsed != null) out[k.lowercase()] = parsed
             }
-        } catch (_: Exception) {
-            linkedMapOf()
-        }
+            out
+        }.getOrElse { linkedMapOf() }
     }
 
-    private suspend fun saveAccounts(m: Map<String, JsonElement>) = write(K_ACCOUNTS, JsonObject(m).toString())
-
-    suspend fun accounts(): List<String> = accountsMap().keys.toList()
-
-    suspend fun accountMode(username: String): String? =
-        (accountsMap()[username]?.get("mode") as? JsonPrimitive)?.content
-
-    suspend fun upsertAccount(username: String, refreshToken: String) {
-        val m = accountsMap()
-        m[username] = buildJsonObject { put("mode", "oauth"); put("rt", refreshToken) }
-        saveAccounts(m)
+    private suspend fun saveAccountsMap(map: Map<String, XAccountSession>) {
+        val json = JsonObject(
+            map.mapValues { (_, v) ->
+                AppJson.parseToJsonElement(AppJson.encodeToString(v))
+            },
+        )
+        write(K_X_ACCOUNTS, json.toString())
     }
 
-    suspend fun upsertWebAccount(username: String, cookie: String, modhash: String?) {
+    suspend fun accounts(): List<XAccountSession> = accountsMap().values.toList()
+
+    suspend fun accountHandles(): List<String> = accountsMap().values.map { it.handle }
+
+    suspend fun saveActiveAccount(account: XAccountSession) {
         val m = accountsMap()
-        m[username] = buildJsonObject { put("mode", "web"); put("cookie", cookie); put("modhash", modhash) }
-        saveAccounts(m)
+        m[account.handle.lowercase()] = account
+        saveAccountsMap(m)
+        write(K_ACTIVE_HANDLE, account.handle)
     }
 
     /**
-     * The active website session's cookies, renewed (a fresh token_v2; see
-     * WebToken.kt), also in its saved account so switching back keeps them.
-     * [user] is whose they are: the active slot only takes them while [user]
-     * is still the active account.
+     * Atomically updates the stored cookie header (and parsed `auth_token` / `ct0`) for [accountHandle].
+     * Safe under account switching: updates that account's entry without overwriting another account's active slot.
      */
-    suspend fun updateWebCookie(cookie: String, user: String) {
-        if (username() == user) write(K_WEB_COOKIE, cookie)
+    suspend fun updateAccountCookie(accountHandle: String, newCookieHeader: String) {
+        val key = accountHandle.lowercase()
         val m = accountsMap()
-        val acct = m[user] ?: return
-        if ((acct["mode"] as? JsonPrimitive)?.content != "web") return
-        m[user] = JsonObject(acct + ("cookie" to JsonPrimitive(cookie)))
-        saveAccounts(m)
+        val existing = m[key] ?: return
+        val auth = WebSessionCookies.cookieValue(newCookieHeader, "auth_token").orEmpty().ifBlank { existing.authToken }
+        val ct0 = WebSessionCookies.cookieValue(newCookieHeader, "ct0").orEmpty().ifBlank { existing.ct0 }
+        m[key] = existing.copy(
+            cookieHeader = newCookieHeader,
+            authToken = auth,
+            ct0 = ct0,
+        )
+        saveAccountsMap(m)
     }
 
-    suspend fun removeAccountEntry(username: String) {
+    suspend fun updateAccountProfile(
+        accountHandle: String,
+        userId: String,
+        displayName: String,
+        avatarUrl: String,
+    ) {
+        val key = accountHandle.lowercase()
         val m = accountsMap()
-        m.remove(username)
-        saveAccounts(m)
+        val existing = m[key] ?: return
+        m[key] = existing.copy(
+            userId = userId.ifBlank { existing.userId },
+            displayName = displayName.ifBlank { existing.displayName },
+            avatarUrl = avatarUrl.ifBlank { existing.avatarUrl },
+        )
+        saveAccountsMap(m)
     }
 
-    suspend fun clearAccounts() = delete(K_ACCOUNTS)
-
-    /** Loads [username]'s stored credentials into the active slot. False if unknown. */
-    suspend fun activateAccount(username: String): Boolean {
-        val acct = accountsMap()[username] ?: return false
-        fun field(k: String) = (acct[k] as? JsonPrimitive)?.takeIf { it.isString }?.content
-        val mode = field("mode") ?: "oauth"
-        write(K_USERNAME, username)
-        delete(K_ACCESS_TOKEN, K_TOKEN_EXPIRY)
-        if (mode == "web") {
-            write(K_AUTH_MODE, "web")
-            write(K_WEB_COOKIE, field("cookie"))
-            write(K_WEB_MODHASH, field("modhash"))
-            delete(K_REFRESH_TOKEN)
-        } else {
-            write(K_AUTH_MODE, "oauth")
-            write(K_REFRESH_TOKEN, field("rt"))
-            delete(K_WEB_COOKIE, K_WEB_MODHASH)
-        }
-        return true
+    suspend fun activateAccount(handle: String): XAccountSession? {
+        val acct = accountsMap()[handle.lowercase()] ?: return null
+        write(K_ACTIVE_HANDLE, acct.handle)
+        return acct
     }
 
-    /** Clears the active session but keeps API credentials so re-login is quick. */
-    suspend fun clearSession() =
-        delete(K_ACCESS_TOKEN, K_REFRESH_TOKEN, K_TOKEN_EXPIRY, K_USERNAME, K_WEB_COOKIE, K_WEB_MODHASH, K_AUTH_MODE)
+    suspend fun removeAccountEntry(handle: String) {
+        val m = accountsMap()
+        m.remove(handle.lowercase())
+        saveAccountsMap(m)
+    }
 
-    /** Full wipe — credentials and session. */
+    suspend fun clearActiveHandle() = delete(K_ACTIVE_HANDLE)
+
+    suspend fun clearAccounts() = delete(K_X_ACCOUNTS, K_ACTIVE_HANDLE)
+
     suspend fun clearAll() = mutex.withLock { withPrefs { it.edit().clear().commit() } }
 
     companion object {
         private const val TAG = "SecureStore"
-        const val FILE = "FlutterSecureStorage"
-        const val KEY_PREFIX = "VGhpcyBpcyB0aGUgcHJlZml4IGZvciBhIHNlY3VyZSBzdG9yYWdlCg_"
+        const val FILE = "ilay_x_secure_storage"
+        const val KEY_PREFIX = "ilay_x_"
 
-        private const val K_CLIENT_ID = "client_id"
-        private const val K_REDIRECT_URI = "redirect_uri"
-        private const val K_GIPHY_KEY = "giphy_api_key"
         private const val K_OPENAI_KEY = "openai_api_key"
         private const val K_AZURE_TRANSLATOR_KEY = "azure_translator_key"
         private const val K_DEEPL_KEY = "deepl_key"
-        private const val K_ACCESS_TOKEN = "access_token"
-        private const val K_REFRESH_TOKEN = "refresh_token"
-        private const val K_TOKEN_EXPIRY = "token_expiry"
-        private const val K_USERNAME = "username"
-        private const val K_AUTH_MODE = "auth_mode"
-        private const val K_WEB_COOKIE = "web_cookie"
-        private const val K_WEB_MODHASH = "web_modhash"
-        private const val K_ACCOUNTS = "accounts_json"
+        private const val K_ACTIVE_HANDLE = "x_active_handle"
+        private const val K_X_ACCOUNTS = "x_accounts_json"
     }
 }

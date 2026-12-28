@@ -1,17 +1,5 @@
 package com.bennybar.luli_for_reddit.feature.post
 
-import com.bennybar.luli_for_reddit.ui.subredditName
-import kotlinx.coroutines.launch
-import com.bennybar.luli_for_reddit.feature.settings.confirmDialog
-import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.material3.Checkbox
-import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.Checklist
-import androidx.compose.foundation.combinedClickable
-import androidx.compose.foundation.ExperimentalFoundationApi
-import androidx.activity.compose.BackHandler
-import android.net.Uri
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -20,211 +8,82 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.OpenInNew
-import androidx.compose.material.icons.rounded.AutoAwesome
-import androidx.compose.material.icons.rounded.ContentCopy
-import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.bennybar.luli_for_reddit.app
-import com.bennybar.luli_for_reddit.core.routeForRedditUrl
-import com.bennybar.luli_for_reddit.core.timeAgo
+import com.bennybar.luli_for_reddit.core.relativeTime
 import com.bennybar.luli_for_reddit.feature.feed.BloomTopBar
-import com.bennybar.luli_for_reddit.feature.feed.rememberBarSearch
-import com.bennybar.luli_for_reddit.feature.markdown.RedditMarkdown
 import com.bennybar.luli_for_reddit.nav.LocalNavigator
-import com.bennybar.luli_for_reddit.nav.Route
-import com.bennybar.luli_for_reddit.state.SavedSummary
 
-/**
- * Profile → Summaries: every post summarized with AI, newest first, with its
- * summary and a link back. Select (or long-press one) to delete several, or all.
- */
 @Composable
 fun SummariesScreen() {
-    val cs = MaterialTheme.colorScheme
-    val scope = rememberCoroutineScope()
-    val items by app.summaries.items.collectAsStateWithLifecycle()
-    val queryState = rememberSaveable { mutableStateOf("") }
-    val query by queryState
-    // Search lives in the bar: with Expandable a 🔍 that opens a field across it (#247), with
-    // the Full bar the tabs' round search bar (#285).
-    val barSearch = rememberBarSearch("Search summaries", queryState)
-    val shown = remember(items, query) {
-        val q = query.trim().lowercase()
-        if (q.isEmpty()) items
-        else items.filter { q in it.title.lowercase() || q in it.subreddit.lowercase() || q in it.text.lowercase() }
-    }
-    // Selection mode: null = off; otherwise the selected post ids.
-    var selected by rememberSaveable { mutableStateOf<List<String>?>(null) }
-    val selecting = selected != null
-    BackHandler(enabled = selecting) { selected = null }
-    fun toggle(id: String) {
-        val cur = selected.orEmpty()
-        selected = if (id in cur) cur - id else cur + id
-    }
-    val allShown = shown.isNotEmpty() && shown.all { it.postId in selected.orEmpty() }
-
-    Scaffold(
-        topBar = {
-            if (selecting) {
-                BloomTopBar(
-                    "${selected.orEmpty().size} selected",
-                    navigation = { IconButton(onClick = { selected = null }) { Icon(Icons.Rounded.Close, "Cancel selection") } },
-                    actions = {
-                        TextButton(onClick = { selected = if (allShown) emptyList() else shown.map { it.postId } }) {
-                            Text(if (allShown) "Select none" else "Select all")
-                        }
-                        IconButton(
-                            onClick = {
-                                val ids = selected.orEmpty().toSet()
-                                scope.launch {
-                                    val n = ids.size
-                                    if (confirmDialog(
-                                            if (n == 1) "Delete this summary?" else "Delete $n summaries?",
-                                            "They're removed from this device. The posts stay on Reddit.",
-                                            "Delete",
-                                        )
-                                    ) {
-                                        app.summaries.removeAll(ids)
-                                        selected = null
-                                    }
-                                }
-                            },
-                            enabled = selected.orEmpty().isNotEmpty(),
-                        ) { Icon(Icons.Rounded.DeleteOutline, "Delete selected") }
-                    },
-                )
-            } else {
-                BloomTopBar("Summaries", search = barSearch.takeIf { items.size > 3 }, actions = {
-                    if (items.isNotEmpty()) {
-                        IconButton(onClick = { selected = emptyList() }) { Icon(Icons.Rounded.Checklist, "Select") }
-                    }
-                })
-            }
-        },
-        containerColor = cs.surface,
-    ) { padding ->
-        Column(Modifier.fillMaxSize().padding(top = padding.calculateTopPadding())) {
-            when {
-                items.isEmpty() -> Box(Modifier.fillMaxSize().padding(32.dp), contentAlignment = Alignment.Center) {
-                    Text(
-                        "No summaries yet. Summarize a thread with the ✦ button in a post and it's kept here.",
-                        textAlign = TextAlign.Center,
-                        color = cs.onSurfaceVariant,
-                    )
-                }
-                shown.isEmpty() -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { Text("No matches") }
-                else -> LazyColumn(
-                    Modifier.fillMaxSize(),
-                    contentPadding = PaddingValues(start = 12.dp, top = 8.dp, end = 12.dp, bottom = 32.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    items(shown, key = { it.postId }) { s ->
-                        SummaryCard(
-                            s,
-                            selected = if (selecting) s.postId in selected.orEmpty() else null,
-                            onToggle = { toggle(s.postId) },
-                            onLongPress = { if (!selecting) selected = listOf(s.postId) },
-                        )
-                    }
-                }
-            }
-        }
-    }
-}
-
-/** [selected]: null outside selection mode; then a tap toggles the card ([onToggle]). */
-@OptIn(ExperimentalFoundationApi::class)
-@Composable
-private fun SummaryCard(s: SavedSummary, selected: Boolean?, onToggle: () -> Unit, onLongPress: () -> Unit) {
-    val cs = MaterialTheme.colorScheme
+    val summaries by app.summaries.entries.collectAsStateWithLifecycle()
     val nav = LocalNavigator.current
-    var expanded by rememberSaveable(s.postId) { mutableStateOf(false) }
-    fun open() {
-        val route = if (s.permalink.isNotEmpty()) routeForRedditUrl(Uri.parse("https://reddit.com${s.permalink}"))
-        else Route.Post(s.subreddit.ifEmpty { "_" }, s.postId)
-        route?.let(nav::push)
-    }
-    Surface(
-        Modifier.combinedClickable(onLongClick = onLongPress, onClick = { if (selected != null) onToggle() }),
-        shape = RoundedCornerShape(28.dp),
-        color = if (selected == true) cs.secondaryContainer else cs.surfaceContainerLow,
-    ) {
-        Column(Modifier.padding(start = 16.dp, top = 12.dp, end = 8.dp, bottom = 8.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                if (selected != null) {
-                    Checkbox(checked = selected, onCheckedChange = { onToggle() }, Modifier.size(32.dp))
-                    Spacer(Modifier.width(6.dp))
-                }
-                Icon(Icons.Rounded.AutoAwesome, null, Modifier.size(14.dp), tint = cs.primary)
-                Spacer(Modifier.width(6.dp))
-                Text(
-                    "${subredditName(s.subreddit)} · ${s.style} · ${timeAgo(s.createdAt)}",
-                    Modifier.weight(1f),
-                    fontSize = 12.sp,
-                    color = cs.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                if (selected == null) {
-                    IconButton(onClick = { copyToClipboard(s.text) }, Modifier.size(36.dp)) {
-                        Icon(Icons.Rounded.ContentCopy, "Copy summary", Modifier.size(18.dp))
-                    }
-                    IconButton(onClick = { app.summaries.remove(s.postId) }, Modifier.size(36.dp)) {
-                        Icon(Icons.Rounded.DeleteOutline, "Remove", Modifier.size(18.dp))
-                    }
-                }
+
+    Scaffold(topBar = { BloomTopBar("AI Summaries") }) { pad ->
+        if (summaries.isEmpty()) {
+            Box(Modifier.fillMaxSize().padding(pad), contentAlignment = Alignment.Center) {
+                Text("Summaries you generate appear here.", color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
-            Text(
-                s.title,
-                // While selecting, a tap anywhere on the card selects it, as on iOS.
-                Modifier.padding(end = 8.dp, top = 2.dp).clickable { if (selected != null) onToggle() else open() },
-                fontSize = 17.sp,
-                fontWeight = FontWeight.SemiBold,
-                maxLines = 3,
-                overflow = TextOverflow.Ellipsis,
-            )
-            RedditMarkdown(
-                s.text,
-                Modifier.padding(top = 8.dp, end = 8.dp).clickable { if (selected != null) onToggle() else expanded = !expanded },
-                fontSize = 14.sp,
-                maxLines = if (expanded) Int.MAX_VALUE else 6,
-                selectable = expanded,
-            )
-            if (selected == null) Row(verticalAlignment = Alignment.CenterVertically) {
-                TextButton(onClick = { expanded = !expanded }) { Text(if (expanded) "Show less" else "Full summary") }
-                Spacer(Modifier.weight(1f))
-                TextButton(onClick = ::open) {
-                    Text("Open post")
-                    Spacer(Modifier.width(6.dp))
-                    Icon(Icons.AutoMirrored.Rounded.OpenInNew, null, Modifier.size(16.dp))
+        } else {
+            LazyColumn(
+                contentPadding = PaddingValues(14.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+                modifier = Modifier.fillMaxSize().padding(pad),
+            ) {
+                items(summaries, key = { it.tweetId }) { entry ->
+                    Surface(
+                        onClick = { nav.openTweetId(entry.tweetId, entry.authorHandle) },
+                        shape = RoundedCornerShape(22.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainerLow,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Row(Modifier.padding(14.dp), verticalAlignment = Alignment.Top) {
+                            Column(Modifier.weight(1f)) {
+                                Text(
+                                    "@${entry.authorHandle} · ${entry.styleName}",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                                Spacer(Modifier.height(4.dp))
+                                Text(
+                                    entry.summary,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    maxLines = 4,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                Spacer(Modifier.height(6.dp))
+                                Text(
+                                    relativeTime(entry.savedAt / 1000.0),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            IconButton(onClick = { app.summaries.delete(entry.tweetId) }) {
+                                Icon(Icons.Rounded.Delete, "Delete summary")
+                            }
+                        }
+                    }
                 }
             }
         }

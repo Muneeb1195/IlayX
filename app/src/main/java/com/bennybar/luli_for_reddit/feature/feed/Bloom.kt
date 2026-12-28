@@ -9,7 +9,9 @@ import androidx.compose.ui.graphics.Outline
 import androidx.compose.material3.ripple
 import androidx.compose.foundation.shape.CornerSize
 import androidx.compose.foundation.interaction.MutableInteractionSource
-import com.bennybar.luli_for_reddit.feature.post.voteGlow
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.geometry.Offset
 import com.bennybar.luli_for_reddit.ui.SearchIcon
 import androidx.compose.material3.IconButtonDefaults
 import android.view.HapticFeedbackConstants
@@ -89,7 +91,6 @@ import coil3.size.Dimension
 import coil3.size.Size
 import com.bennybar.luli_for_reddit.nav.LocalNavigator
 import com.bennybar.luli_for_reddit.app
-import com.bennybar.luli_for_reddit.settings.TopBarMode
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.wrapContentWidth
@@ -357,34 +358,31 @@ fun BloomTopBar(
         collapsing?.held = search.open
         if (search.open) collapsing?.fold()
     }
-    // Settings › Top bar › Full: the page's bar is the tabs' Full one (#285), a round search
-    // bar between the ☰ / ← and the page's buttons, in place of its title.
-    val full = collapsing == null && titleContent == null &&
-        app.settings.state.collectAsStateWithLifecycle().value.topBarMode == TopBarMode.FULL
     Box {
-        if (full) {
-            FullSearchBar(
-                search.placeholder,
+        BloomTopBarRow(title, {
+            IconButton(
                 onClick = { search.open = true },
-                pillModifier = Modifier.onGloballyPositioned { search.origin = it.boundsInRoot() },
-                showBack = showBack,
-                navigation = navigation,
-                actions = actions,
-            )
-        } else {
-            BloomTopBarRow(title, {
-                IconButton(
-                    onClick = { search.open = true },
-                    // Where the field grows from (#285).
-                    modifier = Modifier.onGloballyPositioned { search.origin = it.boundsInRoot() },
-                    shapes = IconButtonDefaults.shapes(),
-                ) { Icon(SearchIcon, search.placeholder) }
-                actions()
-            }, titleContent, showBack, navigation, collapsing)
-        }
-        BarSearchRow(search, collapsing != null, full)
+                modifier = Modifier.onGloballyPositioned { search.origin = it.boundsInRoot() },
+                shapes = IconButtonDefaults.shapes(),
+            ) { Icon(SearchIcon, search.placeholder) }
+            actions()
+        }, titleContent, showBack, navigation, collapsing)
+        BarSearchRow(search, collapsing != null, false)
     }
 }
+
+internal fun Modifier.voteGlow(color: Color?, rtl: Boolean = false): Modifier =
+    if (color == null) this else drawWithContent {
+        drawContent()
+        val x = if (rtl) size.width else 0f
+        drawRect(
+            brush = Brush.radialGradient(
+                colors = listOf(color.copy(alpha = 0.12f), Color.Transparent),
+                center = Offset(x, size.height * 0.5f),
+                radius = size.maxDimension * 0.7f,
+            ),
+        )
+    }
 
 /**
  * The Full bar on a page (#285): its ☰ / ←, the round search bar as the tabs' with

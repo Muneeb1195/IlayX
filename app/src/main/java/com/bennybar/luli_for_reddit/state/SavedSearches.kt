@@ -12,32 +12,34 @@ import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 
-/** A search kept to run again: its words, where (null = all of Reddit), sort and time range. */
 @Immutable
-data class SavedSearch(val query: String, val subreddit: String?, val sort: String, val time: String) {
-    val key: String get() = "${subreddit.orEmpty().lowercase()}|${query.lowercase()}|$sort|$time"
+data class SavedSearch(
+    val query: String,
+    val tab: String = "Top",
+) {
+    val key: String get() = "${query.lowercase()}|$tab"
 }
 
-/** Searches pinned from the search screen, per account (prefs `saved_searches_<user>`). Newest first. */
 class SavedSearches(private val prefs: Prefs, private val username: () -> String) {
-    private fun prefKey() = userScopedKey(prefs, username(), "saved_searches")
+    private fun prefKey() = userScopedKey(prefs, username(), "x_saved_searches")
 
     private val _items = MutableStateFlow<List<SavedSearch>>(emptyList())
     val items: StateFlow<List<SavedSearch>> = _items
 
-    /** Re-reads this account's list (the search screen calls it when it opens). */
     fun refresh() {
         _items.value = runCatching {
             AppJson.parseToJsonElement(prefs.getString(prefKey()) ?: return@runCatching emptyList()).arr().orEmpty().mapNotNull { j ->
-                SavedSearch(j["q"].str() ?: return@mapNotNull null, j["sr"].str(), j["sort"].str() ?: "relevance", j["t"].str() ?: "all")
+                SavedSearch(j["q"].str() ?: return@mapNotNull null, j["tab"].str() ?: "Top")
             }
         }.getOrDefault(emptyList())
     }
 
     fun contains(s: SavedSearch) = _items.value.any { it.key == s.key }
-
+    fun save(query: String, tab: String = "Top") {
+        val clean = query.trim()
+        if (clean.isNotEmpty()) add(SavedSearch(clean, tab))
+    }
     fun add(s: SavedSearch) = persist(listOf(s) + _items.value.filter { it.key != s.key })
-
     fun remove(s: SavedSearch) = persist(_items.value.filter { it.key != s.key })
 
     private fun persist(next: List<SavedSearch>) {
@@ -45,7 +47,7 @@ class SavedSearches(private val prefs: Prefs, private val username: () -> String
         prefs.setString(
             prefKey(),
             JsonArray(next.map { s ->
-                buildJsonObject { put("q", s.query); s.subreddit?.let { put("sr", it) }; put("sort", s.sort); put("t", s.time) }
+                buildJsonObject { put("q", s.query); put("tab", s.tab) }
             }).toString(),
         )
     }

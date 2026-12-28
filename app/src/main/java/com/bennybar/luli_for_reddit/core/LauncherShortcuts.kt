@@ -17,7 +17,7 @@ import coil3.toBitmap
 import coil3.transform.CircleCropTransformation
 import com.bennybar.luli_for_reddit.IlayActivity
 import com.bennybar.luli_for_reddit.R
-import com.bennybar.luli_for_reddit.state.RecentSubreddit
+import com.bennybar.luli_for_reddit.state.RecentProfile
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.collectLatest
@@ -26,23 +26,22 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 
 /**
- * The launcher's long-press menu (#317): Home, then the subreddits you open
- * most. Rebuilt only when that list changes.
+ * Dynamic Android launcher shortcuts: Home, Compose, and most-visited X profiles.
  */
 object LauncherShortcuts {
-    /** IlayActivity's intent for the Home shortcut. */
     const val ACTION_HOME = "com.bennybar.luli_for_reddit.SHORTCUT_HOME"
-    private const val SUBREDDITS = 3 // with Home, the 4 a launcher shows
+    const val ACTION_COMPOSE = "com.bennybar.luli_for_reddit.SHORTCUT_COMPOSE"
+    private const val MAX_PROFILES = 2
 
-    fun start(context: Context, scope: CoroutineScope, mostVisited: Flow<List<RecentSubreddit>>) {
+    fun start(context: Context, scope: CoroutineScope, recentProfiles: Flow<List<RecentProfile>>) {
         scope.launch {
-            mostVisited.map { list -> list.take(SUBREDDITS).map { it.name to it.iconUrl } }
+            recentProfiles.map { list -> list.take(MAX_PROFILES).map { it.handle to it.avatarUrl } }
                 .distinctUntilChanged()
                 .collectLatest { publish(context, it) }
         }
     }
 
-    private suspend fun publish(context: Context, subs: List<Pair<String, String?>>) {
+    private suspend fun publish(context: Context, profiles: List<Pair<String, String>>) {
         val activity = ComponentName(context, IlayActivity::class.java)
         val home = ShortcutInfoCompat.Builder(context, "home")
             .setShortLabel("Home")
@@ -50,20 +49,27 @@ object LauncherShortcuts {
             .setIntent(Intent(ACTION_HOME).setComponent(activity))
             .setRank(0)
             .build()
-        val shortcuts = listOf(home) + subs.mapIndexed { i, (name, icon) ->
-            ShortcutInfoCompat.Builder(context, "r/${name.lowercase()}")
-                .setShortLabel(name)
-                .setLongLabel("r/$name")
-                .setIcon(icon?.let { iconBitmap(context, it) }?.let(IconCompat::createWithBitmap)
-                    ?: IconCompat.createWithResource(context, R.drawable.ic_shortcut_subreddit))
-                .setIntent(Intent(Intent.ACTION_VIEW, Uri.parse("https://www.reddit.com/r/$name")).setComponent(activity))
-                .setRank(i + 1)
+        val compose = ShortcutInfoCompat.Builder(context, "compose")
+            .setShortLabel("New Post")
+            .setIcon(IconCompat.createWithResource(context, R.drawable.ic_shortcut_subreddit))
+            .setIntent(Intent(ACTION_COMPOSE).setComponent(activity))
+            .setRank(1)
+            .build()
+        val profileShortcuts = profiles.mapIndexed { i, (handle, avatar) ->
+            ShortcutInfoCompat.Builder(context, "x_${handle.lowercase()}")
+                .setShortLabel("@$handle")
+                .setLongLabel("@$handle on X")
+                .setIcon(
+                    avatar.takeIf { it.isNotBlank() }?.let { iconBitmap(context, it) }?.let(IconCompat::createWithBitmap)
+                        ?: IconCompat.createWithResource(context, R.drawable.ic_shortcut_subreddit),
+                )
+                .setIntent(Intent(Intent.ACTION_VIEW, Uri.parse("https://x.com/$handle")).setComponent(activity))
+                .setRank(i + 2)
                 .build()
         }
-        runCatching { ShortcutManagerCompat.setDynamicShortcuts(context, shortcuts) }
+        runCatching { ShortcutManagerCompat.setDynamicShortcuts(context, listOf(home, compose) + profileShortcuts) }
     }
 
-    /** The community's picture, round, from Coil's cache when it's there. */
     private suspend fun iconBitmap(context: Context, url: String): Bitmap? = runCatching {
         val request = ImageRequest.Builder(context).data(url).size(192).allowHardware(false)
             .transformations(CircleCropTransformation()).build()

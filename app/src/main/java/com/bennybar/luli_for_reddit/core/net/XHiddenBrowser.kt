@@ -1,0 +1,338 @@
+package com.bennybar.luli_for_reddit.core.net
+
+import android.annotation.SuppressLint
+import android.content.Context
+import android.os.Handler
+import android.os.Looper
+import android.os.MessageQueue
+import android.util.Log
+import android.webkit.RenderProcessGoneDetail
+import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
+import android.webkit.WebView
+import android.webkit.WebViewClient
+import com.bennybar.luli_for_reddit.core.XConstants
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.ByteArrayInputStream
+import java.net.URLDecoder
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
+
+/** DOM snapshot extracted from live `x.com` by [XHiddenBrowser] for transaction-ID math. */
+data class XDomSnapshot(
+    val verificationKey: String,
+    val svgPaths: List<String>,
+    val ondemandUrl: String,
+)
+
+/** Live GraphQL operation hash + optional features captured from real `x.com` traffic. */
+data class CapturedXOperation(
+    val operationName: String,
+    val queryId: String,
+    val featuresJson: String? = null,
+)
+
+/**
+ * On-demand headless Chromium self-healer for X, modeled after Ilay's battle-tested
+ * `RedditHomeLoader`:
+ * - Normal feed/thread traffic stays on fast OkHttp (never invokes WebView).
+ * - Invoked ONLY when OkHttp scraping hits an anti-bot wall, missing `twitter-site-verification`,
+ *   or persistent 404 after a webpack refresh.
+ * - Uses `applicationContext` offscreen WebView sized `1080x2400`, `blockNetworkImage = true`,
+ *   blocks videos/fonts with `204 No Content`, guards `evaluateJavascript` with timeouts,
+ *   recovers cleanly from `onRenderProcessGone`, and pauses JS timers when idle.
+ */
+class XHiddenBrowser(private val appContext: Context) {
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val mutex = Mutex()
+    private val capturedOps = ConcurrentHashMap<String, CapturedXOperation>()
+
+    @Volatile private var webView: WebView? = null
+    @Volatile private var paused = false
+    private val activeConsumers = AtomicInteger(0)
+    private val initialized = AtomicBoolean(false)
+
+    private val gqlPathRegex = Regex("""/i/api/graphql/([A-Za-z0-9_-]{12,64})/([A-Za-z0-9_]+)""")
+
+    /** Returns any live GraphQL operations sniffed so far during WebView activity. */
+    fun capturedOperationsSnapshot(): Map<String, CapturedXOperation> = capturedOps.toMap()
+
+    /**
+     * Loads `https://x.com/home` (or `https://x.com` when logged out) inside the headless WebView,
+     * waits for Chromium to pass any JS challenge and render the real DOM, and extracts:
+     * - `<meta name="twitter-site-verification" content="...">`
+     * - All `[id^="loading-x-anim-"]` SVG `<path>` `d` attributes
+     * - The active `ondemand.s.<hash>a.js` script URL
+     * Meanwhile `shouldInterceptRequest` automatically captures any live `/i/api/graphql/{id}/{op}` URLs.
+     */
+    suspend fun captureDomAndEndpoints(
+        cookieHeader: String? = null,
+        targetUrl: String = "${XConstants.BASE_URL}/home",
+        timeoutMs: Long = 12_000L,
+    ): Pair<XDomSnapshot?, Map<String, CapturedXOperation>> = mutex.withLock {
+        if (!cookieHeader.isNullOrBlank()) {
+            WebSessionCookies.loadIntoWebView(cookieHeader)
+        }
+        val beforeCount = capturedOps.size
+        activeConsumers.incrementAndGet()
+        try {
+            waitForMainIdle()
+            val snapshot = withTimeoutOrNull(timeoutMs) {
+                val view = ensureWebView()
+                val loaded = CompletableDeferred<Unit>()
+                withContext(Dispatchers.Main) {
+                    if (paused) {
+                        view.onResume()
+                        paused = false
+                    }
+                    view.webViewClient = buildClient(
+                        onFinished = { if (!loaded.isCompleted) loaded.complete(Unit) },
+                    )
+                    view.loadUrl(targetUrl)
+                }
+
+                // Wait for initial load or up to 5s, then poll DOM until verification key & SVG anims appear
+                withTimeoutOrNull(5_000L) { loaded.await() }
+                var dom: XDomSnapshot? = null
+                repeat(12) {
+                    dom = evaluateDomSnapshot(view)
+                    if (dom != null && dom!!.verificationKey.isNotBlank() && dom!!.svgPaths.size >= 4) {
+                        // Give React a brief extra moment to fire HomeTimeline/Viewer so shouldInterceptRequest sniffs live hashes
+                        if (capturedOps.size == beforeCount) delay(800L)
+                        return@withTimeoutOrNull dom
+                    }
+                    delay(450L)
+                }
+                dom
+            }
+            snapshot to capturedOps.toMap()
+        } catch (t: Throwable) {
+            Log.w(TAG, "Hidden browser capture failed: ${t.message}")
+            null to capturedOps.toMap()
+        } finally {
+            if (activeConsumers.decrementAndGet() <= 0) {
+                pauseIdleWebView()
+            }
+        }
+    }
+
+    /**
+     * Navigates the headless WebView to a specific X page (e.g., `/explore`, `/notifications`,
+     * `/i/bookmarks`, or a tweet URL) solely to sniff its live GraphQL `queryId` + `features`.
+     */
+    suspend fun sniffOperation(
+        operationName: String,
+        pageUrl: String,
+        cookieHeader: String?,
+        timeoutMs: Long = 10_000L,
+    ): CapturedXOperation? {
+        capturedOps[operationName]?.let { return it }
+        captureDomAndEndpoints(cookieHeader = cookieHeader, targetUrl = pageUrl, timeoutMs = timeoutMs)
+        return capturedOps[operationName]
+    }
+
+    /** Tears down the offscreen WebView (e.g., on sign-out). */
+    suspend fun destroy() = withContext(Dispatchers.Main) {
+        val current = webView
+        webView = null
+        paused = false
+        capturedOps.clear()
+        XWebViewSupport.destroyWebViewSafely(current)
+    }
+
+    private suspend fun waitForMainIdle() = withContext(Dispatchers.Main) {
+        if (initialized.get()) return@withContext
+        withTimeoutOrNull(250L) {
+            val deferred = CompletableDeferred<Unit>()
+            val idleHandler = MessageQueue.IdleHandler {
+                if (!deferred.isCompleted) deferred.complete(Unit)
+                false
+            }
+            Looper.myQueue().addIdleHandler(idleHandler)
+            mainHandler.postDelayed({
+                if (!deferred.isCompleted) deferred.complete(Unit)
+            }, 120L)
+            deferred.await()
+        }
+        initialized.set(true)
+    }
+
+    @SuppressLint("SetJavaScriptEnabled")
+    private suspend fun ensureWebView(): WebView = withContext(Dispatchers.Main) {
+        webView?.let { return@withContext it }
+        val view = WebView(appContext).apply {
+            layout(0, 0, 1080, 2400)
+            XWebViewSupport.configureHeadlessWebView(this)
+        }
+        webView = view
+        paused = false
+        view
+    }
+
+    private fun buildClient(onFinished: () -> Unit): WebViewClient = object : WebViewClient() {
+        override fun shouldInterceptRequest(view: WebView?, request: WebResourceRequest?): WebResourceResponse? {
+            val url = request?.url?.toString() ?: return null
+            // Sniff live GraphQL operation hashes + features from real X web traffic
+            val match = gqlPathRegex.find(url)
+            if (match != null) {
+                val queryId = match.groupValues[1]
+                val opName = match.groupValues[2]
+                val features = extractQueryParam(url, "features")
+                if (queryId.isNotBlank() && opName.isNotBlank()) {
+                    capturedOps[opName] = CapturedXOperation(
+                        operationName = opName,
+                        queryId = queryId,
+                        featuresJson = features,
+                    )
+                }
+            }
+            // Drop heavy media/font requests cleanly with 204 to stay fast and low-RAM
+            val lower = url.lowercase()
+            if (lower.contains("video.twimg.com") ||
+                lower.contains("pbs.twimg.com/media") ||
+                lower.endsWith(".woff2") ||
+                lower.endsWith(".woff") ||
+                lower.endsWith(".ttf") ||
+                lower.endsWith(".mp4") ||
+                lower.endsWith(".m3u8")
+            ) {
+                return WebResourceResponse(
+                    "text/plain",
+                    "utf-8",
+                    204,
+                    "No Content",
+                    emptyMap(),
+                    ByteArrayInputStream(ByteArray(0)),
+                )
+            }
+            return null
+        }
+
+        override fun onPageFinished(view: WebView?, url: String?) {
+            onFinished()
+        }
+
+        override fun onRenderProcessGone(view: WebView?, detail: RenderProcessGoneDetail?): Boolean {
+            Log.w(TAG, "Hidden X WebView renderer died (didCrash=${detail?.didCrash()}); resetting")
+            if (webView === view) {
+                webView = null
+                paused = false
+            }
+            XWebViewSupport.destroyWebViewSafely(view)
+            onFinished()
+            return true
+        }
+    }
+
+    private suspend fun evaluateDomSnapshot(view: WebView): XDomSnapshot? = withTimeoutOrNull(2_000L) {
+        withContext(Dispatchers.Main) {
+            val deferred = CompletableDeferred<String?>()
+            view.evaluateJavascript(DOM_EXTRACT_JS) { result ->
+                if (!deferred.isCompleted) deferred.complete(result)
+            }
+            val raw = deferred.await() ?: return@withContext null
+            parseDomExtractResult(raw)
+        }
+    }
+
+    private suspend fun pauseIdleWebView() = withContext(Dispatchers.Main) {
+        runCatching {
+            val view = webView ?: return@runCatching
+            view.stopLoading()
+            // Use per-WebView onPause() only; never call global pauseTimers() which freezes visible WebViews!
+            if (!paused) {
+                view.onPause()
+                paused = true
+            }
+        }
+    }
+
+    private fun parseDomExtractResult(rawJsString: String): XDomSnapshot? {
+        if (rawJsString.isBlank() || rawJsString == "null") return null
+        // evaluateJavascript wraps string return values in JSON quotes
+        val unwrapped = runCatching {
+            if (rawJsString.startsWith("\"")) JSONObject("""{"v":$rawJsString}""").getString("v")
+            else rawJsString
+        }.getOrDefault(rawJsString)
+        val obj = runCatching { JSONObject(unwrapped) }.getOrNull() ?: return null
+        val key = obj.optString("verification").trim()
+        val ondemand = obj.optString("ondemand").trim()
+        val pathsArr: JSONArray = obj.optJSONArray("svgPaths") ?: JSONArray()
+        val paths = ArrayList<String>(pathsArr.length())
+        for (i in 0 until pathsArr.length()) {
+            val p = pathsArr.optString(i)
+            if (p.isNotBlank()) paths.add(p)
+        }
+        if (key.isBlank() && paths.isEmpty() && ondemand.isBlank()) return null
+        return XDomSnapshot(
+            verificationKey = key,
+            svgPaths = paths,
+            ondemandUrl = ondemand,
+        )
+    }
+
+    private fun extractQueryParam(url: String, key: String): String? {
+        val qIdx = url.indexOf('?')
+        if (qIdx < 0) return null
+        val query = url.substring(qIdx + 1)
+        for (pair in query.split('&')) {
+            val eq = pair.indexOf('=')
+            if (eq <= 0) continue
+            if (pair.substring(0, eq) == key) {
+                return runCatching { URLDecoder.decode(pair.substring(eq + 1), "UTF-8") }.getOrNull()
+            }
+        }
+        return null
+    }
+
+    companion object {
+        private const val TAG = "XHiddenBrowser"
+
+        private val DOM_EXTRACT_JS = """
+            (function() {
+              try {
+                var meta = document.querySelector('meta[name="twitter-site-verification"]');
+                var verification = meta ? (meta.getAttribute('content') || '') : '';
+                var svgs = Array.prototype.slice.call(document.querySelectorAll('[id^="loading-x-anim"]'));
+                svgs.sort(function(a, b) {
+                  var ai = parseInt((a.id || '').replace(/\D+/g, ''), 10) || 0;
+                  var bi = parseInt((b.id || '').replace(/\D+/g, ''), 10) || 0;
+                  return ai - bi;
+                });
+                var svgPaths = [];
+                svgs.forEach(function(svg) {
+                  var paths = svg.querySelectorAll('path');
+                  if (paths.length >= 2) {
+                    svgPaths.push(paths[1].getAttribute('d') || '');
+                  } else if (paths.length === 1) {
+                    svgPaths.push(paths[0].getAttribute('d') || '');
+                  }
+                });
+                var scripts = document.querySelectorAll('script[src]');
+                var ondemand = '';
+                for (var i = 0; i < scripts.length; i++) {
+                  var src = scripts[i].getAttribute('src') || '';
+                  if (src.indexOf('ondemand.s.') >= 0) { ondemand = src; break; }
+                }
+                if (!ondemand) {
+                  var html = document.documentElement ? document.documentElement.innerHTML : '';
+                  var m = html.match(/ondemand\.s\.([a-f0-9]{6,16})a\.js/i);
+                  if (m) ondemand = 'https://abs.twimg.com/responsive-web/client-web/ondemand.s.' + m[1] + 'a.js';
+                }
+                return JSON.stringify({ verification: verification, svgPaths: svgPaths, ondemand: ondemand });
+              } catch (e) {
+                return JSON.stringify({ verification: '', svgPaths: [], ondemand: '' });
+              }
+            })();
+        """.trimIndent()
+    }
+}

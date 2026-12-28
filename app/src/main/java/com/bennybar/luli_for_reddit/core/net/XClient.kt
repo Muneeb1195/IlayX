@@ -1,0 +1,1056 @@
+package com.bennybar.luli_for_reddit.core.net
+
+import com.bennybar.luli_for_reddit.core.XConstants
+import com.bennybar.luli_for_reddit.core.storage.SecureStore
+import com.bennybar.luli_for_reddit.core.storage.XAccountSession
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
+import okhttp3.CacheControl
+import okhttp3.FormBody
+import okhttp3.Headers
+import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import org.json.JSONArray
+import org.json.JSONObject
+import java.util.UUID
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
+
+/**
+ * 100% direct first-party X GraphQL, REST v1.1/v2, CAPI Poll, and Guest Token HTTP client.
+ *
+ * Key reliability features:
+ * - Zero third-party proxy fallbacks (all traffic talks directly to `x.com`, `api.x.com`, `caps.x.com`).
+ * - Merges every response `Set-Cookie` header back into the account's full cookie bundle in
+ *   [SecureStore], guarded by an atomic account-switch [generation] counter.
+ * - Transparent single retry on rotated CSRF token (HTTP 403 / Code 353).
+ * - Sub-millisecond Code 336 missing-feature-flag patching + retry.
+ * - Bounded 404 self-healing (txId refresh -> webpack scan -> [XHiddenBrowser] live sniffing).
+ * - Per-(account, operation) rate-limit short-circuiting via [XRateLimitTracker].
+ */
+class XClient(
+    private val httpClient: OkHttpClient,
+    private val secureStore: SecureStore,
+    val registry: XEndpointRegistry,
+    val txIdProvider: XClientTransactionIdProvider,
+    val rateLimitTracker: XRateLimitTracker,
+    val mediaUploader: XMediaUploader,
+) {
+    private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
+    private val generation = AtomicInteger(0)
+
+    @Volatile private var currentAccount: XAccountSession? = null
+    @Volatile private var guestToken: String? = null
+    @Volatile private var guestTokenFetchedMs: Long = 0L
+
+    private val fastClient: OkHttpClient by lazy {
+        httpClient.newBuilder()
+            .connectTimeout(10, TimeUnit.SECONDS)
+            .readTimeout(15, TimeUnit.SECONDS)
+            .build()
+    }
+
+    /** Called by SessionManager whenever the active account changes or signs out. */
+    fun setActiveAccount(account: XAccountSession?) {
+        generation.incrementAndGet()
+        currentAccount = account
+    }
+
+    fun invalidateSession() {
+        generation.incrementAndGet()
+        guestToken = null
+        guestTokenFetchedMs = 0L
+    }
+
+    fun activeAccount(): XAccountSession? = currentAccount
+
+    fun currentGeneration(): Int = generation.get()
+
+    // =========================================================================
+    // Timelines & Feeds
+    // =========================================================================
+
+    suspend fun fetchHomeForYou(
+        account: XAccountSession,
+        cursor: String? = null,
+        count: Int = 20,
+        forceNetwork: Boolean = false,
+    ): Result<String> {
+        val vars = JSONObject()
+            .put("count", count)
+            .put("includePromotedContent", false)
+            .put("latestControlAvailable", true)
+            .put("requestContext", if (cursor.isNullOrBlank()) "launch" else "ptr")
+            .put("withCommunity", true)
+        if (!cursor.isNullOrBlank()) vars.put("cursor", cursor)
+        return executeGraphqlGet("HomeTimeline", vars, account, forceNetwork = forceNetwork)
+    }
+
+    suspend fun fetchHomeFollowing(
+        account: XAccountSession,
+        cursor: String? = null,
+        count: Int = 20,
+        forceNetwork: Boolean = false,
+    ): Result<String> {
+        val vars = JSONObject()
+            .put("count", count)
+            .put("includePromotedContent", false)
+            .put("latestControlAvailable", true)
+            .put("requestContext", if (cursor.isNullOrBlank()) "launch" else "ptr")
+        if (!cursor.isNullOrBlank()) vars.put("cursor", cursor)
+        return executeGraphqlGet("HomeLatestTimeline", vars, account, forceNetwork = forceNetwork)
+    }
+
+    // =========================================================================
+    // Tweet Detail & Thread
+    // =========================================================================
+
+    suspend fun fetchTweetDetail(
+        account: XAccountSession,
+        tweetId: String,
+        cursor: String? = null,
+        rankingMode: String = "Relevance",
+        forceNetwork: Boolean = false,
+    ): Result<String> {
+        val vars = JSONObject()
+            .put("focalTweetId", tweetId)
+            .put("with_rux_injections", false)
+            .put("rankingMode", rankingMode)
+            .put("includePromotedContent", false)
+            .put("withCommunity", true)
+            .put("withQuickPromoteEligibilityTweetFields", true)
+            .put("withBirdwatchNotes", true)
+            .put("withVoice", true)
+            .put("withV2Timeline", true)
+        if (!cursor.isNullOrBlank()) vars.put("cursor", cursor)
+        return executeGraphqlGet(
+            operationName = "TweetDetail",
+            variables = vars,
+            account = account,
+            refererOverride = "${XConstants.BASE_URL}/i/status/$tweetId",
+            forceNetwork = forceNetwork,
+        )
+    }
+
+    suspend fun fetchTweetByRestId(
+        account: XAccountSession,
+        tweetId: String,
+    ): Result<String> {
+        val vars = JSONObject()
+            .put("tweetId", tweetId)
+            .put("withCommunity", true)
+            .put("includePromotedContent", false)
+            .put("withVoice", true)
+        return executeGraphqlGet("TweetResultByRestId", vars, account, useFastClient = true)
+    }
+
+    /** First-party X Guest Token single-tweet fetch for signed-out deep links (zero third-party proxies). */
+    suspend fun fetchTweetWithGuestToken(tweetId: String): Result<String> = withContext(Dispatchers.IO) {
+        runCatching {
+            val token = ensureGuestToken() ?: error("Unable to obtain X guest token")
+            val resolved = registry.resolve("TweetResultByRestId")
+            val path = "/i/api/graphql/${resolved.queryId}/${resolved.operationName}"
+            val vars = JSONObject()
+                .put("tweetId", tweetId)
+                .put("withCommunity", false)
+                .put("includePromotedContent", false)
+                .put("withVoice", false)
+            val urlBuilder = "https://api.x.com/graphql/${resolved.queryId}/${resolved.operationName}".toHttpUrl().newBuilder()
+                .addQueryParameter("variables", vars.toString())
+                .addQueryParameter("features", resolved.featuresJson)
+            XConstants.fieldTogglesFor("TweetResultByRestId")?.let {
+                urlBuilder.addQueryParameter("fieldToggles", it)
+            }
+            val txId = txIdProvider.generate("GET", path)
+            val req = Request.Builder()
+                .url(urlBuilder.build())
+                .header("Authorization", "Bearer ${XConstants.WEB_BEARER_TOKEN}")
+                .header("x-guest-token", token)
+                .header("x-client-transaction-id", txId)
+                .header("User-Agent", XConstants.WEB_USER_AGENT)
+                .header("Accept", "*/*")
+                .get()
+                .build()
+            fastClient.await(req).use { resp ->
+                val body = resp.body.string()
+                if (!resp.isSuccessful) error("Guest tweet fetch failed (HTTP ${resp.code})")
+                body
+            }
+        }
+    }
+
+    // =========================================================================
+    // Users & Profiles
+    // =========================================================================
+
+    suspend fun fetchViewer(account: XAccountSession): Result<String> {
+        val vars = JSONObject().put("withCommunitiesMemberships", true)
+        return executeGraphqlGet("Viewer", vars, account, useFastClient = true)
+    }
+
+    suspend fun fetchUserByScreenName(account: XAccountSession, handle: String): Result<String> {
+        val vars = JSONObject()
+            .put("screen_name", handle.trim().removePrefix("@"))
+            .put("withSafetyModeUserFields", true)
+        return executeGraphqlGet(
+            operationName = "UserByScreenName",
+            variables = vars,
+            account = account,
+            refererOverride = "${XConstants.BASE_URL}/${handle.trim().removePrefix("@")}",
+        )
+    }
+
+    suspend fun fetchUserByRestId(account: XAccountSession, userId: String): Result<String> {
+        val vars = JSONObject()
+            .put("userId", userId)
+            .put("withSafetyModeUserFields", true)
+        return executeGraphqlGet("UserByRestId", vars, account)
+    }
+
+    suspend fun fetchUserTimeline(
+        account: XAccountSession,
+        userId: String,
+        operationName: String,
+        cursor: String? = null,
+        count: Int = 20,
+    ): Result<String> {
+        val vars = JSONObject()
+            .put("userId", userId)
+            .put("count", count)
+            .put("includePromotedContent", false)
+            .put("withQuickPromoteEligibilityTweetFields", true)
+            .put("withVoice", true)
+            .put("withV2Timeline", true)
+        if (operationName == "UserTweetsAndReplies") {
+            vars.put("withCommunity", true)
+        }
+        if (operationName == "Likes") {
+            vars.put("withClientEventToken", false)
+            vars.put("withBirdwatchNotes", true)
+        }
+        if (!cursor.isNullOrBlank()) vars.put("cursor", cursor)
+        return executeGraphqlGet(operationName, vars, account)
+    }
+
+    suspend fun fetchBookmarks(
+        account: XAccountSession,
+        cursor: String? = null,
+        count: Int = 20,
+    ): Result<String> {
+        val vars = JSONObject()
+            .put("count", count)
+            .put("includePromotedContent", false)
+        if (!cursor.isNullOrBlank()) vars.put("cursor", cursor)
+        return executeGraphqlGet("Bookmarks", vars, account)
+    }
+
+    // =========================================================================
+    // Search, Typeahead & Trends
+    // =========================================================================
+
+    suspend fun searchTimeline(
+        account: XAccountSession,
+        query: String,
+        product: String = "Top",
+        cursor: String? = null,
+        count: Int = 20,
+    ): Result<String> {
+        val vars = JSONObject()
+            .put("rawQuery", query)
+            .put("count", count)
+            .put("querySource", "typed_query")
+            .put("product", product)
+        if (!cursor.isNullOrBlank()) vars.put("cursor", cursor)
+        return executeGraphqlGet(
+            operationName = "SearchTimeline",
+            variables = vars,
+            account = account,
+            refererOverride = "${XConstants.BASE_URL}/search",
+        )
+    }
+
+    suspend fun searchAdaptiveFallback(
+        account: XAccountSession,
+        query: String,
+        product: String = "Top",
+        cursor: String? = null,
+    ): Result<String> {
+        val params = linkedMapOf(
+            "include_profile_interstitial_type" to "1",
+            "include_blocking" to "1",
+            "include_blocked_by" to "1",
+            "include_followed_by" to "1",
+            "include_mute_edge" to "1",
+            "include_can_dm" to "1",
+            "q" to query,
+            "count" to "20",
+            "query_source" to "typed_query",
+            "pc" to "1",
+            "spelling_corrections" to "1",
+            "tweet_mode" to "extended",
+        )
+        if (product.equals("Latest", ignoreCase = true)) params["tweet_search_mode"] = "live"
+        if (product.equals("People", ignoreCase = true)) params["result_filter"] = "user"
+        if (product.equals("Media", ignoreCase = true)) params["result_filter"] = "image"
+        if (!cursor.isNullOrBlank()) params["cursor"] = cursor
+        return executeRestGet("/i/api/2/search/adaptive.json", params, account)
+    }
+
+    suspend fun fetchTypeahead(account: XAccountSession, query: String): Result<String> {
+        val params = mapOf(
+            "include_ext_is_blue_verified" to "1",
+            "q" to query,
+            "src" to "search_box",
+            "result_type" to "events,users,topics,lists",
+        )
+        return executeRestGet("/i/api/1.1/search/typeahead.json", params, account, useFastClient = true)
+    }
+
+    suspend fun fetchExploreTrends(account: XAccountSession): Result<String> {
+        val params = mapOf(
+            "include_profile_interstitial_type" to "1",
+            "include_blocking" to "1",
+            "include_mute_edge" to "1",
+            "count" to "30",
+            "candidate_source" to "trends",
+            "include_page_configuration" to "false",
+            "entity_tokens" to "false",
+        )
+        return executeRestGet("/i/api/2/guide.json", params, account)
+    }
+
+    // =========================================================================
+    // X Lists & X Communities
+    // =========================================================================
+
+    suspend fun fetchListsManagement(account: XAccountSession, cursor: String? = null): Result<String> {
+        val vars = JSONObject().put("count", 100)
+        if (!cursor.isNullOrBlank()) vars.put("cursor", cursor)
+        return executeGraphqlGet("ListsManagementPageTimeline", vars, account)
+    }
+
+    suspend fun fetchOwnedListsRest(account: XAccountSession): Result<String> {
+        val params = mapOf(
+            "user_id" to account.userId,
+            "reverse" to "true",
+        )
+        return executeRestGet("/i/api/1.1/lists/list.json", params, account)
+    }
+
+    suspend fun fetchListTweets(
+        account: XAccountSession,
+        listId: String,
+        cursor: String? = null,
+        count: Int = 20,
+    ): Result<String> {
+        val vars = JSONObject()
+            .put("listId", listId)
+            .put("count", count)
+        if (!cursor.isNullOrBlank()) vars.put("cursor", cursor)
+        return executeGraphqlGet("ListLatestTweetsTimeline", vars, account)
+    }
+
+    suspend fun createList(
+        account: XAccountSession,
+        name: String,
+        description: String,
+        isPrivate: Boolean,
+    ): Result<String> {
+        val vars = JSONObject()
+            .put("name", name)
+            .put("description", description)
+            .put("isPrivate", isPrivate)
+        return executeGraphqlPost("CreateList", vars, account)
+    }
+
+    suspend fun deleteList(account: XAccountSession, listId: String): Result<String> {
+        val vars = JSONObject().put("listId", listId)
+        return executeGraphqlPost("DeleteList", vars, account)
+    }
+
+    suspend fun setListMember(account: XAccountSession, listId: String, userId: String, add: Boolean): Result<String> {
+        val op = if (add) "ListAddMember" else "ListRemoveMember"
+        val vars = JSONObject().put("listId", listId).put("userId", userId)
+        return executeGraphqlPost(op, vars, account)
+    }
+
+    suspend fun fetchCommunitiesExplore(account: XAccountSession, cursor: String? = null): Result<String> {
+        val vars = JSONObject().put("count", 20)
+        if (!cursor.isNullOrBlank()) vars.put("cursor", cursor)
+        return executeGraphqlGet("CommunitiesMainPageTimeline", vars, account)
+    }
+
+    suspend fun fetchCommunityDetail(account: XAccountSession, communityId: String): Result<String> {
+        val vars = JSONObject().put("communityId", communityId)
+        return executeGraphqlGet("CommunityQuery", vars, account)
+    }
+
+    suspend fun fetchCommunityTweets(
+        account: XAccountSession,
+        communityId: String,
+        rankingMode: String = "Recency",
+        cursor: String? = null,
+        count: Int = 20,
+    ): Result<String> {
+        val vars = JSONObject()
+            .put("communityId", communityId)
+            .put("count", count)
+            .put("displayLocation", "Community")
+            .put("rankingMode", rankingMode)
+            .put("withCommunity", true)
+        if (!cursor.isNullOrBlank()) vars.put("cursor", cursor)
+        return executeGraphqlGet("CommunityTweetsTimeline", vars, account)
+    }
+
+    suspend fun setCommunityMembership(account: XAccountSession, communityId: String, join: Boolean): Result<String> {
+        val op = if (join) "JoinCommunity" else "LeaveCommunity"
+        val vars = JSONObject().put("communityId", communityId)
+        return executeGraphqlPost(op, vars, account)
+    }
+
+    // =========================================================================
+    // Notifications & Direct Messages
+    // =========================================================================
+
+    suspend fun fetchNotifications(
+        account: XAccountSession,
+        tab: String = "all",
+        cursor: String? = null,
+        count: Int = 30,
+    ): Result<String> {
+        val path = when (tab.lowercase()) {
+            "mentions" -> "/i/api/2/notifications/mentions.json"
+            "verified" -> "/i/api/2/notifications/verified.json"
+            else -> "/i/api/2/notifications/all.json"
+        }
+        val params = linkedMapOf(
+            "include_profile_interstitial_type" to "1",
+            "include_blocking" to "1",
+            "include_mute_edge" to "1",
+            "include_can_dm" to "1",
+            "count" to count.toString(),
+            "tweet_mode" to "extended",
+            "ext" to "mediaStats,highlightedLabel,voiceInfo",
+        )
+        if (!cursor.isNullOrBlank()) params["cursor"] = cursor
+        return executeRestGet(path, params, account)
+    }
+
+    suspend fun fetchDmInbox(account: XAccountSession): Result<String> {
+        val params = mapOf(
+            "nsfw_filtering_enabled" to "false",
+            "filter_low_quality" to "true",
+            "include_quality" to "all",
+            "include_profile_interstitial_type" to "1",
+            "include_blocking" to "1",
+            "include_mute_edge" to "1",
+            "dm_secret_conversations_enabled" to "false",
+            "include_groups" to "true",
+            "include_inbox_timelines" to "true",
+            "include_ext_media_color" to "true",
+            "supports_reactions" to "true",
+            "cards_platform" to "Web-12",
+            "include_cards" to "1",
+            "ext" to "mediaColor,altText,businessAffiliationsLabel",
+        )
+        return executeRestGet("/i/api/1.1/dm/inbox_initial_state.json", params, account)
+    }
+
+    suspend fun fetchDmConversation(
+        account: XAccountSession,
+        conversationId: String,
+        maxId: String? = null,
+    ): Result<String> {
+        val params = linkedMapOf(
+            "context" to "FETCH_DM_CONVERSATION",
+            "include_profile_interstitial_type" to "1",
+            "supports_reactions" to "true",
+            "cards_platform" to "Web-12",
+            "include_cards" to "1",
+            "tweet_mode" to "extended",
+        )
+        if (!maxId.isNullOrBlank()) params["max_id"] = maxId
+        return executeRestGet("/i/api/1.1/dm/conversation/$conversationId.json", params, account)
+    }
+
+    suspend fun sendDmMessage(
+        account: XAccountSession,
+        conversationId: String,
+        text: String,
+        mediaId: String? = null,
+    ): Result<String> = withContext(Dispatchers.IO) {
+        runCatching {
+            val path = "/i/api/1.1/dm/new2.json"
+            val bodyJson = JSONObject()
+                .put("conversation_id", conversationId)
+                .put("request_id", UUID.randomUUID().toString())
+                .put("text", text)
+                .put("cards_platform", "Web-12")
+                .put("include_cards", 1)
+                .put("dm_users", false)
+            if (!mediaId.isNullOrBlank()) {
+                bodyJson.put("media_id", mediaId)
+            }
+            val txId = txIdProvider.generate("POST", path, account.cookieHeader)
+            val req = buildBaseRequest("${XConstants.BASE_URL}$path", account, txId, "${XConstants.BASE_URL}/messages/$conversationId")
+                .post(bodyJson.toString().toRequestBody(jsonMediaType))
+                .build()
+            executeRawWithCookieSync(req, account, "SendDm").getOrThrow()
+        }
+    }
+
+    suspend fun markDmRead(
+        account: XAccountSession,
+        conversationId: String,
+        lastReadEventId: String,
+    ): Result<Unit> = postRestForm(
+        account = account,
+        path = "/i/api/1.1/dm/conversation/$conversationId/mark_read.json",
+        params = mapOf(
+            "conversationId" to conversationId,
+            "last_read_event_id" to lastReadEventId,
+        ),
+    )
+
+    // =========================================================================
+    // Tweet, User & Poll Mutations + X Native Translation
+    // =========================================================================
+
+    suspend fun setLike(account: XAccountSession, tweetId: String, like: Boolean): Result<Unit> {
+        val op = if (like) "FavoriteTweet" else "UnfavoriteTweet"
+        val vars = JSONObject().put("tweet_id", tweetId)
+        return executeGraphqlPost(op, vars, account).map {}
+    }
+
+    suspend fun setRepost(account: XAccountSession, tweetId: String, repost: Boolean): Result<Unit> {
+        val op = if (repost) "CreateRetweet" else "DeleteRetweet"
+        val key = if (repost) "tweet_id" else "source_tweet_id"
+        val vars = JSONObject().put(key, tweetId).put("dark_request", false)
+        return executeGraphqlPost(op, vars, account).map {}
+    }
+
+    suspend fun setBookmark(account: XAccountSession, tweetId: String, bookmark: Boolean): Result<Unit> {
+        val op = if (bookmark) "CreateBookmark" else "DeleteBookmark"
+        val vars = JSONObject().put("tweet_id", tweetId)
+        return executeGraphqlPost(op, vars, account).map {}
+    }
+
+    suspend fun createTweet(
+        account: XAccountSession,
+        text: String,
+        replyToTweetId: String? = null,
+        quoteTweetUrl: String? = null,
+        mediaIds: List<String> = emptyList(),
+        communityId: String? = null,
+        conversationControl: String? = null, // "Community" | "ByInvitation" | "Verified" | null (Everyone)
+    ): Result<String> {
+        val mediaEntities = JSONArray().apply {
+            mediaIds.forEach { mid ->
+                put(JSONObject().put("media_id", mid).put("tagged_users", JSONArray()))
+            }
+        }
+        val vars = JSONObject()
+            .put("tweet_text", text)
+            .put("dark_request", false)
+            .put("media", JSONObject().put("media_entities", mediaEntities).put("possibly_sensitive", false))
+            .put("semantic_annotation_ids", JSONArray())
+
+        if (!replyToTweetId.isNullOrBlank()) {
+            vars.put(
+                "reply",
+                JSONObject()
+                    .put("in_reply_to_tweet_id", replyToTweetId)
+                    .put("exclude_reply_user_ids", JSONArray()),
+            )
+        }
+        if (!quoteTweetUrl.isNullOrBlank()) {
+            vars.put("attachment_url", quoteTweetUrl)
+        }
+        if (!communityId.isNullOrBlank()) {
+            vars.put("broadcast", false)
+            vars.put("community_id", communityId)
+        }
+        if (!conversationControl.isNullOrBlank()) {
+            vars.put("conversation_control", JSONObject().put("mode", conversationControl))
+        }
+        return executeGraphqlPost("CreateTweet", vars, account)
+    }
+
+    suspend fun deleteTweet(account: XAccountSession, tweetId: String): Result<Unit> {
+        val vars = JSONObject().put("tweet_id", tweetId).put("dark_request", false)
+        return executeGraphqlPost("DeleteTweet", vars, account).map {}
+    }
+
+    suspend fun setFollow(account: XAccountSession, targetUserId: String, follow: Boolean): Result<Unit> =
+        postRestForm(
+            account = account,
+            path = if (follow) "/i/api/1.1/friendships/create.json" else "/i/api/1.1/friendships/destroy.json",
+            params = mapOf("user_id" to targetUserId),
+        )
+
+    suspend fun setMuteUser(
+        account: XAccountSession,
+        targetUserId: String,
+        handle: String = "",
+        mute: Boolean,
+    ): Result<Unit> = postRestForm(
+        account = account,
+        path = if (mute) "/i/api/1.1/mutes/users/create.json" else "/i/api/1.1/mutes/users/destroy.json",
+        params = moderationTargetParams(targetUserId, handle),
+    )
+
+    suspend fun setBlockUser(
+        account: XAccountSession,
+        targetUserId: String,
+        handle: String = "",
+        block: Boolean,
+    ): Result<Unit> = postRestForm(
+        account = account,
+        path = if (block) "/i/api/1.1/blocks/create.json" else "/i/api/1.1/blocks/destroy.json",
+        params = moderationTargetParams(targetUserId, handle),
+    )
+
+    suspend fun votePoll(
+        account: XAccountSession,
+        tweetId: String,
+        cardUri: String,
+        choiceIndex: Int,
+        choiceCount: Int = 4,
+        cardNameOverride: String = "",
+    ): Result<String> = withContext(Dispatchers.IO) {
+        runCatching {
+            val txId = txIdProvider.generate("POST", "/v2/capi/passthrough/1", account.cookieHeader)
+            val cardName = cardNameOverride.ifBlank { "poll${choiceCount.coerceIn(2, 4)}choice_text_only" }
+            val body = FormBody.Builder()
+                .add("twitter:string:card_uri", cardUri)
+                .add("twitter:long:original_tweet_id", tweetId)
+                .add("twitter:string:response_card_name", cardName)
+                .add("twitter:string:cards_platform", "Web-12")
+                .add("twitter:string:selected_choice", choiceIndex.toString())
+                .build()
+            val req = buildBaseRequest(XConstants.CAPI_POLL_URL, account, txId).post(body).build()
+            executeRawWithCookieSync(req, account, "VotePoll").getOrThrow()
+        }
+    }
+
+    /** X first-party native tweet translation endpoint (`strato/column/None/tweetId=...,destinationLanguage=...`). */
+    suspend fun translateTweetNative(
+        account: XAccountSession,
+        tweetId: String,
+        destinationLanguage: String,
+    ): Result<String> {
+        val path = "/i/api/1.1/strato/column/None/tweetId=$tweetId,destinationLanguage=None,translationSource=Some(Google),feature=None,ranking=None/translation/service/translateTweet"
+        val params = mapOf("destination_language" to destinationLanguage)
+        return executeRestGet(path, params, account, useFastClient = true)
+    }
+
+    /** Direct authenticated `verify_credentials.json` + HTML `__INITIAL_STATE__` helpers for login verification. */
+    suspend fun fetchVerifyCredentials(cookieHeader: String, ct0: String): Result<String> = withContext(Dispatchers.IO) {
+        runCatching {
+            val path = "/i/api/1.1/account/verify_credentials.json"
+            val txId = txIdProvider.generate("GET", path, cookieHeader)
+            val req = Request.Builder()
+                .url("${XConstants.BASE_URL}$path?include_email=false&skip_status=true")
+                .header("Authorization", "Bearer ${XConstants.WEB_BEARER_TOKEN}")
+                .header("Cookie", cookieHeader)
+                .header("x-csrf-token", ct0)
+                .header("x-twitter-auth-type", "OAuth2Session")
+                .header("x-twitter-active-user", "yes")
+                .header("x-client-transaction-id", txId)
+                .header("User-Agent", XConstants.WEB_USER_AGENT)
+                .header("Referer", "${XConstants.BASE_URL}/home")
+                .get()
+                .build()
+            fastClient.await(req).use { resp ->
+                val body = resp.body.string()
+                if (!resp.isSuccessful) error("verify_credentials failed (HTTP ${resp.code})")
+                body
+            }
+        }
+    }
+
+    suspend fun fetchHomeHtml(cookieHeader: String): Result<String> = withContext(Dispatchers.IO) {
+        runCatching {
+            val req = Request.Builder()
+                .url("${XConstants.BASE_URL}/home")
+                .header("Cookie", cookieHeader)
+                .header("User-Agent", XConstants.WEB_USER_AGENT)
+                .header("Accept", "text/html,application/xhtml+xml")
+                .get()
+                .build()
+            fastClient.await(req).use { resp ->
+                val body = resp.body.string()
+                if (!resp.isSuccessful) error("x.com/home HTML failed (HTTP ${resp.code})")
+                body
+            }
+        }
+    }
+
+    // =========================================================================
+    // Core Transport + Self-Healing Engine
+    // =========================================================================
+
+    private suspend fun executeGraphqlGet(
+        operationName: String,
+        variables: JSONObject,
+        account: XAccountSession,
+        refererOverride: String? = null,
+        useFastClient: Boolean = false,
+        forceNetwork: Boolean = false,
+    ): Result<String> = executeGraphql(
+        isPost = false,
+        operationName = operationName,
+        variables = variables,
+        account = account,
+        refererOverride = refererOverride,
+        validateData = true,
+        useFastClient = useFastClient,
+        forceNetwork = forceNetwork,
+    )
+
+    private suspend fun executeGraphqlPost(
+        operationName: String,
+        variables: JSONObject,
+        account: XAccountSession,
+        refererOverride: String? = null,
+        useFastClient: Boolean = false,
+    ): Result<String> = executeGraphql(
+        isPost = true,
+        operationName = operationName,
+        variables = variables,
+        account = account,
+        refererOverride = refererOverride,
+        validateData = false,
+        useFastClient = useFastClient,
+        forceNetwork = false,
+    )
+
+    private suspend fun executeGraphql(
+        isPost: Boolean,
+        operationName: String,
+        variables: JSONObject,
+        account: XAccountSession,
+        txIdRefreshed: Boolean = false,
+        featurePatched: Boolean = false,
+        csrfRetried: Boolean = false,
+        browserHealed: Boolean = false,
+        transientRetries: Int = 0,
+        refererOverride: String? = null,
+        validateData: Boolean = false,
+        useFastClient: Boolean = false,
+        forceNetwork: Boolean = false,
+    ): Result<String> = withContext(Dispatchers.IO) {
+        val activeAcct = latestAccountSnapshot(account)
+        rateLimitTracker.getBlockedUntilEpochMs(activeAcct.userId, operationName)?.let { resetAt ->
+            return@withContext Result.failure(XApiException.RateLimited(operationName, resetAt))
+        }
+
+        val resolved = registry.resolve(operationName)
+        if (resolved.queryId.isBlank()) {
+            return@withContext Result.failure(XApiException.NotFoundOrInvalidTxId(operationName, 404))
+        }
+        val path = "/i/api/graphql/${resolved.queryId}/${resolved.operationName}"
+        val method = if (isPost) "POST" else "GET"
+        val txId = txIdProvider.generate(method, path, activeAcct.cookieHeader)
+
+        val req = if (isPost) {
+            val featuresObj = runCatching { JSONObject(resolved.featuresJson) }.getOrElse { JSONObject() }
+            val payload = JSONObject()
+                .put("variables", variables)
+                .put("features", featuresObj)
+                .put("queryId", resolved.queryId)
+            buildBaseRequest("${XConstants.BASE_URL}$path", activeAcct, txId, refererOverride)
+                .post(payload.toString().toRequestBody(jsonMediaType))
+                .build()
+        } else {
+            val urlBuilder = "${XConstants.BASE_URL}$path".toHttpUrl().newBuilder()
+                .addQueryParameter("variables", variables.toString())
+                .addQueryParameter("features", resolved.featuresJson)
+            XConstants.fieldTogglesFor(operationName)?.let { toggles ->
+                urlBuilder.addQueryParameter("fieldToggles", toggles)
+            }
+            val reqBuilder = buildBaseRequest(urlBuilder.build().toString(), activeAcct, txId, refererOverride).get()
+            if (forceNetwork) reqBuilder.cacheControl(CacheControl.FORCE_NETWORK)
+            reqBuilder.build()
+        }
+
+        val startGen = generation.get()
+        val client = if (useFastClient) fastClient else httpClient
+        val triple = runCatching {
+            client.await(req).use { resp ->
+                Triple(resp.code, resp.body.string(), resp.headers)
+            }
+        }.getOrElse { return@withContext Result.failure(it) }
+
+        val (code, body, headers) = triple
+        rateLimitTracker.recordResponseHeaders(activeAcct.userId, operationName, headers)
+        val updatedAcct = syncResponseCookies(activeAcct, startGen, headers)
+
+        val classified = XErrorClassifier.classifyResponse(
+            operationName = operationName,
+            httpCode = code,
+            body = body,
+            headers = headers,
+            requireUsableData = validateData,
+        ) ?: return@withContext Result.success(body)
+
+        when (classified) {
+            is XApiException.RateLimited -> {
+                rateLimitTracker.markExhausted(updatedAcct.userId, operationName, classified.resetAtEpochMs)
+                Result.failure(classified)
+            }
+
+            is XApiException.CsrfMismatch -> {
+                if (!csrfRetried && updatedAcct.ct0 != activeAcct.ct0) {
+                    executeGraphql(
+                        isPost, operationName, variables, updatedAcct,
+                        txIdRefreshed = txIdRefreshed, featurePatched = featurePatched,
+                        csrfRetried = true, browserHealed = browserHealed,
+                        transientRetries = transientRetries, refererOverride = refererOverride,
+                        validateData = validateData, useFastClient = useFastClient, forceNetwork = forceNetwork,
+                    )
+                } else {
+                    Result.failure(classified)
+                }
+            }
+
+            is XApiException.MissingFeatureFlags -> {
+                if (!featurePatched && registry.patchMissingFeatures(operationName, classified.missingFlags)) {
+                    executeGraphql(
+                        isPost, operationName, variables, updatedAcct,
+                        txIdRefreshed = txIdRefreshed, featurePatched = true,
+                        csrfRetried = csrfRetried, browserHealed = browserHealed,
+                        transientRetries = transientRetries, refererOverride = refererOverride,
+                        validateData = validateData, useFastClient = useFastClient, forceNetwork = forceNetwork,
+                    )
+                } else {
+                    registry.scheduleBackgroundRefresh(updatedAcct.cookieHeader)
+                    Result.failure(classified)
+                }
+            }
+
+            is XApiException.TransientServerError -> {
+                if (transientRetries < 1) {
+                    delay(450L)
+                    executeGraphql(
+                        isPost, operationName, variables, updatedAcct,
+                        txIdRefreshed = txIdRefreshed, featurePatched = featurePatched,
+                        csrfRetried = csrfRetried, browserHealed = browserHealed,
+                        transientRetries = transientRetries + 1, refererOverride = refererOverride,
+                        validateData = validateData, useFastClient = useFastClient, forceNetwork = forceNetwork,
+                    )
+                } else {
+                    Result.failure(classified)
+                }
+            }
+
+            is XApiException.NotFoundOrInvalidTxId -> {
+                if (!txIdRefreshed && txIdProvider.forceRefresh(
+                        timeoutMs = 3_000L,
+                        cookieHeader = updatedAcct.cookieHeader,
+                        allowBrowserFallback = false,
+                    )
+                ) {
+                    executeGraphql(
+                        isPost, operationName, variables, updatedAcct,
+                        txIdRefreshed = true, featurePatched = featurePatched,
+                        csrfRetried = csrfRetried, browserHealed = browserHealed,
+                        transientRetries = transientRetries, refererOverride = refererOverride,
+                        validateData = validateData, useFastClient = useFastClient, forceNetwork = forceNetwork,
+                    )
+                } else if (!browserHealed) {
+                    // Escalate once: fast webpack scan, then headless XHiddenBrowser live hash capture
+                    val refreshed = registry.refreshFromLiveBundles(
+                        cookieHeader = updatedAcct.cookieHeader,
+                        force = true,
+                        allowBrowserFallback = true,
+                    )
+                    val healed = refreshed > 0 || registry.healOperationViaBrowser(operationName, updatedAcct.cookieHeader)
+                    if (healed) {
+                        executeGraphql(
+                            isPost, operationName, variables, updatedAcct,
+                            txIdRefreshed = true, featurePatched = featurePatched,
+                            csrfRetried = csrfRetried, browserHealed = true,
+                            transientRetries = transientRetries, refererOverride = refererOverride,
+                            validateData = validateData, useFastClient = useFastClient, forceNetwork = forceNetwork,
+                        )
+                    } else {
+                        Result.failure(classified)
+                    }
+                } else {
+                    Result.failure(classified)
+                }
+            }
+
+            is XApiException.AuthOrChallengeError,
+            is XApiException.GraphqlError,
+            -> Result.failure(classified)
+        }
+    }
+
+    private suspend fun executeRestGet(
+        path: String,
+        params: Map<String, String>,
+        account: XAccountSession,
+        useFastClient: Boolean = false,
+        csrfRetried: Boolean = false,
+    ): Result<String> = withContext(Dispatchers.IO) {
+        val activeAcct = latestAccountSnapshot(account)
+        rateLimitTracker.getBlockedUntilEpochMs(activeAcct.userId, path)?.let { resetAt ->
+            return@withContext Result.failure(XApiException.RateLimited(path, resetAt))
+        }
+        val urlBuilder = "${XConstants.BASE_URL}$path".toHttpUrl().newBuilder()
+        params.forEach { (k, v) -> urlBuilder.addQueryParameter(k, v) }
+        val txId = txIdProvider.generate("GET", path, activeAcct.cookieHeader)
+        val req = buildBaseRequest(urlBuilder.build().toString(), activeAcct, txId).get().build()
+
+        val startGen = generation.get()
+        val client = if (useFastClient) fastClient else httpClient
+        val triple = runCatching {
+            client.await(req).use { resp ->
+                Triple(resp.code, resp.body.string(), resp.headers)
+            }
+        }.getOrElse { return@withContext Result.failure(it) }
+
+        val (code, body, headers) = triple
+        rateLimitTracker.recordResponseHeaders(activeAcct.userId, path, headers)
+        val updatedAcct = syncResponseCookies(activeAcct, startGen, headers)
+
+        val classified = XErrorClassifier.classifyResponse(path, code, body, headers, requireUsableData = false)
+            ?: return@withContext Result.success(body)
+
+        if (classified is XApiException.CsrfMismatch && !csrfRetried && updatedAcct.ct0 != activeAcct.ct0) {
+            return@withContext executeRestGet(path, params, updatedAcct, useFastClient, csrfRetried = true)
+        }
+        if (classified is XApiException.RateLimited) {
+            rateLimitTracker.markExhausted(updatedAcct.userId, path, classified.resetAtEpochMs)
+        }
+        Result.failure(classified)
+    }
+
+    private suspend fun postRestForm(
+        account: XAccountSession,
+        path: String,
+        params: Map<String, String>,
+    ): Result<Unit> = withContext(Dispatchers.IO) {
+        val activeAcct = latestAccountSnapshot(account)
+        val txId = txIdProvider.generate("POST", path, activeAcct.cookieHeader)
+        val bodyBuilder = FormBody.Builder()
+        params.forEach { (k, v) -> bodyBuilder.add(k, v) }
+        val req = buildBaseRequest("${XConstants.BASE_URL}$path", activeAcct, txId)
+            .post(bodyBuilder.build())
+            .build()
+        executeRawWithCookieSync(req, activeAcct, path).map {}
+    }
+
+    private suspend fun executeRawWithCookieSync(
+        req: Request,
+        account: XAccountSession,
+        opName: String,
+    ): Result<String> {
+        val startGen = generation.get()
+        return runCatching {
+            httpClient.await(req).use { resp ->
+                val body = resp.body.string()
+                rateLimitTracker.recordResponseHeaders(account.userId, opName, resp.headers)
+                syncResponseCookies(account, startGen, resp.headers)
+                val classified = XErrorClassifier.classifyResponse(opName, resp.code, body, resp.headers)
+                if (classified != null) throw classified
+                body
+            }
+        }
+    }
+
+    /**
+     * Merges response `Set-Cookie` headers into the account's full cookie jar and persists
+     * to [SecureStore] ONLY if the active account generation has not changed mid-flight.
+     */
+    private suspend fun syncResponseCookies(
+        account: XAccountSession,
+        requestGen: Int,
+        headers: Headers,
+    ): XAccountSession {
+        val setCookies = headers.values("Set-Cookie")
+        if (setCookies.isEmpty()) return account
+        val merged = WebSessionCookies.mergeSetCookies(account.cookieHeader, setCookies)
+        if (merged == account.cookieHeader) return account
+
+        val newAuth = WebSessionCookies.cookieValue(merged, "auth_token").orEmpty().ifBlank { account.authToken }
+        val newCt0 = WebSessionCookies.cookieValue(merged, "ct0").orEmpty().ifBlank { account.ct0 }
+        val updated = account.copy(cookieHeader = merged, authToken = newAuth, ct0 = newCt0)
+
+        if (generation.get() == requestGen && currentAccount?.handle.equals(account.handle, ignoreCase = true)) {
+            currentAccount = updated
+            runCatching { secureStore.updateAccountCookie(account.handle, merged) }
+        }
+        return updated
+    }
+
+    private fun latestAccountSnapshot(account: XAccountSession): XAccountSession {
+        val live = currentAccount
+        return if (live != null && live.handle.equals(account.handle, ignoreCase = true)) live else account
+    }
+
+    private suspend fun ensureGuestToken(): String? {
+        val cached = guestToken
+        if (!cached.isNullOrBlank() && System.currentTimeMillis() - guestTokenFetchedMs < GUEST_TOKEN_TTL_MS) {
+            return cached
+        }
+        val req = Request.Builder()
+            .url(XConstants.GUEST_ACTIVATE_URL)
+            .header("Authorization", "Bearer ${XConstants.WEB_BEARER_TOKEN}")
+            .header("User-Agent", XConstants.WEB_USER_AGENT)
+            .post("".toRequestBody(null))
+            .build()
+        return runCatching {
+            fastClient.await(req).use { resp ->
+                if (!resp.isSuccessful) return@runCatching null
+                val token = JSONObject(resp.body.string()).optString("guest_token")
+                if (token.isNotBlank()) {
+                    guestToken = token
+                    guestTokenFetchedMs = System.currentTimeMillis()
+                    token
+                } else {
+                    null
+                }
+            }
+        }.getOrNull()
+    }
+
+    private fun moderationTargetParams(targetUserId: String, handle: String): Map<String, String> {
+        val cleanId = targetUserId.trim()
+        val cleanHandle = handle.trim().removePrefix("@")
+        return when {
+            cleanId.isNotBlank() && cleanId.all(Char::isDigit) -> mapOf("user_id" to cleanId)
+            cleanHandle.isNotBlank() -> mapOf("screen_name" to cleanHandle)
+            else -> mapOf("user_id" to cleanId)
+        }
+    }
+
+    private fun buildBaseRequest(
+        url: String,
+        account: XAccountSession,
+        txId: String,
+        refererOverride: String? = null,
+    ): Request.Builder = Request.Builder()
+        .url(url)
+        .header("Authorization", "Bearer ${XConstants.WEB_BEARER_TOKEN}")
+        .header("Cookie", account.cookieHeader)
+        .header("x-csrf-token", account.ct0)
+        .header("x-twitter-auth-type", "OAuth2Session")
+        .header("x-twitter-active-user", "yes")
+        .header("x-twitter-client-language", "en")
+        .header("x-client-transaction-id", txId)
+        .header("User-Agent", XConstants.WEB_USER_AGENT)
+        .header("Referer", refererOverride ?: "${XConstants.BASE_URL}/home")
+        .header("Origin", XConstants.BASE_URL)
+        .header("Accept", "*/*")
+
+    companion object {
+        private const val GUEST_TOKEN_TTL_MS = 30 * 60 * 1000L
+    }
+}

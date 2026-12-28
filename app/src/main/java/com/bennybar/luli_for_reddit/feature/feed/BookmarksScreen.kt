@@ -1,0 +1,208 @@
+package com.bennybar.luli_for_reddit.feature.feed
+
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.DeleteSweep
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.bennybar.luli_for_reddit.app
+import com.bennybar.luli_for_reddit.core.relativeTime
+import com.bennybar.luli_for_reddit.nav.LocalNavigator
+import kotlinx.coroutines.launch
+
+@Composable
+fun BookmarksScreen() {
+    val controller = remember { app.feed.bookmarks() }
+    Scaffold(
+        topBar = { BloomTopBar("Bookmarks") },
+    ) { pad ->
+        TweetListView(
+            controller = controller,
+            modifier = Modifier.padding(pad),
+            emptyMessage = "No bookmarked posts yet.",
+        )
+    }
+}
+
+@Composable
+fun HistoryScreen() {
+    val entries by app.history.state.collectAsStateWithLifecycle()
+    val nav = LocalNavigator.current
+    Scaffold(
+        topBar = {
+            BloomTopBar(
+                title = "Reading History",
+                actions = {
+                    if (entries.isNotEmpty()) {
+                        IconButton(
+                            onClick = {
+                                app.history.clear()
+                                nav.showSnackbar("History cleared")
+                            },
+                            modifier = Modifier.testTag("clear_history_button"),
+                        ) {
+                            Icon(Icons.Rounded.DeleteSweep, "Clear history")
+                        }
+                    }
+                },
+            )
+        },
+    ) { pad ->
+        if (entries.isEmpty()) {
+            Box(Modifier.fillMaxSize().padding(pad), contentAlignment = Alignment.Center) {
+                Text("Posts you open will appear here.", color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        } else {
+            LazyColumn(
+                contentPadding = PaddingValues(12.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+                modifier = Modifier.fillMaxSize().padding(pad),
+            ) {
+                items(entries, key = { it.id }) { entry ->
+                    SavedEntryCard(
+                        handle = entry.authorHandle,
+                        displayName = entry.authorName,
+                        snippet = entry.textSnippet,
+                        timestampMs = entry.viewedAt,
+                        tag = "history_card_${entry.id}",
+                        onClick = { nav.openTweetId(entry.id, entry.authorHandle) },
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun OfflineScreen() {
+    val saved by app.offline.state.collectAsStateWithLifecycle()
+    val nav = LocalNavigator.current
+    val scope = rememberCoroutineScope()
+    Scaffold(
+        topBar = {
+            BloomTopBar(
+                title = "Saved Offline",
+                actions = {
+                    if (saved.isNotEmpty()) {
+                        IconButton(
+                            onClick = {
+                                scope.launch {
+                                    app.offline.clearAll()
+                                    nav.showSnackbar("Offline cache cleared")
+                                }
+                            },
+                            modifier = Modifier.testTag("clear_offline_button"),
+                        ) {
+                            Icon(Icons.Rounded.DeleteSweep, "Clear offline posts")
+                        }
+                    }
+                },
+            )
+        },
+    ) { pad ->
+        if (saved.isEmpty()) {
+            Box(Modifier.fillMaxSize().padding(pad), contentAlignment = Alignment.Center) {
+                Text(
+                    "Save threads from any post's ⋯ menu to read offline.",
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        } else {
+            LazyColumn(
+                contentPadding = PaddingValues(12.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+                modifier = Modifier.fillMaxSize().padding(pad),
+            ) {
+                items(saved, key = { it.id }) { entry ->
+                    SavedEntryCard(
+                        handle = entry.authorHandle,
+                        displayName = "",
+                        snippet = entry.title,
+                        timestampMs = entry.savedAt,
+                        tag = "offline_card_${entry.id}",
+                        onClick = { nav.openTweetId(entry.id, entry.authorHandle) },
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SavedEntryCard(
+    handle: String,
+    displayName: String,
+    snippet: String,
+    timestampMs: Long,
+    tag: String,
+    onClick: () -> Unit,
+) {
+    val cs = MaterialTheme.colorScheme
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(22.dp),
+        color = cs.surfaceContainerLow,
+        modifier = Modifier.fillMaxWidth().testTag(tag),
+    ) {
+        Column(Modifier.padding(14.dp)) {
+            Row(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    if (displayName.isNotBlank()) "$displayName · @$handle" else "@$handle",
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.SemiBold,
+                    color = cs.primary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+                if (timestampMs > 0L) {
+                    Text(
+                        relativeTime(timestampMs / 1000.0),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = cs.onSurfaceVariant,
+                    )
+                }
+            }
+            if (snippet.isNotBlank()) {
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    snippet,
+                    style = MaterialTheme.typography.bodyMedium,
+                    maxLines = 3,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+    }
+}

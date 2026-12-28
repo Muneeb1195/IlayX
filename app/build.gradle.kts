@@ -19,7 +19,7 @@ android {
     compileSdk = 37
 
     defaultConfig {
-        applicationId = "com.bennybar.luli_for_reddit"
+        applicationId = "com.aistudio.ilayforx.k7m2px"
         minSdk = 33
         targetSdk = 36
         // Must exceed every Flutter build's code: its per-ABI APKs were
@@ -58,10 +58,7 @@ android {
 
     splits {
         abi {
-            isEnable = true
-            reset()
-            include("armeabi-v7a", "arm64-v8a", "x86_64")
-            isUniversalApk = true
+            isEnable = false
         }
     }
 

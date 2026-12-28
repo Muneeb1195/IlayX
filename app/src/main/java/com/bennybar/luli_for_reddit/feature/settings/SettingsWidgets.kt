@@ -2,10 +2,8 @@
 
 package com.bennybar.luli_for_reddit.feature.settings
 
-import com.bennybar.luli_for_reddit.feature.feed.FeedChip
-import com.bennybar.luli_for_reddit.feature.feed.MenuGroup
+import androidx.compose.material3.FilterChip
 import com.bennybar.luli_for_reddit.ui.switchThumb
-import com.bennybar.luli_for_reddit.ui.subredditName
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.ui.semantics.Role
 import androidx.compose.foundation.selection.toggleable
@@ -199,8 +197,16 @@ internal class PickOption<T>(
 internal suspend fun <T> pickOption(options: List<PickOption<T>>, current: T?): T? =
     Overlays.show<PickOption<T>> { done ->
         OverlaySheet<PickOption<T>>(done) { close ->
-            MenuGroup {
-                for (o in options) item(o.label, o.icon, o.subtitle, selected = o.value == current) { close(o) }
+            Column(Modifier.fillMaxWidth()) {
+                for (o in options) {
+                    ListItem(
+                        headlineContent = { Text(o.label, fontWeight = if (o.value == current) FontWeight.SemiBold else FontWeight.Normal) },
+                        supportingContent = o.subtitle?.let { { Text(it) } },
+                        leadingContent = o.icon?.let { { Icon(it, null) } },
+                        colors = clearItem,
+                        modifier = Modifier.clickable { close(o) },
+                    )
+                }
             }
         }
     }?.value
@@ -293,28 +299,6 @@ internal suspend fun textDialog(
     )
 }
 
-/** The subreddits hidden from the front page ("Hide r/… for 7 days"), each with Unhide. */
-internal fun showHiddenSubsDialog() {
-    Overlays.launch { done ->
-        val subs by app.hiddenHomeSubs.ids.collectAsStateWithLifecycle()
-        AlertDialog(
-            onDismissRequest = done,
-            title = { Text("Hidden subreddits") },
-            text = {
-                Column(Modifier.verticalScroll(rememberScrollState())) {
-                    if (subs.isEmpty()) Text("None. Hide one from a post's ⋮ menu or a swipe; it comes back after 7 days.")
-                    for (sub in subs.sorted()) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text(subredditName(sub), Modifier.weight(1f))
-                            TextButton(onClick = { app.hiddenHomeSubs.remove(sub) }, shapes = ButtonDefaults.shapes()) { Text("Unhide") }
-                        }
-                    }
-                }
-            },
-            confirmButton = { TextButton(onClick = done, shapes = ButtonDefaults.shapes()) { Text("Done") } },
-        )
-    }
-}
 
 /** One choice of an [InlineChoice]: its value, label and optional icon. */
 internal class Choice<T>(val value: T, val label: String, val icon: ImageVector? = null)
@@ -367,14 +351,13 @@ internal fun <T> InlineChoice(
             ) {
                 items(choices.size) { i ->
                     val c = choices[i]
-                    // The app's filter chips (#351): squarer and grey, the chosen one round in the
-                    // light accent with a tick, or with its own icon where it has one (post layouts).
-                    FeedChip(
-                        c.label,
+                    FilterChip(
                         selected = c.value == selected,
-                        icon = c.icon,
+                        onClick = { onSelect(c.value) },
+                        label = { Text(c.label) },
+                        leadingIcon = c.icon?.let { { Icon(it, null, Modifier.size(18.dp)) } },
                         modifier = Modifier.semantics { contentDescription = "$title: ${c.label}" },
-                    ) { onSelect(c.value) }
+                    )
                 }
             }
         }

@@ -22,7 +22,6 @@ import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.unit.dp
-import com.bennybar.luli_for_reddit.feature.compose.rememberMirroredState
 
 /**
  * The Bloom input: filled (surfaceContainerHighest), radius 18, no border
@@ -65,32 +64,12 @@ internal fun BloomTextField(
         unfocusedIndicatorColor = Color.Transparent,
         disabledIndicatorColor = Color.Transparent,
     )
-    if (mediaReceiver != null) {
-        // Keyboard media needs the state-based field.
-        TextField(
-            state = rememberMirroredState(value, onValueChange),
-            modifier = fieldModifier.then(mediaReceiver),
-            interactionSource = interaction,
-            enabled = enabled,
-            label = label?.let { { Text(it) } },
-            placeholder = placeholder?.let { { Text(it) } },
-            supportingText = supportingText?.let { { Text(it, maxLines = 2) } },
-            leadingIcon = leadingIcon,
-            trailingIcon = trailingIcon,
-            prefix = prefix?.let { { Text(it) } },
-            lineLimits = if (singleLine) TextFieldLineLimits.SingleLine else TextFieldLineLimits.MultiLine(minLines, maxLines),
-            shape = shape,
-            keyboardOptions = keyboardOptions,
-            colors = colors,
-        )
-        return
-    }
     // A filled field with the label inside: an outlined field's floating label
     // cuts a notch that shows as a box over the filled background.
     TextField(
         value = value,
         onValueChange = onValueChange,
-        modifier = fieldModifier,
+        modifier = if (mediaReceiver != null) fieldModifier.then(mediaReceiver) else fieldModifier,
         interactionSource = interaction,
         enabled = enabled,
         label = label?.let { { Text(it) } },

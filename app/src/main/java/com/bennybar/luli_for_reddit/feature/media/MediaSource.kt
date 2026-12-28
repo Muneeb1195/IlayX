@@ -26,7 +26,8 @@ import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.toSize
 import androidx.compose.ui.util.lerp
-import com.bennybar.luli_for_reddit.model.Post
+import com.bennybar.luli_for_reddit.model.MediaAttachment
+import com.bennybar.luli_for_reddit.model.Tweet
 import com.bennybar.luli_for_reddit.nav.MediaViewer
 import kotlin.math.max
 
@@ -142,12 +143,11 @@ internal class Growth(private val viewer: MediaViewer) {
 
 private val Rect.aspect get() = width / height
 
-/** A post's picture's width / height when Reddit gives it, else 0 (then the spot's shape is used). */
-fun previewAspect(p: Post): Float {
-    val w = p.previewWidth ?: return 0f
-    val h = p.previewHeight ?: return 0f
-    return if (w > 0 && h > 0) w.toFloat() / h else 0f
-}
+/** A media item's width / height aspect ratio, or 0f if unknown. */
+fun previewAspect(m: MediaAttachment): Float =
+    if (m.width > 0 && m.height > 0) m.width.toFloat() / m.height else 0f
+
+fun previewAspect(t: Tweet): Float = t.media.firstOrNull()?.let(::previewAspect) ?: 0f
 
 /**
  * Draws a full-screen, fitted picture as if it were still in [spot] at [p] = 0 (cropped to

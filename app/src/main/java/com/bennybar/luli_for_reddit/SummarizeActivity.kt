@@ -9,14 +9,11 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.runtime.getValue
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import com.bennybar.luli_for_reddit.core.redditUrlInText
+import com.bennybar.luli_for_reddit.core.xUrlInText
 import com.bennybar.luli_for_reddit.feature.post.SharedSummarySheet
 import com.bennybar.luli_for_reddit.ui.theme.IlayTheme
 
-/**
- * "Summarize with Ilay" in the share sheet: the summary sheet over the app the
- * post was shared from, without opening Ilay (a see-through window).
- */
+/** "Summarize with Ilay" in the Android share sheet for X links. */
 class SummarizeActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -24,15 +21,15 @@ class SummarizeActivity : ComponentActivity() {
             statusBarStyle = SystemBarStyle.auto(android.graphics.Color.TRANSPARENT, android.graphics.Color.TRANSPARENT),
             navigationBarStyle = SystemBarStyle.auto(android.graphics.Color.TRANSPARENT, android.graphics.Color.TRANSPARENT),
         )
-        val link = redditUrlInText(intent.getStringExtra(Intent.EXTRA_TEXT))
+        val link = xUrlInText(intent.getStringExtra(Intent.EXTRA_TEXT))
         setContent {
             val settings by app.settings.state.collectAsStateWithLifecycle()
             IlayTheme(settings) {
                 SharedSummarySheet(
-                    link,
-                    onOpen = { post ->
+                    link = link,
+                    onOpen = { tweet ->
                         startActivity(
-                            Intent(Intent.ACTION_VIEW, Uri.parse("https://www.reddit.com${post.permalink}"), this, IlayActivity::class.java),
+                            Intent(Intent.ACTION_VIEW, Uri.parse(tweet.permalink), this, IlayActivity::class.java),
                         )
                         finish()
                     },

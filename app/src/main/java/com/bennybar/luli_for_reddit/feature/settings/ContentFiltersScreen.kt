@@ -1,120 +1,130 @@
 package com.bennybar.luli_for_reddit.feature.settings
 
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.KeyboardActions
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.NoAdultContent
-import androidx.compose.material3.Button
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.InputChip
-import androidx.compose.material3.InputChipDefaults
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextField
-import androidx.compose.material3.TextFieldDefaults
-import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.bennybar.luli_for_reddit.app
-import com.bennybar.luli_for_reddit.nav.LocalNavigator
+import com.bennybar.luli_for_reddit.feature.feed.BloomTopBar
 
-/**
- * Manage content filters: keywords (title), domains, subreddits and flairs
- * that hide matching posts across all feeds.
- */
-@OptIn(ExperimentalMaterial3Api::class)
+/** Manage muted keywords, muted @accounts, muted #hashtags, and promoted-post filtering. */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun ContentFiltersScreen() {
-    val nav = LocalNavigator.current
-    val store = app.contentFilters
-    val filters by store.state.collectAsStateWithLifecycle()
-    val cs = MaterialTheme.colorScheme
+    val filters by app.contentFilters.state.collectAsStateWithLifecycle()
+    val settings by app.settings.state.collectAsStateWithLifecycle()
 
-    Scaffold(
-        topBar = {
-            TopAppBar(
-                title = { Text("Content filters") },
-                navigationIcon = {
-                    IconButton(onClick = { nav.pop() }) { Icon(Icons.AutoMirrored.Rounded.ArrowBack, "Back") }
-                },
-            )
-        },
-    ) { padding ->
+    var wordInput by remember { mutableStateOf("") }
+    var accountInput by remember { mutableStateOf("") }
+    var hashtagInput by remember { mutableStateOf("") }
+
+    Scaffold(topBar = { BloomTopBar("Content Filters") }) { pad ->
         LazyColumn(
-            Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(top = padding.calculateTopPadding(), bottom = padding.calculateBottomPadding() + 24.dp),
+            contentPadding = PaddingValues(16.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
+            modifier = Modifier.fillMaxSize().padding(pad),
         ) {
-            item("intro") {
-                Text(
-                    "Hide posts that match these. Filters are stored only on this device and apply to every feed.",
-                    fontSize = 12.sp,
-                    color = cs.onSurfaceVariant,
-                    modifier = Modifier.padding(start = 16.dp, top = 12.dp, end = 16.dp, bottom = 4.dp),
+            item(key = "hide_promoted") {
+                Surface(
+                    shape = RoundedCornerShape(22.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Row(
+                        Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Text("Hide promoted posts", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                            Text(
+                                "Filter sponsored ad entries out of X timelines",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        Switch(
+                            checked = settings.hidePromoted,
+                            onCheckedChange = { v -> app.settings.update { copy(hidePromoted = v) } },
+                            modifier = Modifier.testTag("filter_hide_promoted_switch"),
+                        )
+                    }
+                }
+            }
+
+            item(key = "muted_words") {
+                FilterChipSection(
+                    title = "Muted words",
+                    placeholder = "Add keyword to mute…",
+                    input = wordInput,
+                    onInputChange = { wordInput = it },
+                    items = filters.mutedWords,
+                    onAdd = {
+                        app.contentFilters.muteWord(wordInput)
+                        wordInput = ""
+                    },
+                    onRemove = { app.contentFilters.unmuteWord(it) },
                 )
             }
-            item("keyword") { FilterSection("Title keywords", "e.g. spoiler", "keyword", filters.keywords) }
-            item("domain") { FilterSection("Domains", "e.g. twitter.com", "domain", filters.domains) }
-            item("subreddit") { FilterSection("Subreddits", "e.g. politics", "subreddit", filters.subreddits) }
-            item("subNote") {
-                Text(
-                    "Hidden from the frontpage, For You, Popular and custom feeds. Its own page still shows it.",
-                    fontSize = 12.sp,
-                    color = cs.onSurfaceVariant,
-                    modifier = Modifier.padding(start = 16.dp, top = 2.dp, end = 16.dp),
+
+            item(key = "muted_accounts") {
+                FilterChipSection(
+                    title = "Muted @accounts",
+                    placeholder = "Add handle (e.g. spamaccount)…",
+                    input = accountInput,
+                    onInputChange = { accountInput = it },
+                    items = filters.mutedAccounts.map { "@$it" },
+                    onAdd = {
+                        app.contentFilters.muteAccount(accountInput)
+                        accountInput = ""
+                    },
+                    onRemove = { app.contentFilters.unmuteAccount(it.removePrefix("@")) },
                 )
             }
-            item("flair") { FilterSection("Flairs", "e.g. Politics", "flair", filters.flairs) }
-            // A comment's ⋯ › Hide comments from… (#453): listed here to have them back.
-            item("user") { FilterSection("Users whose comments are hidden", "e.g. spez", "user", filters.users) }
-            item("gap") { Spacer(Modifier.height(12.dp)) }
-            item("nsfw") {
-                SwitchTile(
-                    "Hide NSFW posts", "Remove them from feeds instead of blurring", Icons.Rounded.NoAdultContent,
-                    filters.hideNsfw, onChange = store::setHideNsfw,
-                )
-            }
-            if (filters.hideNsfw) item("nsfwSearch") {
-                SwitchTile(
-                    "Also in search", "Hide NSFW posts and communities from search results too", Icons.Rounded.NoAdultContent,
-                    filters.hideNsfwInSearch, onChange = store::setHideNsfwInSearch,
-                )
-            }
-            if (filters.hideNsfw) item("nsfwCommunities") {
-                SwitchTile(
-                    "Also in communities and custom feeds",
-                    "Hide NSFW posts on a community's or custom feed's own page too. Off: only in Home's feeds",
-                    Icons.Rounded.NoAdultContent, filters.hideNsfwInCommunities, onChange = store::setHideNsfwInCommunities,
+
+            item(key = "muted_hashtags") {
+                FilterChipSection(
+                    title = "Muted #hashtags",
+                    placeholder = "Add hashtag…",
+                    input = hashtagInput,
+                    onInputChange = { hashtagInput = it },
+                    items = filters.mutedHashtags.map { "#$it" },
+                    onAdd = {
+                        app.contentFilters.muteHashtag(hashtagInput)
+                        hashtagInput = ""
+                    },
+                    onRemove = { app.contentFilters.unmuteHashtag(it.removePrefix("#")) },
                 )
             }
         }
@@ -123,57 +133,45 @@ fun ContentFiltersScreen() {
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun FilterSection(title: String, hint: String, type: String, values: List<String>) {
-    val cs = MaterialTheme.colorScheme
-    var text by rememberSaveable(type) { mutableStateOf("") }
-    fun add() {
-        app.contentFilters.add(type, text)
-        text = ""
-    }
-    Column {
-        Text(
-            title,
-            style = MaterialTheme.typography.titleSmall,
-            color = cs.primary,
-            fontWeight = FontWeight.Bold,
-            modifier = Modifier.padding(start = 16.dp, top = 18.dp, end = 16.dp, bottom = 4.dp),
-        )
-        Row(Modifier.padding(start = 16.dp, end = 16.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-            TextField(
-                value = text,
-                onValueChange = { text = it },
-                singleLine = true,
-                placeholder = { Text(hint) },
-                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
-                keyboardActions = KeyboardActions(onDone = { add() }),
-                shape = RoundedCornerShape(18.dp),
-                colors = TextFieldDefaults.colors(
-                    focusedIndicatorColor = Color.Transparent,
-                    unfocusedIndicatorColor = Color.Transparent,
-                ),
-                modifier = Modifier.weight(1f),
-            )
-            Spacer(Modifier.width(8.dp))
-            Button(onClick = ::add) { Text("Add") }
-        }
-        if (values.isNotEmpty()) {
-            FlowRow(
-                Modifier.padding(start = 16.dp, top = 4.dp, end = 16.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalArrangement = Arrangement.spacedBy(4.dp),
-            ) {
-                for (v in values) {
-                    InputChip(
-                        selected = false,
-                        onClick = {}, // only the X removes (as Flutter's deletable chip)
-                        label = { Text(v) },
-                        trailingIcon = {
-                            Icon(
-                                Icons.Rounded.Close, "Remove",
-                                Modifier.size(InputChipDefaults.IconSize).clickable { app.contentFilters.remove(type, v) },
-                            )
-                        },
-                    )
+private fun FilterChipSection(
+    title: String,
+    placeholder: String,
+    input: String,
+    onInputChange: (String) -> Unit,
+    items: List<String>,
+    onAdd: () -> Unit,
+    onRemove: (String) -> Unit,
+) {
+    Surface(
+        shape = RoundedCornerShape(22.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Text(title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(
+                    value = input,
+                    onValueChange = onInputChange,
+                    placeholder = { Text(placeholder) },
+                    singleLine = true,
+                    shape = RoundedCornerShape(16.dp),
+                    modifier = Modifier.weight(1f),
+                )
+                IconButton(enabled = input.isNotBlank(), onClick = onAdd) {
+                    Icon(Icons.Rounded.Add, "Add")
+                }
+            }
+            if (items.isNotEmpty()) {
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    items.forEach { item ->
+                        InputChip(
+                            selected = false,
+                            onClick = { onRemove(item) },
+                            label = { Text(item) },
+                            trailingIcon = { Icon(Icons.Rounded.Close, "Remove $item", Modifier.size(16.dp)) },
+                        )
+                    }
                 }
             }
         }

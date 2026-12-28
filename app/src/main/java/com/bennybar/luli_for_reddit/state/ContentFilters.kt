@@ -1,6 +1,5 @@
 package com.bennybar.luli_for_reddit.state
 
-import com.bennybar.luli_for_reddit.app
 import androidx.compose.runtime.Immutable
 import com.bennybar.luli_for_reddit.core.AppJson
 import com.bennybar.luli_for_reddit.core.arr
@@ -8,92 +7,69 @@ import com.bennybar.luli_for_reddit.core.bool
 import com.bennybar.luli_for_reddit.core.get
 import com.bennybar.luli_for_reddit.core.isTrue
 import com.bennybar.luli_for_reddit.core.storage.Prefs
-import com.bennybar.luli_for_reddit.model.Post
+import com.bennybar.luli_for_reddit.model.Tweet
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
-import kotlinx.serialization.json.put
 import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.put
 
 /**
- * User content filters: hide posts whose title contains a keyword, whose
- * domain or flair matches, or from a filtered subreddit; optionally hide all
- * NSFW posts and collapse AutoModerator comments. Local, per-account,
- * applied across every feed.
+ * Local per-account X content filters: mute keywords, external link domains, `@handles`,
+ * blocked accounts, and sensitive media.
  */
 @Immutable
 data class ContentFilters(
     val keywords: List<String> = emptyList(),
     val domains: List<String> = emptyList(),
-    val flairs: List<String> = emptyList(),
-    val subreddits: List<String> = emptyList(), // lowercase names, without "r/"
-    val hideNsfw: Boolean = false,
-    val collapseAutoMod: Boolean = false,
-    /** Users whose comments are hidden (a comment's ⋯ › Hide comments from…, #453): lowercase, without "u/". */
-    val users: List<String> = emptyList(),
-    /** Users you've blocked, as Reddit last listed them plus any blocked here since (#453): lowercase. */
-    val blocked: List<String> = emptyList(),
-    /** [hideNsfw] in search too (#471); off: only in feeds. */
-    val hideNsfwInSearch: Boolean = true,
-    /** [hideNsfw] on a community's or custom feed's own page too (#535); off: only in Home's feeds. */
-    val hideNsfwInCommunities: Boolean = true,
+    val mutedHandles: List<String> = emptyList(),
+    val blockedHandles: List<String> = emptyList(),
+    val hideSensitive: Boolean = false,
+    val hideSensitiveInSearch: Boolean = true,
+    val hideRepostsInHome: Boolean = false,
 ) {
-    val hidesNsfwInSearch: Boolean get() = hideNsfw && hideNsfwInSearch
-    val hidesNsfwInCommunities: Boolean get() = hideNsfw && hideNsfwInCommunities
+    val mutedWords: List<String> get() = keywords
+    val mutedAccounts: List<String> get() = mutedHandles
+    val mutedHashtags: List<String> get() = domains
 
     val isEmpty: Boolean
-        get() = keywords.isEmpty() && domains.isEmpty() && flairs.isEmpty() && subreddits.isEmpty() && blocked.isEmpty() && !hideNsfw
+        get() = keywords.isEmpty() && domains.isEmpty() && mutedHandles.isEmpty() &&
+            blockedHandles.isEmpty() && !hideSensitive && !hideRepostsInHome
 
-    /** Why a comment by [author] is hidden (#453): "blocked", "user" (its comments hidden), or null. */
-    fun commentRule(author: String): String? {
-        if (users.isEmpty() && blocked.isEmpty()) return null
-        val a = author.lowercase()
-        return when (a) {
-            in blocked -> "blocked"
-            in users -> "user"
-            else -> null
+    fun hides(t: Tweet, viewingHandle: String? = null, inSearch: Boolean = false): Boolean =
+        rule(t, viewingHandle, inSearch) != null
+
+    fun rule(t: Tweet, viewingHandle: String? = null, inSearch: Boolean = false): Pair<String, String>? {
+        if (t.isPromoted) return "promoted" to ""
+        if (t.isSensitive && (if (inSearch) (hideSensitive && hideSensitiveInSearch) else hideSensitive)) {
+            return "sensitive" to ""
         }
-    }
-
-    /**
-     * Whether [p] is hidden. A filtered subreddit still shows on its own page
-     * ([viewingSubreddit]) — the filter keeps it out of everything else.
-     */
-    fun hides(p: Post, viewingSubreddit: String? = null): Boolean = rule(p, viewingSubreddit) != null
-
-    /**
-     * The filter that hides [p], as (type, value): ("nsfw", ""), ("subreddit", name),
-     * ("keyword", word), ("domain", d) or ("flair", f); null if none does. Named for
-     * "N posts hidden" (#419), which says which filter hid what. [page]: on a community's or
-     * custom feed's own page.
-     */
-    fun rule(p: Post, viewingSubreddit: String? = null, page: Boolean = false): Pair<String, String>? {
-        if (p.over18 && (if (page) hidesNsfwInCommunities else hideNsfw)) return "nsfw" to ""
-        // A blocked user's posts, as Reddit leaves them out (#453).
-        if (blocked.isNotEmpty() && p.author.lowercase() in blocked) return "blocked" to p.author.lowercase()
-        val sub = p.subreddit.lowercase()
-        if (sub in subreddits && viewingSubreddit?.lowercase() != sub) return "subreddit" to sub
-        keywordRegex?.find(p.title)?.let { m -> return "keyword" to (keywords.firstOrNull { it.equals(m.value, ignoreCase = true) } ?: m.value.lowercase()) }
-        val domain = p.domain.lowercase()
-        domains.firstOrNull { it.isNotEmpty() && domain.contains(it) }?.let { return "domain" to it }
-        val flair = (p.linkFlairText ?: "").lowercase()
-        if (flair.isNotEmpty()) flairs.firstOrNull { it.isNotEmpty() && flair.contains(it) }?.let { return "flair" to it }
+        val handle = t.author.handle.lowercase()
+        if (blockedHandles.isNotEmpty() && handle in blockedHandles) return "blocked" to "@$handle"
+        if (mutedHandles.isNotEmpty() && handle in mutedHandles && viewingHandle?.lowercase() != handle) {
+            return "handle" to "@$handle"
+        }
+        if (hideRepostsInHome && !t.repostedByHandle.isNullOrBlank() && viewingHandle == null && !inSearch) {
+            return "repost" to ""
+        }
+        keywordRegex?.find(t.text)?.let { m ->
+            return "keyword" to (keywords.firstOrNull { it.equals(m.value, ignoreCase = true) } ?: m.value.lowercase())
+        }
+        val domain = t.linkPreview?.domain?.lowercase().orEmpty()
+        if (domain.isNotEmpty()) {
+            domains.firstOrNull { it.isNotEmpty() && domain.contains(it) }?.let { return "domain" to it }
+        }
         return null
     }
 
-    /**
-     * All keywords as one whole-word, any-script pattern ("cat" doesn't hide
-     * "vacation"), compiled once per filter set — it used to be compiled per
-     * keyword per post, each time a feed list was recomputed.
-     */
     private val keywordRegex: Regex? by lazy {
         val words = keywords.filter { it.isNotEmpty() }
         if (words.isEmpty()) null
         else Regex(
             "(?<![\\p{L}\\p{N}])(?:${words.joinToString("|") { Regex.escape(it) }})(?![\\p{L}\\p{N}])",
-            RegexOption.IGNORE_CASE, // Kotlin adds UNICODE_CASE itself
+            RegexOption.IGNORE_CASE,
         )
     }
 }
@@ -111,8 +87,13 @@ class ContentFiltersStore(private val prefs: Prefs) : UserScoped {
             val m = AppJson.parseToJsonElement(raw)
             fun g(k: String) = m[k].arr()?.map { it.jsonPrimitive.content } ?: emptyList()
             ContentFilters(
-                g("keywords"), g("domains"), g("flairs"), g("subreddits"), m["hideNsfw"].isTrue(), m["collapseAutoMod"].isTrue(),
-                g("users"), g("blocked"), m["hideNsfwInSearch"].bool() ?: true, m["hideNsfwInCommunities"].bool() ?: true,
+                keywords = g("keywords"),
+                domains = g("domains"),
+                mutedHandles = g("mutedHandles"),
+                blockedHandles = g("blockedHandles"),
+                hideSensitive = m["hideSensitive"].isTrue(),
+                hideSensitiveInSearch = m["hideSensitiveInSearch"].bool() ?: true,
+                hideRepostsInHome = m["hideRepostsInHome"].isTrue(),
             )
         }.getOrDefault(ContentFilters())
     }
@@ -123,64 +104,50 @@ class ContentFiltersStore(private val prefs: Prefs) : UserScoped {
         prefs.setString(
             key,
             buildJsonObject {
-                put("keywords", arr(next.keywords)); put("domains", arr(next.domains))
-                put("flairs", arr(next.flairs)); put("subreddits", arr(next.subreddits))
-                put("hideNsfw", next.hideNsfw); put("hideNsfwInSearch", next.hideNsfwInSearch); put("hideNsfwInCommunities", next.hideNsfwInCommunities); put("collapseAutoMod", next.collapseAutoMod)
-                put("users", arr(next.users)); put("blocked", arr(next.blocked))
+                put("keywords", arr(next.keywords))
+                put("domains", arr(next.domains))
+                put("mutedHandles", arr(next.mutedHandles))
+                put("blockedHandles", arr(next.blockedHandles))
+                put("hideSensitive", next.hideSensitive)
+                put("hideSensitiveInSearch", next.hideSensitiveInSearch)
+                put("hideRepostsInHome", next.hideRepostsInHome)
             }.toString(),
         )
     }
 
-    /** [type] ∈ keyword | domain | subreddit | flair | user | blocked. */
     private fun list(type: String) = when (type) {
         "keyword" -> value.keywords
         "domain" -> value.domains
-        "subreddit" -> value.subreddits
-        "user" -> value.users
-        "blocked" -> value.blocked
-        else -> value.flairs
+        "blocked" -> value.blockedHandles
+        else -> value.mutedHandles
     }
 
     private fun withList(type: String, v: List<String>) = when (type) {
         "keyword" -> value.copy(keywords = v)
         "domain" -> value.copy(domains = v)
-        "subreddit" -> value.copy(subreddits = v)
-        "user" -> value.copy(users = v)
-        "blocked" -> value.copy(blocked = v)
-        else -> value.copy(flairs = v)
+        "blocked" -> value.copy(blockedHandles = v)
+        else -> value.copy(mutedHandles = v)
     }
 
     fun add(type: String, raw: String) {
         var v = raw.trim().lowercase()
-        if (type == "subreddit") v = v.replaceFirst(Regex("^/?r/"), "")
-        if (type == "user" || type == "blocked") v = v.replaceFirst(Regex("^/?u/"), "")
+        if (type == "handle" || type == "blocked") v = v.removePrefix("@")
         if (v.isEmpty() || v in list(type)) return
         set(withList(type, list(type) + v))
     }
 
     fun remove(type: String, v: String) = set(withList(type, list(type) - v))
-    fun setHideNsfw(v: Boolean) = set(value.copy(hideNsfw = v))
-    fun setHideNsfwInSearch(v: Boolean) = set(value.copy(hideNsfwInSearch = v))
-    fun setHideNsfwInCommunities(v: Boolean) = set(value.copy(hideNsfwInCommunities = v))
-    fun setCollapseAutoMod(v: Boolean) = set(value.copy(collapseAutoMod = v))
-
-    /** The account [syncBlocked] last ran for: once per account a run, so threads don't each ask. */
-    private var blockedSyncedFor: String? = null
-
-    /**
-     * Reddit's list of the users you've blocked (#453), so their comments and posts are left
-     * out here too, blocked on the website or in another app included. Kept on the device.
-     */
-    suspend fun syncBlocked() {
-        val session = app.session.session ?: return
-        if (session.anonymous || blockedSyncedFor == key) return
-        blockedSyncedFor = key
-        runCatching { app.repository.getBlockedUsers() }
-            .onSuccess { names -> set(value.copy(blocked = names.map { it.lowercase() }.distinct())) }
-            .onFailure { blockedSyncedFor = null }
-    }
+    fun muteWord(raw: String) = add("keyword", raw)
+    fun unmuteWord(v: String) = remove("keyword", v)
+    fun muteAccount(raw: String) = add("handle", raw)
+    fun unmuteAccount(v: String) = remove("handle", v)
+    fun muteHashtag(raw: String) = add("domain", raw.trim().removePrefix("#"))
+    fun unmuteHashtag(v: String) = remove("domain", v.trim().removePrefix("#"))
+    fun setHideSensitive(v: Boolean) = set(value.copy(hideSensitive = v))
+    fun setHideSensitiveInSearch(v: Boolean) = set(value.copy(hideSensitiveInSearch = v))
+    fun setHideRepostsInHome(v: Boolean) = set(value.copy(hideRepostsInHome = v))
 
     companion object {
-        private const val BASE = "content_filters"
+        private const val BASE = "x_content_filters"
     }
 }

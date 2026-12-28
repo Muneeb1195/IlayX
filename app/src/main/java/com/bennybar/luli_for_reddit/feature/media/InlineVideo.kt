@@ -58,7 +58,6 @@ import androidx.media3.common.PlaybackException
 import com.bennybar.luli_for_reddit.settings.Settings
 import com.bennybar.luli_for_reddit.settings.autoplayAllowed
 import com.bennybar.luli_for_reddit.settings.autoplayMode
-import com.bennybar.luli_for_reddit.core.net.Redgifs
 import kotlinx.coroutines.MainScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
@@ -201,19 +200,6 @@ class InlineVideoPool(private val context: Context) {
                     start(p, it, url)
                     return
                 }
-                val key = _active.value
-                val page = key?.let { candidates[it]?.page }
-                if (page != null && activeSrc != url && reresolved != url && Redgifs.id(page) != null) {
-                    // RedGifs' addresses stop working after a while, or on another network:
-                    // ask for them again, once; Reddit's copy if that fails too.
-                    reresolved = url
-                    Redgifs.forget(page)
-                    scope.launch {
-                        val src = Redgifs.resolve(page, hd = false) ?: url
-                        if (activeUrl == url && _active.value == key) start(p, src, url)
-                    }
-                    return
-                }
                 // Nothing left to try: the poster again, rather than a spinner for good.
                 _firstFrame.value = false
                 _ready.value = false
@@ -297,22 +283,7 @@ class InlineVideoPool(private val context: Context) {
         activeUrl = c.url
         _active.value = bestKey
         sound(pl, c.muted)
-        val page = c.page
-        if (page != null && Redgifs.id(page) != null) {
-            // A RedGifs clip (#310): Reddit's copy ([Candidate.url]) is silent, so play
-            // RedGifs' own mobile file, which has the sound; Reddit's copy if that fails.
-            val url = c.url
-            // The card before it stops here: it went on playing (and sounding) in this card
-            // until the lookup came back.
-            pl.stop()
-            pl.clearMediaItems()
-            scope.launch {
-                val src = Redgifs.resolve(page, hd = false) ?: url
-                if (activeUrl == url && _active.value == bestKey) start(pl, src, url)
-            }
-        } else {
-            start(pl, c.url, c.url)
-        }
+        start(pl, c.url, c.url)
     }
 
     private fun start(pl: ExoPlayer, src: String, url: String) {

@@ -4,53 +4,178 @@ import android.webkit.CookieManager
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
+import java.net.URLDecoder
 import kotlin.coroutines.resume
 
-private const val REDDIT = "https://www.reddit.com/"
-
 /**
- * Puts the active website session ([cookieHeader]) in the WebView cookie jar,
- * which every WebView shares (hidden Home, signed-in pages). The jar may hold
- * a different account's session (the last one that signed in through it).
+ * X WebView cookie synchronization and RFC-safe Cookie / Set-Cookie manipulation helpers.
+ *
+ * Adopts Ilay's jar-preserving strategy: if the WebView cookie jar already holds the active
+ * account's `auth_token`, we do NOT wipe it — preserving X's Cloudflare / browser-check cookies
+ * (`__cf_bm`, `kdt`, `guest_id`, etc.) across app launches.
  */
-suspend fun loadWebSessionCookies(cookieHeader: String) = withContext(Dispatchers.Main) {
-    val jar = CookieManager.getInstance()
-    suspend fun set(cookie: String) = suspendCancellableCoroutine { cont ->
-        jar.setCookie(REDDIT, cookie) { if (cont.isActive) cont.resume(Unit) }
-    }
-    fun session(header: String?) = header?.split(';')
-        ?.firstOrNull { it.trim().startsWith("reddit_session=") }?.trim()
-    // Same account already in the jar: keep it as is. Wiping it also threw
-    // away the cookies Reddit set when the page passed its browser check,
-    // so every launch had to pass that check again (an extra page load).
-    if (session(jar.getCookie(REDDIT)) != session(cookieHeader)) {
-        for (part in jar.getCookie(REDDIT)?.split(';') ?: emptyList()) {
-            val name = part.substringBefore('=').trim()
-            if (name.isEmpty()) continue
-            set("$name=; Domain=.reddit.com; Path=/; Expires=Thu, 01 Jan 1970 00:00:00 GMT")
-            set("$name=; Path=/; Expires=Thu, 01 Jan 1970 00:00:00 GMT")
+object WebSessionCookies {
+    const val X_ORIGIN = "https://x.com/"
+    const val TWITTER_ORIGIN = "https://twitter.com/"
+
+    /** Extracts a single cookie value by name from a `; `-delimited `Cookie` header. */
+    fun cookieValue(header: String?, name: String): String? {
+        if (header.isNullOrBlank()) return null
+        for (part in header.split(';')) {
+            val eq = part.indexOf('=')
+            if (eq <= 0) continue
+            if (part.substring(0, eq).trim().equals(name, ignoreCase = false)) {
+                return part.substring(eq + 1).trim().takeIf { it.isNotEmpty() }
+            }
         }
-        for (part in cookieHeader.split(';')) {
-            val i = part.indexOf('=')
-            if (i <= 0) continue
-            val name = part.substring(0, i).trim()
-            val value = part.substring(i + 1).trim()
-            set("$name=$value; Domain=.reddit.com; Path=/; Secure")
-        }
+        return null
     }
-    jar.flush()
+
+    /** Inserts or replaces [name]=[value] in [header], or removes it if [value] is blank. */
+    fun withCookie(header: String, name: String, value: String): String {
+        val map = parseCookieMap(header)
+        if (value.isBlank()) map.remove(name) else map[name] = value
+        return formatCookieMap(map)
+    }
+
+    /**
+     * Merges every `Set-Cookie` response header into [currentHeader], respecting `Max-Age=0`,
+     * expired cookies, and emptied values so rotated `ct0` / `auth_token` / `__cf_bm` / `twid`
+     * values stay strictly synchronized with X's server state.
+     */
+    fun mergeSetCookies(currentHeader: String, setCookies: List<String>): String {
+        if (setCookies.isEmpty()) return currentHeader
+        val map = parseCookieMap(currentHeader)
+        for (raw in setCookies) {
+            val parts = raw.split(';')
+            val pair = parts.firstOrNull()?.trim().orEmpty()
+            val eq = pair.indexOf('=')
+            if (eq <= 0) continue
+            val name = pair.substring(0, eq).trim()
+            val value = pair.substring(eq + 1).trim()
+            val maxAgeZero = parts.drop(1).any { attr ->
+                val a = attr.trim().lowercase()
+                a == "max-age=0" || a.startsWith("max-age=-")
+            }
+            if (name.isBlank()) continue
+            if (maxAgeZero || value.isEmpty() || value == "\"\"") {
+                map.remove(name)
+            } else {
+                map[name] = value
+            }
+        }
+        return formatCookieMap(map)
+    }
+
+    /** Extracts the numeric X user ID from `twid="u=123456789"` or `twid=u%3D123456789`. */
+    fun extractTwidUserId(cookieHeader: String?): String {
+        val raw = cookieValue(cookieHeader, "twid") ?: return ""
+        val decoded = runCatching { URLDecoder.decode(raw, "UTF-8") }.getOrDefault(raw)
+        return Regex("""u=(\d+)""").find(decoded)?.groupValues?.getOrNull(1).orEmpty()
+    }
+
+    /**
+     * Parses pasted cookie input for the "Import Cookies" flow.
+     * Supports either a full `Cookie:` header (`auth_token=...; ct0=...; twid=...`) or
+     * explicit `auth_token` + `ct0` values.
+     */
+    fun normalizeImportedCookies(rawHeader: String, explicitAuthToken: String = "", explicitCt0: String = ""): String {
+        val cleanedRaw = rawHeader.trim()
+            .removePrefix("Cookie:")
+            .removePrefix("cookie:")
+            .trim()
+        val map = parseCookieMap(cleanedRaw)
+        if (explicitAuthToken.isNotBlank()) map["auth_token"] = explicitAuthToken.trim()
+        if (explicitCt0.isNotBlank()) map["ct0"] = explicitCt0.trim()
+        return formatCookieMap(map)
+    }
+
+    /** Reads the combined cookie string from `CookieManager` across x.com and twitter.com. */
+    fun readWebViewCookies(): String {
+        val jar = runCatching { CookieManager.getInstance() }.getOrNull() ?: return ""
+        val map = LinkedHashMap<String, String>()
+        // Merge twitter.com first, then x.com so x.com takes precedence on conflicts.
+        listOf(TWITTER_ORIGIN, X_ORIGIN, "https://x.com/home").forEach { url ->
+            val raw = runCatching { jar.getCookie(url) }.getOrNull().orEmpty()
+            map.putAll(parseCookieMap(raw))
+        }
+        return formatCookieMap(map)
+    }
+
+    /**
+     * Loads [cookieHeader] into Android's shared `CookieManager` only if the jar does not
+     * already contain the same `auth_token`. Preserves X's Cloudflare/browser-check cookies.
+     */
+    suspend fun loadIntoWebView(cookieHeader: String) = withContext(Dispatchers.Main) {
+        runCatching {
+            val jar = CookieManager.getInstance()
+            jar.setAcceptCookie(true)
+            val currentJar = jar.getCookie(X_ORIGIN)
+            val existingAuth = cookieValue(currentJar, "auth_token")
+            val targetAuth = cookieValue(cookieHeader, "auth_token")
+
+            suspend fun set(url: String, cookie: String) = suspendCancellableCoroutine { cont ->
+                jar.setCookie(url, cookie) { if (cont.isActive) cont.resume(Unit) }
+            }
+
+            if (existingAuth != targetAuth || targetAuth.isNullOrBlank()) {
+                // Account changed: expire old x.com / twitter.com cookies before writing the new session.
+                for (origin in listOf(X_ORIGIN, TWITTER_ORIGIN)) {
+                    val domain = if (origin == X_ORIGIN) ".x.com" else ".twitter.com"
+                    for (part in jar.getCookie(origin)?.split(';') ?: emptyList()) {
+                        val name = part.substringBefore('=').trim()
+                        if (name.isEmpty()) continue
+                        set(origin, "$name=; Domain=$domain; Path=/; Expires=Thu, 01 Jan 1970 00:00:00 GMT")
+                        set(origin, "$name=; Path=/; Expires=Thu, 01 Jan 1970 00:00:00 GMT")
+                    }
+                }
+                for ((name, value) in parseCookieMap(cookieHeader)) {
+                    set(X_ORIGIN, "$name=$value; Domain=.x.com; Path=/; Secure")
+                    set(TWITTER_ORIGIN, "$name=$value; Domain=.twitter.com; Path=/; Secure")
+                }
+            } else {
+                // Same account already in jar: only top up rotated ct0 if it drifted.
+                val targetCt0 = cookieValue(cookieHeader, "ct0")
+                if (!targetCt0.isNullOrBlank() && cookieValue(currentJar, "ct0") != targetCt0) {
+                    set(X_ORIGIN, "ct0=$targetCt0; Domain=.x.com; Path=/; Secure")
+                }
+            }
+            jar.flush()
+        }
+        Unit
+    }
+
+    /** Empties the shared WebView cookie jar on sign-out or when adding a new account. */
+    suspend fun clearAll() = withContext(Dispatchers.Main) {
+        runCatching {
+            val jar = CookieManager.getInstance()
+            suspendCancellableCoroutine { cont ->
+                jar.removeAllCookies { if (cont.isActive) cont.resume(Unit) }
+            }
+            jar.flush()
+        }
+        Unit
+    }
+
+    private fun parseCookieMap(header: String): LinkedHashMap<String, String> {
+        val map = LinkedHashMap<String, String>()
+        if (header.isBlank()) return map
+        for (part in header.split(';')) {
+            val eq = part.indexOf('=')
+            if (eq <= 0) continue
+            val name = part.substring(0, eq).trim()
+            val value = part.substring(eq + 1).trim()
+            if (name.isNotEmpty() && value.isNotEmpty()) {
+                map[name] = value
+            }
+        }
+        return map
+    }
+
+    private fun formatCookieMap(map: Map<String, String>): String =
+        map.entries.joinToString("; ") { "${it.key}=${it.value}" }
 }
 
-/**
- * Signing out: empties the WebView cookie jar. Left there, the sign-in page finds
- * the old `reddit_session` and signs the same account straight back in.
- */
-suspend fun clearWebSessionCookies() = withContext(Dispatchers.Main) {
-    // No WebView on the device (it's being updated): nothing to clear, and signing out goes on.
-    runCatching {
-        val jar = CookieManager.getInstance()
-        suspendCancellableCoroutine { cont -> jar.removeAllCookies { if (cont.isActive) cont.resume(Unit) } }
-        jar.flush()
-    }
-    Unit
-}
+/** Backwards-compatible top-level helpers for session management. */
+suspend fun loadWebSessionCookies(cookieHeader: String) = WebSessionCookies.loadIntoWebView(cookieHeader)
+suspend fun clearWebSessionCookies() = WebSessionCookies.clearAll()
