@@ -2,6 +2,7 @@ package com.bennybar.luli_for_reddit.feature.auth
 
 import android.net.http.SslError
 import android.os.Message
+import android.view.ViewGroup
 import android.webkit.ConsoleMessage
 import android.webkit.RenderProcessGoneDetail
 import android.webkit.SslErrorHandler
@@ -122,6 +123,7 @@ fun WebLoginScreen(
 
     // WebView mode, progress, and diagnostics state
     var useDesktopMode by remember { mutableStateOf(false) }
+    var useSoftwareLayer by remember { mutableStateOf(false) }
     var targetUrl by remember { mutableStateOf(XConstants.LOGIN_URL) }
     var currentUrl by remember { mutableStateOf(XConstants.LOGIN_URL) }
     var loadProgress by remember { mutableIntStateOf(0) }
@@ -212,6 +214,7 @@ fun WebLoginScreen(
                 webView = view,
                 desktopMode = nextDesktop,
                 noCache = clearFirst,
+                useSoftwareLayer = useSoftwareLayer,
             )
             view.loadUrl(targetUrl)
         } else {
@@ -248,8 +251,12 @@ fun WebLoginScreen(
             val currentView = web ?: return null
             return withTimeoutOrNull(2_000L) {
                 val deferred = CompletableDeferred<String?>()
-                currentView.evaluateJavascript(XWebViewSupport.HYDRATION_PROBE_JS) { raw ->
-                    if (!deferred.isCompleted) deferred.complete(raw)
+                runCatching {
+                    currentView.evaluateJavascript(XWebViewSupport.HYDRATION_PROBE_JS) { raw ->
+                        if (!deferred.isCompleted) deferred.complete(raw)
+                    }
+                }.onFailure {
+                    if (!deferred.isCompleted) deferred.complete(null)
                 }
                 XWebViewSupport.parseHydrationProbeResult(deferred.await())
             }
@@ -375,6 +382,7 @@ fun WebLoginScreen(
                     WebLoginDiagnosticsCard(
                         chromiumVersion = chromiumVersion,
                         useDesktopMode = useDesktopMode,
+                        useSoftwareLayer = useSoftwareLayer,
                         isEmulator = isEmulator,
                         currentUrl = currentUrl,
                         loadProgress = loadProgress,
@@ -389,6 +397,11 @@ fun WebLoginScreen(
                             bannerDismissed = true
                         },
                         onTryAlternateMode = { switchDesktopMode(!useDesktopMode) },
+                        onToggleSoftwareLayer = {
+                            useSoftwareLayer = !useSoftwareLayer
+                            resetNavigationDiagnostics(targetUrl)
+                            page++
+                        },
                         onResetAlternateUrl = {
                             val next = if (targetUrl == XConstants.LOGIN_URL) {
                                 XConstants.LOGIN_FALLBACK_URL
@@ -417,11 +430,16 @@ fun WebLoginScreen(
                                     .testTag("web_login_webview"),
                                 factory = { ctx ->
                                     val view = WebView(ctx).apply {
+                                        layoutParams = ViewGroup.LayoutParams(
+                                            ViewGroup.LayoutParams.MATCH_PARENT,
+                                            ViewGroup.LayoutParams.MATCH_PARENT,
+                                        )
                                         setBackgroundColor(surfaceArgb)
                                         XWebViewSupport.configureInteractiveWebView(
                                             webView = this,
                                             desktopMode = useDesktopMode,
                                             noCache = clearFirst,
+                                            useSoftwareLayer = useSoftwareLayer,
                                         )
                                         if (clearFirst) {
                                             clearCache(true)
@@ -471,9 +489,7 @@ fun WebLoginScreen(
                                                 request: WebResourceRequest?,
                                             ): Boolean {
                                                 checkWebCookies(manual = false)
-                                                val scheme = request?.url?.scheme?.lowercase().orEmpty()
-                                                // Prevent twitter:// or intent:// deep-link hijacks from breaking sign-in
-                                                return scheme != "https" && scheme != "http"
+                                                return XWebViewSupport.shouldBlockExternalScheme(request?.url?.scheme)
                                             }
 
                                             override fun onPageFinished(view: WebView?, url: String?) {
@@ -521,6 +537,7 @@ fun WebLoginScreen(
                                             ): Boolean {
                                                 renderCrashCount++
                                                 if (renderCrashCount <= 2) {
+                                                    useSoftwareLayer = true
                                                     resetNavigationDiagnostics(targetUrl)
                                                     page++
                                                 } else {
@@ -703,6 +720,7 @@ private fun WebLoginControlStrip(
 private fun WebLoginDiagnosticsCard(
     chromiumVersion: String,
     useDesktopMode: Boolean,
+    useSoftwareLayer: Boolean,
     isEmulator: Boolean,
     currentUrl: String,
     loadProgress: Int,
@@ -714,6 +732,7 @@ private fun WebLoginDiagnosticsCard(
     targetUrl: String,
     onDismiss: () -> Unit,
     onTryAlternateMode: () -> Unit,
+    onToggleSoftwareLayer: () -> Unit,
     onResetAlternateUrl: () -> Unit,
     onSwitchToImport: () -> Unit,
 ) {
@@ -802,9 +821,10 @@ private fun WebLoginDiagnosticsCard(
                     verticalArrangement = Arrangement.spacedBy(2.dp),
                 ) {
                     val modeTag = if (useDesktopMode) "Desktop UA" else "Mobile UA"
-                    val envTag = if (isEmulator) " • Emulator SW layer" else ""
+                    val layerTag = if (useSoftwareLayer) " • Software layer" else ""
+                    val envTag = if (isEmulator) " • Emulator" else ""
                     Text(
-                        text = "Engine: Chromium $chromiumVersion • $modeTag$envTag",
+                        text = "Engine: Chromium $chromiumVersion • $modeTag$layerTag$envTag",
                         style = MaterialTheme.typography.labelSmall,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
@@ -861,6 +881,15 @@ private fun WebLoginDiagnosticsCard(
                         .testTag("web_login_reset_alt_url"),
                 ) {
                     Text(if (targetUrl == XConstants.LOGIN_URL) "Reset & Try /login" else "Reset & Reload")
+                }
+
+                OutlinedButton(
+                    onClick = onToggleSoftwareLayer,
+                    modifier = Modifier
+                        .defaultMinSize(minHeight = 48.dp)
+                        .testTag("web_login_toggle_sw_layer"),
+                ) {
+                    Text(if (useSoftwareLayer) "Standard Render" else "Safe SW Render")
                 }
 
                 TextButton(

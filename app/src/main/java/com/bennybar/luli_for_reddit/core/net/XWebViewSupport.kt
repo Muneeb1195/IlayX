@@ -173,7 +173,7 @@ object XWebViewSupport {
     /**
      * Configures an interactive visible [WebView] (X sign-in, Account Settings, Code 326 unlock)
      * with full modern browser capabilities, aligned real-Chromium UA, cookie acceptance,
-     * renderer priority, and emulator-safe compositing.
+     * renderer priority, and optional software-layer fallback after renderer crashes.
      */
     @SuppressLint("SetJavaScriptEnabled")
     @Suppress("DEPRECATION")
@@ -181,8 +181,14 @@ object XWebViewSupport {
         webView: WebView,
         desktopMode: Boolean,
         noCache: Boolean = false,
-        preferSoftwareLayerOnEmulator: Boolean = true,
+        useSoftwareLayer: Boolean = false,
     ) {
+        if (webView.layoutParams == null) {
+            webView.layoutParams = ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT,
+            )
+        }
         webView.settings.apply {
             javaScriptEnabled = true
             domStorageEnabled = true
@@ -213,7 +219,6 @@ object XWebViewSupport {
             webView.setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, false)
         }
 
-        val useSoftwareLayer = preferSoftwareLayerOnEmulator && isEmulatorDevice()
         webView.setLayerType(
             if (useSoftwareLayer) View.LAYER_TYPE_SOFTWARE else View.LAYER_TYPE_NONE,
             null,
@@ -224,6 +229,15 @@ object XWebViewSupport {
             webView.resumeTimers()
             webView.onResume()
         }
+    }
+
+    /**
+     * Returns true only for external app-launch URI schemes (e.g. `twitter://`, `intent://`)
+     * that would kick the user out of the WebView, while allowing standard web and internal schemes.
+     */
+    fun shouldBlockExternalScheme(scheme: String?): Boolean {
+        val normalized = scheme?.lowercase().orEmpty()
+        return normalized.isNotBlank() && normalized !in ALLOWED_WEB_SCHEMES
     }
 
     /**
@@ -263,22 +277,38 @@ object XWebViewSupport {
 
     /**
      * Routes `window.open(...)` popups (e.g., OAuth/verification flows) into [parentView] so
-     * popups inside X login never fail silently.
+     * popups inside X login never fail silently and temporary transport WebViews are always cleaned up.
      */
     fun handlePopupWindow(parentView: WebView, resultMsg: Message?): Boolean {
         val transport = resultMsg?.obj as? WebView.WebViewTransport ?: return false
-        val popupCapture = WebView(parentView.context).apply {
+        var released = false
+        lateinit var popupCapture: WebView
+        val releasePopup = {
+            if (!released) {
+                released = true
+                destroyWebViewSafely(popupCapture)
+            }
+        }
+        popupCapture = WebView(parentView.context).apply {
             webViewClient = object : WebViewClient() {
                 override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
                     val target = request?.url?.toString()
                     if (!target.isNullOrBlank() && (target.startsWith("https://") || target.startsWith("http://"))) {
                         parentView.loadUrl(target)
                     }
-                    destroyWebViewSafely(view)
+                    releasePopup()
                     return true
+                }
+
+                override fun onPageStarted(view: WebView?, url: String?, favicon: android.graphics.Bitmap?) {
+                    if (!url.isNullOrBlank() && (url.startsWith("https://") || url.startsWith("http://"))) {
+                        parentView.loadUrl(url)
+                        releasePopup()
+                    }
                 }
             }
         }
+        mainHandler.postDelayed({ releasePopup() }, 10_000L)
         transport.webView = popupCapture
         resultMsg.sendToTarget()
         return true
@@ -332,6 +362,8 @@ object XWebViewSupport {
             title = obj.optString("title", ""),
         )
     }
+
+    private val ALLOWED_WEB_SCHEMES = setOf("https", "http", "about", "data", "blob", "javascript")
 
     /**
      * Lightweight DOM probe run after `onPageFinished` to detect whether X's React login bundle

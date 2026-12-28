@@ -114,9 +114,9 @@ class AppContainer(val context: Context) {
         userScoped.forEach { it.onUserChanged("") }
         LauncherShortcuts.start(context, scope, recentProfiles.favorites)
 
-        // Pre-warm X GraphQL query IDs & transaction IDs in the background
+        // Pre-warm X GraphQL query IDs & transaction IDs in the background (OkHttp-only; never spawn WebView at startup)
         scope.launch(Dispatchers.IO) {
-            runCatching { endpointRegistry.refreshFromWebBundles(force = false) }
+            runCatching { endpointRegistry.refreshFromWebBundles(force = false, allowBrowserFallback = false) }
             runCatching { txIdProvider.ensureInitialized() }
         }
 

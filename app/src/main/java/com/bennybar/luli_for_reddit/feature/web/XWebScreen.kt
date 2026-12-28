@@ -1,6 +1,7 @@
 package com.bennybar.luli_for_reddit.feature.web
 
 import android.os.Message
+import android.view.ViewGroup
 import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
@@ -70,6 +71,7 @@ fun XWebScreen(
     var page by remember { mutableIntStateOf(0) }
     var web by remember { mutableStateOf<WebView?>(null) }
     var useDesktopMode by remember { mutableStateOf(false) }
+    var useSoftwareLayer by remember { mutableStateOf(false) }
     var loadProgress by remember { mutableIntStateOf(0) }
     var renderCrashCount by remember { mutableIntStateOf(0) }
 
@@ -116,6 +118,7 @@ fun XWebScreen(
                                 XWebViewSupport.configureInteractiveWebView(
                                     webView = view,
                                     desktopMode = next,
+                                    useSoftwareLayer = useSoftwareLayer,
                                 )
                                 view.loadUrl(view.url ?: url)
                             } else {
@@ -172,10 +175,15 @@ fun XWebScreen(
                                 .testTag("x_web_webview"),
                             factory = { ctx ->
                                 val view = WebView(ctx).apply {
+                                    layoutParams = ViewGroup.LayoutParams(
+                                        ViewGroup.LayoutParams.MATCH_PARENT,
+                                        ViewGroup.LayoutParams.MATCH_PARENT,
+                                    )
                                     setBackgroundColor(surfaceArgb)
                                     XWebViewSupport.configureInteractiveWebView(
                                         webView = this,
                                         desktopMode = useDesktopMode,
+                                        useSoftwareLayer = useSoftwareLayer,
                                     )
                                     webChromeClient = object : WebChromeClient() {
                                         override fun onProgressChanged(view: WebView?, newProgress: Int) {
@@ -197,8 +205,7 @@ fun XWebScreen(
                                             view: WebView?,
                                             request: WebResourceRequest?,
                                         ): Boolean {
-                                            val scheme = request?.url?.scheme?.lowercase().orEmpty()
-                                            return scheme != "https" && scheme != "http"
+                                            return XWebViewSupport.shouldBlockExternalScheme(request?.url?.scheme)
                                         }
 
                                         override fun onPageFinished(view: WebView?, url: String?) {
@@ -212,6 +219,7 @@ fun XWebScreen(
                                         ): Boolean {
                                             renderCrashCount++
                                             if (renderCrashCount <= 2) {
+                                                useSoftwareLayer = true
                                                 page++
                                             }
                                             return true
