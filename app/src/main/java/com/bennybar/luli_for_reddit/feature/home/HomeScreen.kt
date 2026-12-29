@@ -13,7 +13,9 @@ import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
@@ -31,6 +33,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -109,7 +112,10 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.bennybar.luli_for_reddit.app
 import com.bennybar.luli_for_reddit.auth.SessionState
+import com.bennybar.luli_for_reddit.feature.about.UpdateAvailablePill
+import com.bennybar.luli_for_reddit.feature.feed.Haptics
 import com.bennybar.luli_for_reddit.feature.feed.LetterAvatar
+import com.bennybar.luli_for_reddit.feature.feed.rememberView
 import com.bennybar.luli_for_reddit.feature.inbox.InboxScreen
 import com.bennybar.luli_for_reddit.nav.LocalNavigator
 import com.bennybar.luli_for_reddit.nav.Route
@@ -492,7 +498,11 @@ fun HomeScreen() {
             Box(Modifier.fillMaxSize().nestedScroll(barScrollConnection)) {
                 AnimatedContent(
                     targetState = safeTab,
-                    transitionSpec = { fadeIn(tween(180)) togetherWith fadeOut(tween(140)) },
+                    transitionSpec = {
+                        val dir = if (targetState > initialState) 1 else -1
+                        (fadeIn(tween(180)) + slideInHorizontally(spring(dampingRatio = 0.88f, stiffness = 560f)) { dir * (it / 16) }) togetherWith
+                            (fadeOut(tween(130)) + slideOutHorizontally(tween(150)) { -dir * (it / 20) })
+                    },
                     label = "homeTab",
                 ) { current ->
                     when (current) {
@@ -501,6 +511,15 @@ fun HomeScreen() {
                         2 -> InboxScreen(pushed = false, bottomBarSpace = bottomSpace)
                         else -> AccountTab(bottomBarSpace = bottomSpace)
                     }
+                }
+
+                if (safeTab == 0) {
+                    UpdateAvailablePill(
+                        modifier = Modifier
+                            .align(Alignment.TopCenter)
+                            .statusBarsPadding()
+                            .padding(top = 58.dp, start = 16.dp, end = 16.dp),
+                    )
                 }
 
                 // Floating Bloom "Pop" pill navigation bar with spring transitions & drag-switch
@@ -536,6 +555,7 @@ private fun BloomPillNavBar(
 ) {
     val cs = MaterialTheme.colorScheme
     val haptic = LocalHapticFeedback.current
+    val view = rememberView()
     val density = LocalDensity.current
     var dragAccum by remember { mutableFloatStateOf(0f) }
     var lastHapticTab by remember { mutableIntStateOf(selectedIndex) }
@@ -544,7 +564,10 @@ private fun BloomPillNavBar(
     Surface(
         shape = CircleShape,
         color = cs.surfaceContainerHigh.copy(alpha = 0.96f),
-        border = if (outlined) BorderStroke(1.dp, cs.outlineVariant.copy(alpha = 0.45f)) else null,
+        border = BorderStroke(
+            width = if (outlined) 1.dp else 0.75.dp,
+            color = cs.outlineVariant.copy(alpha = if (outlined) 0.50f else 0.22f),
+        ),
         tonalElevation = 6.dp,
         shadowElevation = 8.dp,
         modifier = Modifier.pointerInput(selectedIndex) {
@@ -600,7 +623,10 @@ private fun BloomPillNavBar(
                         .height(48.dp)
                         .clip(CircleShape)
                         .background(bg)
-                        .clickable { onSelect(idx) }
+                        .clickable {
+                            Haptics.selection(view)
+                            onSelect(idx)
+                        }
                         .padding(horizontal = padH)
                         .testTag(tab.tag),
                     verticalAlignment = Alignment.CenterVertically,

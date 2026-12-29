@@ -16,8 +16,17 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import org.json.JSONArray
 import org.json.JSONObject
 import java.util.concurrent.ConcurrentHashMap
+
+data class ParsedWebpackOperation(
+    val operationName: String,
+    val queryId: String,
+    val operationType: String? = null,
+    val featureSwitches: List<String> = emptyList(),
+    val fieldToggles: List<String> = emptyList(),
+)
 
 data class ResolvedXEndpoint(
     val operationName: String,
@@ -40,14 +49,17 @@ data class XEndpointDiagnostics(
 }
 
 /**
- * Self-healing X GraphQL operation hash (`queryId`) and feature-flag registry.
+ * Self-healing X GraphQL manifest (`queryId`, HTTP method, exact `featureSwitches`, `fieldToggles`,
+ * and live default switch config) synced directly from X's live Webpack bundles and runtime.
  *
- * Persisted cleanly in Ilay's [Prefs] (no Room database required):
- * 1. Seeds immediately with current 2026 [XConstants.DEFAULT_QUERY_IDS] + cached overrides.
- * 2. Live-scans `x.com` main JS / webpack bundles via OkHttp (authenticated when cookies available).
- * 3. On Code 336 ("features cannot be null"), patches missing flags in <1ms and persists them.
- * 4. If webpack scanning misses an operation or hits a bot wall, escalates to [XHiddenBrowser]
- *    to sniff live `/i/api/graphql/{queryId}/{operationName}` requests directly from Chromium.
+ * Sync strategy:
+ * 1. Restores persisted manifest & verified-op state synchronously from [Prefs] on cold start.
+ * 2. Quietly refreshes in the background on launch when older than 6h or missing critical operations:
+ *    - Stage A: Fast parallel OkHttp download of `x.com` HTML + `main.*.js` + lazy CDN chunks (`abs.twimg.com`).
+ *    - Stage B (only if Stage A hits a bot check or misses critical ops): Single-shot `x.com/home`
+ *      headless runtime dump extracting `webpackChunk_twitter_responsive_web` modules,
+ *      `__INITIAL_STATE__.featureSwitch.defaultConfig`, lazy chunk CDN URLs, and `txId` DOM material.
+ * 3. Patches Code 336 missing feature flags in <1ms and re-syncs automatically on HTTP 404 deploy rotation.
  */
 class XEndpointRegistry(
     private val prefs: Prefs,
@@ -61,16 +73,31 @@ class XEndpointRegistry(
     private val perOpFieldToggles = ConcurrentHashMap<String, String>()
     private val perOpVariableFlags = ConcurrentHashMap<String, String>()
     private val globalPatchedFlags = ConcurrentHashMap<String, Boolean>()
+    private val liveFeatureDefaults = ConcurrentHashMap<String, Boolean>()
     private val verifiedOps = ConcurrentHashMap<String, Boolean>()
     private val refreshMutex = Mutex()
     @Volatile private var lastRefreshAttemptMs = 0L
+    @Volatile private var onDomSnapshotCaptured: (suspend (XDomSnapshot) -> Unit)? = null
     private val lastTargetedRefreshMs = ConcurrentHashMap<String, Long>()
 
+    fun setDomSnapshotListener(listener: (suspend (XDomSnapshot) -> Unit)?) {
+        onDomSnapshotCaptured = listener
+    }
+
     fun markOperationVerified(operationName: String) {
-        verifiedOps[operationName] = true
+        if (verifiedOps.put(operationName, true) != true) {
+            persistVerifiedOps()
+        }
     }
 
     fun isOperationVerified(operationName: String): Boolean = verifiedOps[operationName] == true
+
+    /** True when the persisted manifest is older than 6 hours or missing critical verified operations. */
+    fun needsLaunchSync(nowMs: Long = System.currentTimeMillis()): Boolean {
+        val lastSync = _diagnostics.value.lastSyncEpochMs
+        if (lastSync <= 0L || nowMs - lastSync >= LAUNCH_SYNC_TTL_MS) return true
+        return CRITICAL_OPERATIONS.any { !isOperationVerified(it) }
+    }
 
     private val _diagnostics = MutableStateFlow(XEndpointDiagnostics())
     val diagnostics: StateFlow<XEndpointDiagnostics> = _diagnostics
@@ -101,7 +128,8 @@ class XEndpointRegistry(
         if (missingFlags.isEmpty()) return false
         var changed = false
         for (flag in missingFlags) {
-            if (flag.isNotBlank() && globalPatchedFlags.put(flag, false) == null) {
+            val defaultVal = liveFeatureDefaults[flag] ?: false
+            if (flag.isNotBlank() && globalPatchedFlags.put(flag, defaultVal) == null) {
                 changed = true
             }
         }
@@ -109,7 +137,7 @@ class XEndpointRegistry(
         val obj = runCatching { JSONObject(base) }.getOrElse { JSONObject() }
         for (flag in missingFlags) {
             if (!obj.has(flag)) {
-                obj.put(flag, false)
+                obj.put(flag, liveFeatureDefaults[flag] ?: false)
                 changed = true
             }
         }
@@ -121,7 +149,7 @@ class XEndpointRegistry(
         return changed
     }
 
-    /** Records a live operation sniffed by [XHiddenBrowser]. */
+    /** Records live operations sniffed by [XHiddenBrowser]. */
     fun recordCapturedOperations(ops: Map<String, CapturedXOperation>, source: String = "Headless WebView") {
         if (ops.isEmpty()) return
         var updated = 0
@@ -150,6 +178,42 @@ class XEndpointRegistry(
         }
     }
 
+    /** Records parsed Webpack operation descriptors (queryId + method + featureSwitches + fieldToggles). */
+    internal fun applyParsedOperations(
+        ops: Collection<ParsedWebpackOperation>,
+        defaults: Map<String, Boolean> = emptyMap(),
+    ): Int {
+        if (defaults.isNotEmpty()) {
+            liveFeatureDefaults.putAll(defaults)
+        }
+        var updated = 0
+        val currentDefaults = liveFeatureDefaults.toMap()
+        for (op in ops) {
+            if (op.operationName.isBlank() || op.queryId.isBlank()) continue
+            queryIds[op.operationName] = op.queryId
+            verifiedOps[op.operationName] = true
+            updated++
+            when (op.operationType?.lowercase()) {
+                "mutation" -> perOpMethods[op.operationName] = "POST"
+                "query" -> perOpMethods.putIfAbsent(op.operationName, "GET")
+            }
+            if (op.featureSwitches.isNotEmpty()) {
+                val base = perOpFeatures[op.operationName] ?: XConstants.DEFAULT_FEATURES_JSON
+                perOpFeatures[op.operationName] = buildFeaturesJson(
+                    requiredSwitches = op.featureSwitches,
+                    liveDefaults = currentDefaults,
+                    fallbackBaseJson = base,
+                )
+            }
+            if (op.fieldToggles.isNotEmpty()) {
+                buildFieldTogglesJson(op.fieldToggles, perOpFieldToggles[op.operationName])?.let {
+                    perOpFieldToggles[op.operationName] = it
+                }
+            }
+        }
+        return updated
+    }
+
     suspend fun captureGraphqlResponseViaBrowser(
         operationName: String,
         pageUrl: String,
@@ -164,19 +228,38 @@ class XEndpointRegistry(
         return raw
     }
 
-    /** Non-blocking background refresh triggered after a 404 or on startup if stale (>12h). */
+    /**
+     * Quiet background launch sync: skips immediately if the persisted manifest is fresh (<6h)
+     * and all critical operations are verified; otherwise runs Stage A (OkHttp) + Stage B
+     * (single-shot `x.com/home` runtime dump if OkHttp hits a bot check or misses critical ops).
+     */
+    fun scheduleLaunchSync(cookieHeader: String? = null) {
+        if (!needsLaunchSync()) return
+        scope.launch(Dispatchers.IO) {
+            refreshFromLiveBundles(
+                cookieHeader = cookieHeader,
+                force = true,
+                allowBrowserFallback = true,
+            )
+        }
+    }
+
+    /** Non-blocking background refresh triggered after a 404 or on startup if stale. */
     fun scheduleBackgroundRefresh(cookieHeader: String? = null) {
         val now = System.currentTimeMillis()
-        if (now - lastRefreshAttemptMs < BACKGROUND_THROTTLE_MS) return
-        scope.launch {
-            refreshFromLiveBundles(cookieHeader = cookieHeader, force = false, allowBrowserFallback = false)
+        if (now - lastRefreshAttemptMs < BACKGROUND_THROTTLE_MS && !needsLaunchSync(now)) return
+        scope.launch(Dispatchers.IO) {
+            refreshFromLiveBundles(
+                cookieHeader = cookieHeader,
+                force = needsLaunchSync(),
+                allowBrowserFallback = true,
+            )
         }
     }
 
     /**
      * Non-blocking targeted refresh for a single stale operation (never blocks UI).
-     * Runs live webpack bundle scanning first and optionally escalates to a single headless WebView
-     * sniff in the background so the next refresh/visit uses the exact live hash + variable schema.
+     * Runs live webpack bundle scanning first and escalates to a single runtime dump/sniff if needed.
      */
     fun scheduleTargetedRefresh(
         operationName: String,
@@ -188,16 +271,16 @@ class XEndpointRegistry(
         val prev = lastTargetedRefreshMs[operationName] ?: 0L
         if (now - prev < 30_000L) return
         lastTargetedRefreshMs[operationName] = now
-        scope.launch {
+        scope.launch(Dispatchers.IO) {
             val beforeQid = queryIds[operationName]
             refreshFromLiveBundles(
                 cookieHeader = cookieHeader,
                 force = true,
-                allowBrowserFallback = false,
+                allowBrowserFallback = allowBrowserHeal,
                 targetOperation = operationName,
             )
-            val updatedByWebpack = queryIds[operationName] != null && queryIds[operationName] != beforeQid
-            if (allowBrowserHeal && !updatedByWebpack) {
+            val updatedByManifest = queryIds[operationName] != null && queryIds[operationName] != beforeQid
+            if (allowBrowserHeal && !updatedByManifest) {
                 healOperationViaBrowser(
                     operationName = operationName,
                     cookieHeader = cookieHeader,
@@ -221,8 +304,11 @@ class XEndpointRegistry(
     )
 
     /**
-     * Live-scans `x.com` HTML -> `main.<hash>.js` + webpack chunks for GraphQL `{queryId:"...",operationName:"..."}`
-     * registrations. Falls back to [XHiddenBrowser] when [allowBrowserFallback] is true and OkHttp fails.
+     * Live-scans `x.com` HTML + `main.*.js` + lazy CDN webpack chunks for full GraphQL operation
+     * descriptors (`queryId`, `operationType`, `featureSwitches`, `fieldToggles`).
+     * If OkHttp hits a bot interstitial or misses critical/target operations and [allowBrowserFallback]
+     * is true, runs a single `x.com/home` runtime dump to extract the live Webpack registry,
+     * `featureSwitch.defaultConfig`, lazy CDN chunk URLs (fetched via fast OkHttp), and `txId` DOM snapshot.
      */
     suspend fun refreshFromLiveBundles(
         cookieHeader: String? = null,
@@ -238,22 +324,44 @@ class XEndpointRegistry(
 
         val beforeTargetQid = targetOperation?.let { queryIds[it] }
         val directCount = scanWebpackBundles(cookieHeader, targetOperation)
-        val targetUpdated = targetOperation == null || (beforeTargetQid != null && queryIds[targetOperation] != beforeTargetQid)
-        if (directCount >= 8 && targetUpdated) {
-            persistToPrefs()
-            updateDiagnostics(source = "Live x.com webpack", syncedNow = true)
-            return@withLock directCount
+        val targetSatisfied = if (targetOperation != null) {
+            val currentQid = queryIds[targetOperation]
+            currentQid != null && (currentQid != beforeTargetQid || isOperationVerified(targetOperation))
+        } else {
+            CRITICAL_OPERATIONS.all { isOperationVerified(it) }
         }
+
         if (directCount > 0) {
             persistToPrefs()
-            updateDiagnostics(source = "Live x.com webpack", syncedNow = true)
+            updateDiagnostics(source = "Live Webpack manifest", syncedNow = true)
+        }
+        if (directCount >= 8 && targetSatisfied) {
+            return@withLock directCount
         }
 
         if (allowBrowserFallback) {
-            val (_, captured) = hiddenBrowser.captureDomAndEndpoints(cookieHeader = cookieHeader)
+            val (dom, captured) = hiddenBrowser.captureDomAndEndpoints(cookieHeader = cookieHeader)
+            var totalUpdated = directCount
+            if (dom != null) {
+                // Hydrate XClientTransactionIdProvider immediately from this exact same DOM snapshot.
+                runCatching { onDomSnapshotCaptured?.invoke(dom) }
+                if (dom.featureSwitchDefaults.isNotEmpty() || dom.webpackOperations.isNotEmpty()) {
+                    totalUpdated += applyParsedOperations(dom.webpackOperations, dom.featureSwitchDefaults)
+                }
+                // Download unloaded lazy CDN chunks (Search, Profile, Lists, Communities) via fast OkHttp.
+                if (dom.scriptChunkUrls.isNotEmpty()) {
+                    val orderedUrls = prioritizeChunkUrls(dom.scriptChunkUrls, targetOperation, maxChunks = 36)
+                    totalUpdated += downloadAndExtractChunks(orderedUrls, targetOperation, beforeTargetQid)
+                }
+            }
             if (captured.isNotEmpty()) {
-                recordCapturedOperations(captured, source = "Headless WebView capture")
-                return@withLock captured.size
+                recordCapturedOperations(captured, source = "Live Webpack + Runtime sync")
+                totalUpdated += captured.size
+            }
+            if (totalUpdated > 0) {
+                persistToPrefs()
+                updateDiagnostics(source = "Live Webpack + Runtime sync", syncedNow = true)
+                return@withLock totalUpdated
             }
         }
         directCount
@@ -302,48 +410,60 @@ class XEndpointRegistry(
                 resp.body.string()
             }
 
+            // Extract any inline featureSwitch defaultConfig directly from SSR HTML when present.
+            val htmlDefaults = parseFeatureSwitchDefaultsFromHtml(html)
+            if (htmlDefaults.isNotEmpty()) liveFeatureDefaults.putAll(htmlDefaults)
+
             val scriptUrls = selectBundleUrlsFromHtml(html, targetOperation)
             val beforeTarget = targetOperation?.let { queryIds[it] }
-            var updated = 0
-            // Download webpack chunks concurrently in bounded batches of 6 (~5-8x faster than sequential).
-            for (batch in scriptUrls.chunked(6)) {
-                val batchResults = coroutineScope {
-                    batch.map { url ->
-                        async(Dispatchers.IO) {
-                            runCatching {
-                                httpClient.await(
-                                    Request.Builder().url(url).header("User-Agent", XConstants.WEB_USER_AGENT).build(),
-                                ).use { resp -> if (resp.isSuccessful) resp.body.string() else "" }
-                            }.getOrDefault("")
-                        }
-                    }.awaitAll()
-                }
-                for (js in batchResults) {
-                    if (js.isNotBlank()) updated += extractOperationsFromJs(js)
-                }
-                if (targetOperation != null && queryIds[targetOperation] != null && queryIds[targetOperation] != beforeTarget) {
-                    break
-                }
-            }
-            updated
+            downloadAndExtractChunks(scriptUrls, targetOperation, beforeTarget)
         }.onFailure {
             Log.d(TAG, "Webpack scan failed: ${it.message}")
         }.getOrDefault(0)
     }
 
+    private suspend fun downloadAndExtractChunks(
+        scriptUrls: List<String>,
+        targetOperation: String?,
+        beforeTarget: String?,
+    ): Int = withContext(Dispatchers.IO) {
+        var updated = 0
+        // Download webpack chunks concurrently in bounded batches of 8 (~6-8x faster than sequential).
+        for (batch in scriptUrls.chunked(8)) {
+            val batchResults = coroutineScope {
+                batch.map { url ->
+                    async(Dispatchers.IO) {
+                        runCatching {
+                            httpClient.await(
+                                Request.Builder().url(url).header("User-Agent", XConstants.WEB_USER_AGENT).build(),
+                            ).use { resp -> if (resp.isSuccessful) resp.body.string() else "" }
+                        }.getOrDefault("")
+                    }
+                }.awaitAll()
+            }
+            for (js in batchResults) {
+                if (js.isNotBlank()) updated += extractOperationsFromJs(js)
+            }
+            if (targetOperation != null &&
+                queryIds[targetOperation] != null &&
+                queryIds[targetOperation] != beforeTarget &&
+                isOperationVerified(targetOperation)
+            ) {
+                break
+            }
+        }
+        updated
+    }
+
     internal fun selectBundleUrlsFromHtml(
         html: String,
         targetOperation: String? = null,
-        maxChunks: Int = if (targetOperation != null) 24 else 14,
+        maxChunks: Int = if (targetOperation != null) 36 else 24,
     ): List<String> = selectBundleUrls(html, targetOperation, maxChunks)
 
     internal fun extractOperationsFromJs(js: String): Int {
-        val parsed = parseOperationsFromJs(js)
-        for ((op, qid) in parsed) {
-            queryIds[op] = qid
-            verifiedOps[op] = true
-        }
-        return parsed.size
+        val parsed = parseOperationDescriptorsFromJs(js)
+        return applyParsedOperations(parsed.values)
     }
 
     private fun mergePatchedFlags(baseJson: String): String {
@@ -353,6 +473,14 @@ class XEndpointRegistry(
             if (!obj.has(flag)) obj.put(flag, v)
         }
         return obj.toString()
+    }
+
+    private fun persistVerifiedOps() {
+        runCatching {
+            val arr = JSONArray()
+            verifiedOps.keys.forEach { arr.put(it) }
+            prefs.setString(PREF_VERIFIED_OPS, arr.toString())
+        }
     }
 
     private fun restoreFromPrefs() {
@@ -372,6 +500,14 @@ class XEndpointRegistry(
                 while (keys.hasNext()) {
                     val k = keys.next()
                     globalPatchedFlags[k] = obj.optBoolean(k, false)
+                }
+            }
+            prefs.getString(PREF_LIVE_FEATURE_DEFAULTS)?.let { raw ->
+                val obj = JSONObject(raw)
+                val keys = obj.keys()
+                while (keys.hasNext()) {
+                    val k = keys.next()
+                    liveFeatureDefaults[k] = obj.optBoolean(k, false)
                 }
             }
             prefs.getString(PREF_PER_OP_FEATURES)?.let { raw ->
@@ -410,6 +546,13 @@ class XEndpointRegistry(
                     if (v.isNotBlank()) perOpVariableFlags[k] = v
                 }
             }
+            prefs.getString(PREF_VERIFIED_OPS)?.let { raw ->
+                val arr = JSONArray(raw)
+                for (i in 0 until arr.length()) {
+                    val op = arr.optString(i)
+                    if (op.isNotBlank()) verifiedOps[op] = true
+                }
+            }
             val lastSync = prefs.getLong(PREF_LAST_SYNC) ?: 0L
             val source = prefs.getString(PREF_LAST_SOURCE) ?: "Bundled 2026 defaults"
             _diagnostics.value = XEndpointDiagnostics(
@@ -432,6 +575,10 @@ class XEndpointRegistry(
             globalPatchedFlags.forEach { (k, v) -> fObj.put(k, v) }
             prefs.setString(PREF_PATCHED_FLAGS, fObj.toString())
 
+            val dObj = JSONObject()
+            liveFeatureDefaults.forEach { (k, v) -> dObj.put(k, v) }
+            prefs.setString(PREF_LIVE_FEATURE_DEFAULTS, dObj.toString())
+
             val opFeatObj = JSONObject()
             perOpFeatures.forEach { (k, v) -> opFeatObj.put(k, v) }
             prefs.setString(PREF_PER_OP_FEATURES, opFeatObj.toString())
@@ -447,6 +594,8 @@ class XEndpointRegistry(
             val opVarObj = JSONObject()
             perOpVariableFlags.forEach { (k, v) -> opVarObj.put(k, v) }
             prefs.setString(PREF_PER_OP_VAR_FLAGS, opVarObj.toString())
+
+            persistVerifiedOps()
         }
     }
 
@@ -468,32 +617,61 @@ class XEndpointRegistry(
     companion object {
         private const val TAG = "XEndpointRegistry"
         private const val BACKGROUND_THROTTLE_MS = 5 * 60 * 1000L
+        internal const val LAUNCH_SYNC_TTL_MS = 6 * 60 * 60 * 1000L
         private const val PREF_QUERY_IDS = "x_endpoint_query_ids"
         private const val PREF_PATCHED_FLAGS = "x_endpoint_patched_flags"
+        private const val PREF_LIVE_FEATURE_DEFAULTS = "x_endpoint_live_feature_defaults"
         private const val PREF_PER_OP_FEATURES = "x_endpoint_per_op_features"
         private const val PREF_PER_OP_METHODS = "x_endpoint_per_op_methods"
         private const val PREF_PER_OP_FIELD_TOGGLES = "x_endpoint_per_op_field_toggles"
         private const val PREF_PER_OP_VAR_FLAGS = "x_endpoint_per_op_var_flags"
+        private const val PREF_VERIFIED_OPS = "x_endpoint_verified_ops"
         private const val PREF_LAST_SYNC = "x_endpoint_last_sync_ms"
         private const val PREF_LAST_SOURCE = "x_endpoint_last_source"
+
+        internal val CRITICAL_OPERATIONS = listOf(
+            "HomeTimeline",
+            "TweetDetail",
+            "SearchTimeline",
+            "UserTweets",
+            "UserTweetsAndReplies",
+            "UserHighlightsTweets",
+            "UserMedia",
+            "Likes",
+        )
 
         private val MAIN_SCRIPT_REGEX =
             Regex("""https://abs\.twimg\.com/responsive-web/client-web[^"'\s]*main\.[a-f0-9]+a\.js""", RegexOption.IGNORE_CASE)
         private val CHUNK_MAP_ENTRY_REGEX =
-            Regex("""["']([A-Za-z0-9._/-]{2,64})["']\s*:\s*["']([a-f0-9]{7,16})["']""")
+            Regex("""["']([A-Za-z0-9._/~-]{2,80})["']\s*:\s*["']([a-f0-9]{7,16})["']""")
+        private val NUMERIC_NAME_MAP_REGEX =
+            Regex("""(\d{2,7})\s*:\s*["']([A-Za-z0-9._/~-]{2,80})["']""")
+        private val NUMERIC_HASH_MAP_REGEX =
+            Regex("""(\d{2,7})\s*:\s*["']([a-f0-9]{7,16})["']""")
         private val GQL_OP_REGEX =
             Regex("""["']?queryId["']?\s*:\s*["']([A-Za-z0-9_-]{12,64})["']\s*,\s*["']?operationName["']?\s*:\s*["']([A-Za-z0-9_]+)["']""")
         private val GQL_OP_REVERSED_REGEX =
             Regex("""["']?operationName["']?\s*:\s*["']([A-Za-z0-9_]+)["']\s*,\s*["']?queryId["']?\s*:\s*["']([A-Za-z0-9_-]{12,64})["']""")
+        private val OP_TYPE_REGEX =
+            Regex("""["']?operationType["']?\s*:\s*["'](query|mutation)["']""", RegexOption.IGNORE_CASE)
+        private val FEATURE_SWITCHES_REGEX =
+            Regex("""["']?featureSwitches["']?\s*:\s*\[([^\]]*)\]""")
+        private val FIELD_TOGGLES_REGEX =
+            Regex("""["']?fieldToggles["']?\s*:\s*\[([^\]]*)\]""")
+        private val QUOTED_STRING_REGEX =
+            Regex("""["']([A-Za-z0-9_.-]+)["']""")
+        private val FEATURE_DEFAULT_ENTRY_REGEX =
+            Regex("""["']([a-z][a-z0-9_]{4,96})["']\s*:\s*\{\s*["']value["']\s*:\s*(true|false)\s*\}""")
 
         /**
          * Extracts `main.<hash>.js`, always prioritizes core `endpoints.*` and `api` chunks first
          * so they are never evicted by generic UI chunks, then adds domain-specific chunks.
+         * Supports both string-keyed and numeric-ID Webpack chunk maps.
          */
         internal fun selectBundleUrls(
             html: String,
             targetOperation: String? = null,
-            maxChunks: Int = if (targetOperation != null) 24 else 14,
+            maxChunks: Int = if (targetOperation != null) 36 else 24,
         ): List<String> {
             val ordered = LinkedHashSet<String>()
             MAIN_SCRIPT_REGEX.findAll(html).forEach { ordered.add(it.value) }
@@ -506,26 +684,61 @@ class XEndpointRegistry(
                     chunkMap.putIfAbsent(name, hash)
                 }
             }
+            // Pair numeric webpack chunk IDs (id -> name) with (id -> hexHash) when split into two tables.
+            val idToName = HashMap<String, String>()
+            NUMERIC_NAME_MAP_REGEX.findAll(html).forEach { m ->
+                val id = m.groupValues[1]
+                val value = m.groupValues[2]
+                if (!value.matches(Regex("[a-f0-9]{7,16}")) && !value.startsWith("i18n/")) {
+                    idToName.putIfAbsent(id, value)
+                }
+            }
+            if (idToName.isNotEmpty()) {
+                NUMERIC_HASH_MAP_REGEX.findAll(html).forEach { m ->
+                    val id = m.groupValues[1]
+                    val hash = m.groupValues[2]
+                    val name = idToName[id]
+                    if (!name.isNullOrBlank()) {
+                        chunkMap.putIfAbsent(name, hash)
+                    }
+                }
+            }
 
+            val candidates = chunkMap.entries.map { (name, hash) ->
+                "https://abs.twimg.com/responsive-web/client-web/$name.${hash}a.js"
+            }
+            ordered.addAll(prioritizeChunkUrls(candidates, targetOperation, maxChunks))
+            return ordered.take(maxChunks)
+        }
+
+        internal fun prioritizeChunkUrls(
+            urls: List<String>,
+            targetOperation: String? = null,
+            maxChunks: Int = 36,
+        ): List<String> {
             val keywords = domainKeywordsFor(targetOperation)
-            val coreEndpoints = mutableListOf<String>()
+            val mainAndCore = mutableListOf<String>()
             val domainPriority = mutableListOf<String>()
             val secondary = mutableListOf<String>()
-            for ((name, hash) in chunkMap) {
-                val lower = name.lowercase()
-                val url = "https://abs.twimg.com/responsive-web/client-web/$name.${hash}a.js"
+            for (url in urls) {
+                val lower = url.substringAfterLast('/').lowercase()
                 when {
-                    lower == "api" || lower.startsWith("endpoints.") || lower.contains("endpoints") ->
-                        coreEndpoints.add(url)
+                    lower.startsWith("main.") || lower.startsWith("api.") ||
+                        lower.startsWith("endpoints.") || lower.contains("endpoints") ->
+                        mainAndCore.add(url)
                     keywords.any { lower.contains(it) } ->
                         domainPriority.add(url)
-                    lower.contains("bookmark") || lower.contains("list") ||
+                    lower.contains("search") || lower.contains("profile") ||
+                        lower.contains("highlight") || lower.contains("replies") ||
+                        lower.contains("likes") || lower.contains("media") ||
+                        lower.contains("bookmark") || lower.contains("list") ||
                         lower.contains("communit") || lower.contains("tweetdetail") ||
-                        lower.contains("profile") ->
+                        lower.contains("shared~") ->
                         secondary.add(url)
                 }
             }
-            ordered.addAll(coreEndpoints)
+            val ordered = LinkedHashSet<String>()
+            ordered.addAll(mainAndCore)
             ordered.addAll(domainPriority)
             ordered.addAll(secondary)
             return ordered.take(maxChunks)
@@ -547,19 +760,111 @@ class XEndpointRegistry(
             }
         }
 
-        internal fun parseOperationsFromJs(js: String): Map<String, String> {
-            val out = LinkedHashMap<String, String>()
+        /**
+         * Parses full GraphQL operation descriptors (`queryId`, `operationName`, `operationType`,
+         * `metadata.featureSwitches`, `metadata.fieldToggles`) from X's minified Webpack bundles.
+         */
+        internal fun parseOperationDescriptorsFromJs(js: String): Map<String, ParsedWebpackOperation> {
+            val out = LinkedHashMap<String, ParsedWebpackOperation>()
+            fun captureMatch(match: MatchResult, qid: String, op: String) {
+                if (qid.isBlank() || op.isBlank()) return
+                // Bound snippet strictly within the enclosing module object (never bleed from previous/next ops).
+                var windowStart = match.range.first
+                val minStart = (match.range.first - 60).coerceAtLeast(0)
+                while (windowStart > minStart) {
+                    val prevChar = js[windowStart - 1]
+                    if (prevChar == '}') break
+                    windowStart--
+                    if (prevChar == '{') break
+                }
+                val windowEnd = (match.range.last + 2_200).coerceAtMost(js.length)
+                val rawWindow = js.substring(windowStart, windowEnd)
+                val relAfterMatch = (match.range.last - windowStart + 1).coerceAtMost(rawWindow.length)
+                val nextOpIdx = rawWindow.indexOf("operationName", startIndex = relAfterMatch)
+                val nextQidIdx = rawWindow.indexOf("queryId", startIndex = relAfterMatch)
+                val cutIdx = listOf(nextOpIdx, nextQidIdx).filter { it > 0 }.minOrNull() ?: rawWindow.length
+                val snippet = rawWindow.substring(0, cutIdx)
+
+                val opType = OP_TYPE_REGEX.find(snippet)?.groupValues?.getOrNull(1)?.lowercase()
+                val switches = FEATURE_SWITCHES_REGEX.find(snippet)?.groupValues?.getOrNull(1)?.let { arr ->
+                    QUOTED_STRING_REGEX.findAll(arr).map { it.groupValues[1] }.distinct().toList()
+                }.orEmpty()
+                val toggles = FIELD_TOGGLES_REGEX.find(snippet)?.groupValues?.getOrNull(1)?.let { arr ->
+                    QUOTED_STRING_REGEX.findAll(arr).map { it.groupValues[1] }.distinct().toList()
+                }.orEmpty()
+
+                val existing = out[op]
+                if (existing == null || switches.size > existing.featureSwitches.size || toggles.size > existing.fieldToggles.size) {
+                    out[op] = ParsedWebpackOperation(
+                        operationName = op,
+                        queryId = qid,
+                        operationType = opType ?: existing?.operationType,
+                        featureSwitches = if (switches.isNotEmpty()) switches else existing?.featureSwitches.orEmpty(),
+                        fieldToggles = if (toggles.isNotEmpty()) toggles else existing?.fieldToggles.orEmpty(),
+                    )
+                }
+            }
+
             for (match in GQL_OP_REGEX.findAll(js)) {
-                val qid = match.groupValues[1]
-                val op = match.groupValues[2]
-                if (qid.isNotBlank() && op.isNotBlank()) out[op] = qid
+                captureMatch(match, match.groupValues[1], match.groupValues[2])
             }
             for (match in GQL_OP_REVERSED_REGEX.findAll(js)) {
-                val op = match.groupValues[1]
-                val qid = match.groupValues[2]
-                if (qid.isNotBlank() && op.isNotBlank()) out[op] = qid
+                captureMatch(match, match.groupValues[2], match.groupValues[1])
             }
             return out
+        }
+
+        internal fun parseOperationsFromJs(js: String): Map<String, String> =
+            parseOperationDescriptorsFromJs(js).mapValues { it.value.queryId }
+
+        internal fun parseFeatureSwitchDefaultsFromHtml(html: String): Map<String, Boolean> {
+            val out = LinkedHashMap<String, Boolean>()
+            for (match in FEATURE_DEFAULT_ENTRY_REGEX.findAll(html)) {
+                out[match.groupValues[1]] = match.groupValues[2] == "true"
+            }
+            return out
+        }
+
+        /**
+         * Builds the JSON `features` map for an operation by preserving known base defaults,
+         * applying X's live `featureSwitch.defaultConfig` values, and guaranteeing every
+         * `requiredSwitches` entry from the operation's Webpack metadata is present.
+         */
+        internal fun buildFeaturesJson(
+            requiredSwitches: List<String>,
+            liveDefaults: Map<String, Boolean>,
+            fallbackBaseJson: String = XConstants.DEFAULT_FEATURES_JSON,
+        ): String {
+            val obj = runCatching { JSONObject(fallbackBaseJson) }.getOrElse { JSONObject() }
+            for (flag in requiredSwitches) {
+                if (flag.isBlank()) continue
+                when {
+                    liveDefaults.containsKey(flag) -> obj.put(flag, liveDefaults[flag] == true)
+                    !obj.has(flag) -> obj.put(flag, false)
+                }
+            }
+            return obj.toString()
+        }
+
+        /**
+         * Builds the JSON `fieldToggles` map from an operation's Webpack `metadata.fieldToggles`,
+         * keeping safe defaults for rich articles and auxiliary user labels.
+         */
+        internal fun buildFieldTogglesJson(
+            requiredToggles: List<String>,
+            existingJson: String? = null,
+        ): String? {
+            if (requiredToggles.isEmpty()) return existingJson
+            val obj = existingJson?.let { runCatching { JSONObject(it) }.getOrNull() } ?: JSONObject()
+            for (toggle in requiredToggles) {
+                if (toggle.isBlank() || obj.has(toggle)) continue
+                val defaultVal = when (toggle) {
+                    "withArticleRichContentState", "withAuxiliaryUserLabels" -> true
+                    else -> false
+                }
+                obj.put(toggle, defaultVal)
+            }
+            return if (obj.length() > 0) obj.toString() else null
         }
     }
 }

@@ -195,33 +195,39 @@ class XRepository(
             else -> "UserTweets"
         }
 
-        val hasFastFallback = !fallbackQuery.isNullOrBlank() && cursor.isNullOrBlank()
+        val isFirstPage = cursor.isNullOrBlank()
+        val wasVerifiedBefore = client.registry.isOperationVerified(op)
+        // Layer 1 + Layer 2: Fast direct GraphQL with automatic OkHttp manifest + txId resync on 404.
         val primary = client.fetchUserTimeline(
             account = acct,
             userId = userId,
             operationName = op,
             cursor = cursor,
             handle = handle,
-            useFastClient = hasFastFallback,
-            allowBrowserHeal = !hasFastFallback,
+            useFastClient = isFirstPage,
+            allowBrowserHeal = false,
         ).mapCatching { raw ->
             withContext(Dispatchers.Default) { XGraphqlParser.parseTimelinePage(raw) }
         }
 
-        val primaryTweets = primary.getOrNull()?.tweets
-        if (hasFastFallback && (primary.isFailure || primaryTweets.isNullOrEmpty())) {
-            // Heal GraphQL endpoint hash + live variable schema asynchronously without blocking the UI.
-            val hintUrl = handle?.let { com.bennybar.luli_for_reddit.core.net.XClient.profileTabUrl(it, op) }
-            client.registry.scheduleTargetedRefresh(
-                operationName = op,
-                cookieHeader = acct.cookieHeader,
-                contextHint = hintUrl,
-                allowBrowserHeal = true,
-            )
-            // Serve results immediately via fast first-party X REST search (~250ms).
-            val rest = fetchAdaptiveSearchTweets(acct, fallbackQuery!!, SearchTab.LATEST, cursor = null)
-            if (rest.isSuccess && !rest.getOrNull()?.tweets.isNullOrEmpty()) return rest
-            return if (primary.isSuccess) primary else if (rest.isSuccess) rest else primary
+        val parsedCount = primary.getOrNull()?.tweets?.size ?: 0
+        val isVerifiedNow = wasVerifiedBefore || client.registry.isOperationVerified(op)
+        // Layer 3 safety net (page 1 only): single-pass live capture returns real posts AND caches live schema.
+        if (shouldEscalateToLiveCapture(
+                isFirstPage = isFirstPage,
+                isOperationVerified = isVerifiedNow,
+                primarySucceeded = primary.isSuccess,
+                parsedCount = parsedCount,
+            ) && !handle.isNullOrBlank() && op in PROFILE_LIVE_CAPTURE_OPS
+        ) {
+            val tabUrl = com.bennybar.luli_for_reddit.core.net.XClient.profileTabUrl(handle, op)
+            val captured = client.fetchOperationViaBrowserFallback(acct, op, tabUrl).mapCatching { raw ->
+                withContext(Dispatchers.Default) { XGraphqlParser.parseTimelinePage(raw) }
+            }
+            val capturedTweets = captured.getOrNull()?.tweets
+            if (captured.isSuccess && (!capturedTweets.isNullOrEmpty() || primary.isFailure)) {
+                return captured
+            }
         }
         return primary
     }
@@ -270,40 +276,39 @@ class XRepository(
     suspend fun searchTweets(query: String, tab: SearchTab, cursor: String? = null): Result<TimelinePage> {
         val acct = runCatching { requireAccount() }.getOrElse { return Result.failure(it) }
 
-        // If paginating from a REST adaptive.json page, stay on REST directly (no GraphQL mismatch).
+        // If paginating from a legacy REST cursor, stay on REST directly.
         if (cursor != null && cursor.startsWith(REST_SEARCH_CURSOR_PREFIX)) {
             val rawCursor = cursor.removePrefix(REST_SEARCH_CURSOR_PREFIX)
             return fetchAdaptiveSearchTweets(acct, query, tab, rawCursor)
         }
 
-        // Fast path: when SearchTimeline is already verified (or paginating a GraphQL cursor),
-        // try fast non-blocking GraphQL (zero WebView stall) and fall back immediately to REST.
-        val preferGraphql = !cursor.isNullOrBlank() || client.registry.isOperationVerified("SearchTimeline")
-        if (preferGraphql) {
-            val gql = client.searchTimeline(acct, query, tab.product, cursor, allowBrowserHeal = false).mapCatching { raw ->
-                withContext(Dispatchers.Default) { XGraphqlParser.parseTimelinePage(raw) }
-            }
-            val gqlTweets = gql.getOrNull()?.tweets
-            if (gql.isSuccess && (!gqlTweets.isNullOrEmpty() || !cursor.isNullOrBlank())) return gql
-            val rest = fetchAdaptiveSearchTweets(acct, query, tab, cursor)
-            return if (rest.isSuccess && !rest.getOrNull()?.tweets.isNullOrEmpty()) rest
-            else if (gql.isSuccess) gql
-            else rest
-        }
-
-        // SearchTimeline not verified yet: hit fast REST adaptive.json immediately (~250ms) and
-        // refresh the GraphQL hash asynchronously in the background without blocking Search UI.
-        client.registry.scheduleTargetedRefresh("SearchTimeline", acct.cookieHeader)
-        val rest = fetchAdaptiveSearchTweets(acct, query, tab, cursor)
-        if (rest.isSuccess && !rest.getOrNull()?.tweets.isNullOrEmpty()) return rest
-
-        // Fallback to fast non-blocking GraphQL if REST was empty or failed.
-        val gql = client.searchTimeline(acct, query, tab.product, cursor, allowBrowserHeal = false).mapCatching { raw ->
+        val isFirstPage = cursor.isNullOrBlank()
+        val wasVerifiedBefore = client.registry.isOperationVerified("SearchTimeline")
+        // Layer 1 + Layer 2: Fast manifest-backed GraphQL with automatic OkHttp 404 manifest + txId resync.
+        val primary = client.searchTimeline(acct, query, tab.product, cursor, allowBrowserHeal = false).mapCatching { raw ->
             withContext(Dispatchers.Default) { XGraphqlParser.parseTimelinePage(raw) }
         }
-        return if (gql.isSuccess && !gql.getOrNull()?.tweets.isNullOrEmpty()) gql
-        else if (rest.isSuccess) rest
-        else gql
+
+        val parsedCount = primary.getOrNull()?.tweets?.size ?: 0
+        val isVerifiedNow = wasVerifiedBefore || client.registry.isOperationVerified("SearchTimeline")
+        // Layer 3 safety net (page 1 only): single-pass live capture returns real tweets AND caches live SearchTimeline schema.
+        if (shouldEscalateToLiveCapture(
+                isFirstPage = isFirstPage,
+                isOperationVerified = isVerifiedNow,
+                primarySucceeded = primary.isSuccess,
+                parsedCount = parsedCount,
+            )
+        ) {
+            val searchUrl = com.bennybar.luli_for_reddit.core.net.XClient.searchPageUrl(query, tab.product)
+            val captured = client.fetchOperationViaBrowserFallback(acct, "SearchTimeline", searchUrl).mapCatching { raw ->
+                withContext(Dispatchers.Default) { XGraphqlParser.parseTimelinePage(raw) }
+            }
+            val capturedTweets = captured.getOrNull()?.tweets
+            if (captured.isSuccess && (!capturedTweets.isNullOrEmpty() || primary.isFailure)) {
+                return captured
+            }
+        }
+        return primary
     }
 
     private suspend fun fetchAdaptiveSearchTweets(
@@ -318,22 +323,35 @@ class XRepository(
 
     suspend fun searchUsers(query: String, cursor: String? = null): Result<List<XUser>> {
         val acct = runCatching { requireAccount() }.getOrElse { return Result.failure(it) }
-        if (client.registry.isOperationVerified("SearchTimeline")) {
-            val primary = client.searchTimeline(acct, query, "People", cursor, allowBrowserHeal = false).mapCatching { raw ->
+        val isFirstPage = cursor.isNullOrBlank()
+        val wasVerifiedBefore = client.registry.isOperationVerified("SearchTimeline")
+        val primary = client.searchTimeline(acct, query, "People", cursor, allowBrowserHeal = false).mapCatching { raw ->
+            withContext(Dispatchers.Default) { XGraphqlParser.parseUsersTimeline(raw) }
+        }
+        val primaryUsers = primary.getOrNull().orEmpty()
+        if (primary.isSuccess && primaryUsers.isNotEmpty()) return primary
+
+        val isVerifiedNow = wasVerifiedBefore || client.registry.isOperationVerified("SearchTimeline")
+        if (shouldEscalateToLiveCapture(
+                isFirstPage = isFirstPage,
+                isOperationVerified = isVerifiedNow,
+                primarySucceeded = primary.isSuccess,
+                parsedCount = primaryUsers.size,
+            )
+        ) {
+            val searchUrl = com.bennybar.luli_for_reddit.core.net.XClient.searchPageUrl(query, "People")
+            val captured = client.fetchOperationViaBrowserFallback(acct, "SearchTimeline", searchUrl).mapCatching { raw ->
                 withContext(Dispatchers.Default) { XGraphqlParser.parseUsersTimeline(raw) }
             }
-            if (primary.isSuccess && primary.getOrNull().orEmpty().isNotEmpty()) return primary
-        } else {
-            client.registry.scheduleTargetedRefresh("SearchTimeline", acct.cookieHeader)
+            if (captured.isSuccess && captured.getOrNull().orEmpty().isNotEmpty()) return captured
         }
-        val rest = client.searchAdaptiveFallback(acct, query, "People", cursor).mapCatching { raw ->
-            withContext(Dispatchers.Default) { XGraphqlParser.parseAdaptiveSearch(raw).second }
-        }
-        if (rest.isSuccess && rest.getOrNull().orEmpty().isNotEmpty()) return rest
+
         val typeahead = client.fetchTypeahead(acct, query).mapCatching { raw ->
             withContext(Dispatchers.Default) { XGraphqlParser.parseTypeahead(raw).users }
         }
-        return if (typeahead.isSuccess && typeahead.getOrNull().orEmpty().isNotEmpty()) typeahead else rest
+        return if (typeahead.isSuccess && typeahead.getOrNull().orEmpty().isNotEmpty()) typeahead
+        else if (primary.isSuccess) primary
+        else typeahead
     }
 
     suspend fun fetchSearchSuggestions(query: String): Result<UniversalSearchSuggestions> {
@@ -646,6 +664,33 @@ class XRepository(
     companion object {
         internal const val REST_SEARCH_CURSOR_PREFIX = "rest:"
         internal const val BOOKMARKS_DISK_TTL_MS = 7L * 24 * 60 * 60 * 1000L
+
+        internal val PROFILE_LIVE_CAPTURE_OPS = setOf(
+            "UserTweets",
+            "UserTweetsAndReplies",
+            "UserHighlightsTweets",
+            "UserMedia",
+            "Likes",
+        )
+
+        /**
+         * Decides whether a timeline/search request should escalate to the Layer-3 single-pass
+         * live capture safety net:
+         * - Never on pagination (`!isFirstPage`).
+         * - Always if Layer 1+2 direct GraphQL failed on page 1.
+         * - On page 1 empty responses ONLY when the operation is not yet verified (prevents stale
+         *   unverified endpoints from hiding results while verified empty tabs return immediately).
+         */
+        internal fun shouldEscalateToLiveCapture(
+            isFirstPage: Boolean,
+            isOperationVerified: Boolean,
+            primarySucceeded: Boolean,
+            parsedCount: Int,
+        ): Boolean {
+            if (!isFirstPage) return false
+            if (!primarySucceeded) return true
+            return parsedCount == 0 && !isOperationVerified
+        }
 
         internal fun bookmarksCacheKey(userId: String, cursor: String?): String =
             "bookmarks_${userId}_${cursor.orEmpty()}"

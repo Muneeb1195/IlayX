@@ -1,6 +1,9 @@
 package com.bennybar.luli_for_reddit.feature.home
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -20,6 +23,7 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -31,13 +35,14 @@ import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.semantics.Role
@@ -68,10 +73,12 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.bennybar.luli_for_reddit.app
 import com.bennybar.luli_for_reddit.feature.feed.CollapsingTitleBar
 import com.bennybar.luli_for_reddit.feature.feed.FeedFab
+import com.bennybar.luli_for_reddit.feature.feed.Haptics
 import com.bennybar.luli_for_reddit.feature.feed.TweetListView
 import com.bennybar.luli_for_reddit.feature.feed.collapsingHeader
 import com.bennybar.luli_for_reddit.feature.feed.rememberCollapsingTitle
 import com.bennybar.luli_for_reddit.feature.feed.rememberFabScroll
+import com.bennybar.luli_for_reddit.feature.feed.rememberView
 import com.bennybar.luli_for_reddit.nav.LocalNavigator
 import com.bennybar.luli_for_reddit.nav.Route
 import kotlinx.coroutines.launch
@@ -164,18 +171,24 @@ fun FrontpageTab(bottomBarSpace: Dp) {
                 },
             )
 
-            // Timeline pill selector
+            // Expressive rounded stadium timeline selector
+            val view = rememberView()
             LazyRow(
-                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 4.dp),
+                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 2.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 modifier = Modifier.fillMaxWidth(),
             ) {
-                itemsIndexed(choices) { idx, item ->
-                    FilterChip(
+                itemsIndexed(choices, key = { _, c -> c.feedKey }) { idx, item ->
+                    ExpressiveTimelinePill(
+                        label = item.label,
                         selected = idx == safeIdx,
-                        onClick = { selectedIdx = idx },
-                        label = { Text(item.label) },
-                        modifier = Modifier.testTag(item.tag),
+                        tag = item.tag,
+                        onClick = {
+                            if (idx != safeIdx) {
+                                Haptics.selection(view)
+                                selectedIdx = idx
+                            }
+                        },
                     )
                 }
             }
@@ -212,6 +225,57 @@ fun FrontpageTab(bottomBarSpace: Dp) {
                     .navigationBarsPadding()
                     .padding(end = 18.dp, bottom = bottomBarSpace - 6.dp)
                     .testTag("home_compose_fab"),
+            )
+        }
+    }
+}
+
+@Composable
+private fun ExpressiveTimelinePill(
+    label: String,
+    selected: Boolean,
+    tag: String,
+    onClick: () -> Unit,
+) {
+    val cs = MaterialTheme.colorScheme
+    val bg by animateColorAsState(
+        targetValue = if (selected) cs.primaryContainer else cs.surfaceContainerLow,
+        animationSpec = spring(dampingRatio = 0.78f, stiffness = 520f),
+        label = "timelinePillBg_$tag",
+    )
+    val fg by animateColorAsState(
+        targetValue = if (selected) cs.onPrimaryContainer else cs.onSurfaceVariant,
+        animationSpec = spring(dampingRatio = 0.85f, stiffness = 520f),
+        label = "timelinePillFg_$tag",
+    )
+    val borderColor by animateColorAsState(
+        targetValue = if (selected) cs.primary.copy(alpha = 0.25f) else cs.outlineVariant.copy(alpha = 0.35f),
+        animationSpec = spring(dampingRatio = 0.85f, stiffness = 520f),
+        label = "timelinePillBorder_$tag",
+    )
+    Box(
+        modifier = Modifier
+            .minimumInteractiveComponentSize()
+            .clip(CircleShape)
+            .clickable(role = Role.Tab, onClick = onClick)
+            .padding(vertical = 4.dp)
+            .testTag(tag),
+        contentAlignment = Alignment.Center,
+    ) {
+        Surface(
+            shape = CircleShape,
+            color = bg,
+            contentColor = fg,
+            border = BorderStroke(0.75.dp, borderColor),
+            tonalElevation = if (selected) 2.dp else 0.dp,
+        ) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelLarge,
+                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
             )
         }
     }

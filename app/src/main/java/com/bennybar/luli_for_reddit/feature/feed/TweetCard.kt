@@ -1,9 +1,17 @@
 package com.bennybar.luli_for_reddit.feature.feed
 
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -77,6 +85,7 @@ import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -94,6 +103,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -189,12 +199,16 @@ fun TweetCard(
     forYouReason: String? = null,
     onTuneForYou: (() -> Unit)? = null,
     onClick: (() -> Unit)? = null,
+    settingsOverride: Settings? = null,
+    effectiveTweetOverride: Tweet? = null,
+    isSeenOverride: Boolean? = null,
 ) {
     val nav = LocalNavigator.current
-    val settings by app.settings.state.collectAsStateWithLifecycle()
-    val overrides by app.tweetOverrides.state.collectAsStateWithLifecycle()
-    val history by app.history.state.collectAsStateWithLifecycle()
-    val effective = remember(tweet, overrides) { app.tweetOverrides.apply(tweet) }
+    val settings = settingsOverride ?: app.settings.state.collectAsStateWithLifecycle().value
+    val effective = effectiveTweetOverride ?: run {
+        val overrides by app.tweetOverrides.state.collectAsStateWithLifecycle()
+        remember(tweet, overrides) { app.tweetOverrides.apply(tweet) }
+    }
     val cs = MaterialTheme.colorScheme
     val actions = LocalActionColors.current
     val scope = rememberCoroutineScope()
@@ -204,7 +218,16 @@ fun TweetCard(
     var textExpanded by remember(effective.id) { mutableStateOf(false) }
 
     val display = if (isFocal) PostDisplay.CARD else (displayOverride ?: settings.postDisplay)
-    val seen = !isFocal && settings.trackHistory && remember(history, effective.id) { history.any { it.id == effective.id } }
+    val seen = if (isFocal) {
+        false
+    } else if (isSeenOverride != null) {
+        isSeenOverride
+    } else if (settings.trackHistory && settings.readDim != ReadDim.OFF) {
+        val history by app.history.state.collectAsStateWithLifecycle()
+        remember(history, effective.id) { history.any { it.id == effective.id } }
+    } else {
+        false
+    }
     val dimMode = if (seen) settings.readDim else ReadDim.OFF
     val cardVeil = if (dimMode == ReadDim.CARD) cs.surface.copy(alpha = 0.45f) else Color.Transparent
 
@@ -240,7 +263,6 @@ fun TweetCard(
         bottomStart = if (showThreadRailBelow) 6.dp else cardCorner,
         bottomEnd = if (showThreadRailBelow) 6.dp else cardCorner,
     )
-    val pressShape = rememberPressShape(cardCorner)
 
     val voteGlowColor = if (!isFocal && settings.voteGlow) {
         when {
@@ -791,41 +813,60 @@ private fun CalmTweetActionRow(
 ) {
     val cs = MaterialTheme.colorScheme
     val actions = LocalActionColors.current
+    val view = rememberView()
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
         Row(horizontalArrangement = Arrangement.spacedBy(3.dp)) {
             CalmPillButton(
                 icon = Icons.Outlined.ChatBubbleOutline,
-                label = if (tweet.metrics.replies > 0) formatCount(tweet.metrics.replies.toInt()) else null,
+                count = tweet.metrics.replies,
+                isSelected = false,
                 bg = buttonColor,
                 fg = cs.onSecondaryContainer,
                 first = true,
                 last = false,
-                onClick = onReply,
+                onClick = {
+                    Haptics.selection(view)
+                    onReply()
+                },
             )
             CalmPillButton(
                 icon = Icons.Rounded.Repeat,
-                label = if (tweet.metrics.reposts > 0) formatCount(tweet.metrics.reposts.toInt()) else null,
+                count = tweet.metrics.reposts,
+                isSelected = tweet.viewerState.reposted,
                 bg = if (tweet.viewerState.reposted) actions.repost else buttonColor,
                 fg = if (tweet.viewerState.reposted) Color.White else cs.onSecondaryContainer,
                 first = false,
                 last = false,
-                onClick = onRepost,
+                onClick = {
+                    Haptics.medium(view)
+                    onRepost()
+                },
             )
             CalmPillButton(
                 icon = if (tweet.viewerState.liked) Icons.Rounded.Favorite else Icons.Outlined.FavoriteBorder,
-                label = if (tweet.metrics.likes > 0) formatCount(tweet.metrics.likes.toInt()) else null,
+                count = tweet.metrics.likes,
+                isSelected = tweet.viewerState.liked,
                 bg = if (tweet.viewerState.liked) actions.like else buttonColor,
                 fg = if (tweet.viewerState.liked) Color.White else cs.onSecondaryContainer,
                 first = false,
                 last = true,
-                onClick = onLike,
+                onClick = {
+                    Haptics.medium(view)
+                    onLike()
+                },
             )
         }
         Spacer(Modifier.weight(1f))
-        IconButton(onClick = onShare) {
+        IconButton(onClick = {
+            Haptics.selection(view)
+            onShare()
+        }) {
             Icon(Icons.Rounded.Share, "Share", Modifier.size(19.dp), tint = cs.onSurfaceVariant)
         }
-        IconButton(onClick = onBookmark) {
+        IconButton(onClick = {
+            Haptics.medium(view)
+            onBookmark()
+        }) {
             Icon(
                 if (tweet.viewerState.bookmarked) Icons.Rounded.Bookmark else Icons.Outlined.BookmarkBorder,
                 if (tweet.viewerState.bookmarked) "Remove bookmark" else "Bookmark",
@@ -839,7 +880,8 @@ private fun CalmTweetActionRow(
 @Composable
 private fun CalmPillButton(
     icon: ImageVector,
-    label: String?,
+    count: Long,
+    isSelected: Boolean,
     bg: Color,
     fg: Color,
     first: Boolean,
@@ -852,19 +894,51 @@ private fun CalmPillButton(
         topEnd = if (last) 20.dp else 6.dp,
         bottomEnd = if (last) 20.dp else 6.dp,
     )
+    val animatedBg by animateColorAsState(
+        targetValue = bg,
+        animationSpec = spring(dampingRatio = 0.8f, stiffness = 500f),
+        label = "calmPillBg",
+    )
+    val animatedFg by animateColorAsState(
+        targetValue = fg,
+        animationSpec = spring(dampingRatio = 0.8f, stiffness = 500f),
+        label = "calmPillFg",
+    )
+    val pop = remember { Animatable(1f) }
+    var initialized by remember { mutableStateOf(false) }
+    LaunchedEffect(isSelected) {
+        if (!initialized) {
+            initialized = true
+        } else if (isSelected) {
+            pop.snapTo(0.86f)
+            pop.animateTo(1.26f, spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = 900f))
+            pop.animateTo(1f, spring(dampingRatio = 0.65f, stiffness = 520f))
+        }
+    }
     Row(
         Modifier
+            .minimumInteractiveComponentSize()
             .height(38.dp)
             .clip(shape)
-            .background(bg)
+            .background(animatedBg)
             .clickable(onClick = onClick)
             .padding(horizontal = if (first || last) 13.dp else 11.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(5.dp),
     ) {
-        Icon(icon, null, Modifier.size(18.dp), tint = fg)
-        if (!label.isNullOrBlank()) {
-            Text(label, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold, color = fg, maxLines = 1)
+        Icon(
+            icon,
+            null,
+            Modifier.size(18.dp).graphicsLayer { scaleX = pop.value; scaleY = pop.value },
+            tint = animatedFg,
+        )
+        if (count > 0) {
+            RollingMetricCount(
+                count = count,
+                color = animatedFg,
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = FontWeight.SemiBold,
+            )
         }
     }
 }
@@ -1150,6 +1224,13 @@ private fun CompactCardsTweetCard(
 private fun SideThumb(effective: Tweet, m: MediaAttachment, size: Dp, dataSaver: Boolean, onClick: () -> Unit) {
     val cs = MaterialTheme.colorScheme
     val thumbShape = RoundedCornerShape(corner(14.dp))
+    val thumbPx = with(LocalDensity.current) { size.roundToPx().coerceAtLeast(64) }
+    val thumbUrl = AdaptiveImageQualitySelector.selectImageUrl(
+        m.previewUrl.ifBlank { m.url },
+        AdaptiveImageQualitySelector.Usage.THUMBNAIL,
+        dataSaver,
+    )
+    val thumbReq = rememberCoverRequest(thumbUrl, thumbPx, thumbPx)
     Box(
         Modifier
             .size(size)
@@ -1159,11 +1240,7 @@ private fun SideThumb(effective: Tweet, m: MediaAttachment, size: Dp, dataSaver:
             .clickable(onClick = onClick),
     ) {
         AsyncImage(
-            model = AdaptiveImageQualitySelector.selectImageUrl(
-                m.previewUrl.ifBlank { m.url },
-                AdaptiveImageQualitySelector.Usage.THUMBNAIL,
-                dataSaver,
-            ),
+            model = thumbReq,
             contentDescription = m.altText.ifBlank { "Media thumbnail" },
             contentScale = ContentScale.Crop,
             modifier = Modifier.fillMaxSize(),
@@ -1298,8 +1375,10 @@ private fun CompactTweetRow(
                     SideThumb(effective, firstMedia, 64.dp, settings.dataSaver) { onOpenMedia(0) }
                 } else if (linkOnly) {
                     effective.linkPreview?.imageUrl?.takeIf { it.isNotBlank() }?.let { img ->
+                        val px = with(LocalDensity.current) { 64.dp.roundToPx().coerceAtLeast(64) }
+                        val req = rememberCoverRequest(img, px, px)
                         AsyncImage(
-                            model = img,
+                            model = req,
                             contentDescription = null,
                             contentScale = ContentScale.Crop,
                             modifier = Modifier.size(64.dp).clip(RoundedCornerShape(corner(8.dp))),
@@ -1373,13 +1452,16 @@ private fun SocialContextRow(icon: ImageVector, label: String) {
 fun XAvatar(
     user: XUser,
     size: Dp = 40.dp,
+    dataSaver: Boolean? = null,
     onClick: (() -> Unit)? = null,
 ) {
     val cs = MaterialTheme.colorScheme
-    val dataSaver = app.settings.state.collectAsStateWithLifecycle().value.dataSaver
+    val saveData = dataSaver ?: app.settings.value.dataSaver
     val url = user.avatarUrl.takeIf { it.isNotBlank() }?.let {
-        AdaptiveImageQualitySelector.avatarUrl(it, highRes = size >= 56.dp, dataSaver = dataSaver)
+        AdaptiveImageQualitySelector.avatarUrl(it, highRes = size >= 56.dp, dataSaver = saveData)
     }
+    val avatarPx = with(LocalDensity.current) { size.roundToPx().coerceAtLeast(48) }
+    val avatarReq = rememberCoverRequest(url, avatarPx, avatarPx)
     Box(
         modifier = Modifier
             .size(size)
@@ -1388,9 +1470,9 @@ fun XAvatar(
             .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier),
         contentAlignment = Alignment.Center,
     ) {
-        if (!url.isNullOrBlank()) {
+        if (avatarReq != null) {
             AsyncImage(
-                model = url,
+                model = avatarReq,
                 contentDescription = "${user.displayName} avatar",
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize(),
@@ -1465,6 +1547,8 @@ private fun TweetMediaSection(
         } else {
             val aspect = m.aspectRatio.coerceIn(0.65f, 2.0f)
             val sizeMod = if (heightCap != null) Modifier.fillMaxWidth().height(heightCap) else Modifier.fillMaxWidth().aspectRatio(aspect)
+            val photoUrl = AdaptiveImageQualitySelector.imageUrlFor(m.url, fullScreen = false, dataSaver = settings.dataSaver)
+            val photoReq = rememberSizedRequest(photoUrl, feedDecodeWidth(), standIn = m.previewUrl.takeIf { it.isNotBlank() })
             Box(
                 sizeMod
                     .mediaSource(key, radius, aspect)
@@ -1473,7 +1557,7 @@ private fun TweetMediaSection(
                     .clickable { onOpenMedia(0) },
             ) {
                 AsyncImage(
-                    model = AdaptiveImageQualitySelector.imageUrlFor(m.url, fullScreen = false, dataSaver = settings.dataSaver),
+                    model = photoReq,
                     contentDescription = m.altText.ifBlank { "Post photo" },
                     contentScale = ContentScale.Crop,
                     modifier = Modifier.fillMaxSize(),
@@ -1522,17 +1606,19 @@ private fun TweetMediaSection(
 
 @Composable
 private fun GridMediaTile(m: MediaAttachment, modifier: Modifier, onClick: () -> Unit) {
+    val tileUrl = AdaptiveImageQualitySelector.selectImageUrl(
+        m.previewUrl.ifBlank { m.url },
+        AdaptiveImageQualitySelector.Usage.THUMBNAIL,
+        app.settings.value.dataSaver,
+    )
+    val tileReq = rememberSizedRequest(tileUrl, (feedDecodeWidth() / 2).coerceAtLeast(360))
     Box(
         modifier
             .background(MaterialTheme.colorScheme.surfaceContainerHighest)
             .clickable(onClick = onClick),
     ) {
         AsyncImage(
-            model = AdaptiveImageQualitySelector.selectImageUrl(
-                m.previewUrl.ifBlank { m.url },
-                AdaptiveImageQualitySelector.Usage.THUMBNAIL,
-                app.settings.value.dataSaver,
-            ),
+            model = tileReq,
             contentDescription = m.altText.ifBlank { "Post attachment" },
             contentScale = ContentScale.Crop,
             modifier = Modifier.fillMaxSize(),
@@ -1573,8 +1659,9 @@ private fun VideoStillBox(
         contentAlignment = Alignment.Center,
     ) {
         if (!poster.isNullOrBlank()) {
+            val posterReq = rememberSizedRequest(poster, feedDecodeWidth())
             AsyncImage(
-                model = poster,
+                model = posterReq,
                 contentDescription = if (isGif) "Animated GIF" else "Video",
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize(),
@@ -1724,8 +1811,9 @@ private fun TweetArticleCard(article: XArticle, onClick: () -> Unit) {
     ) {
         Column {
             if (!article.coverImageUrl.isNullOrBlank()) {
+                val coverReq = rememberSizedRequest(article.coverImageUrl, feedDecodeWidth())
                 AsyncImage(
-                    model = article.coverImageUrl,
+                    model = coverReq,
                     contentDescription = article.title,
                     contentScale = ContentScale.Crop,
                     modifier = Modifier.fillMaxWidth().height(150.dp),
@@ -1757,8 +1845,9 @@ private fun TweetLinkPreviewCard(preview: LinkPreview, onClick: () -> Unit) {
     ) {
         Column {
             if (!preview.imageUrl.isNullOrBlank()) {
+                val previewReq = rememberSizedRequest(preview.imageUrl, feedDecodeWidth())
                 AsyncImage(
-                    model = preview.imageUrl,
+                    model = previewReq,
                     contentDescription = preview.title,
                     contentScale = ContentScale.Crop,
                     modifier = Modifier.fillMaxWidth().height(145.dp),
@@ -1836,12 +1925,14 @@ fun QuotedTweetCard(quoted: QuotedTweet, onClick: () -> Unit) {
             }
             quoted.media.firstOrNull()?.let { m ->
                 Spacer(Modifier.height(8.dp))
+                val quotedImgUrl = AdaptiveImageQualitySelector.selectImageUrl(
+                    m.previewUrl.ifBlank { m.url },
+                    AdaptiveImageQualitySelector.Usage.THUMBNAIL,
+                    app.settings.value.dataSaver,
+                )
+                val quotedReq = rememberSizedRequest(quotedImgUrl, feedDecodeWidth())
                 AsyncImage(
-                    model = AdaptiveImageQualitySelector.selectImageUrl(
-                        m.previewUrl.ifBlank { m.url },
-                        AdaptiveImageQualitySelector.Usage.THUMBNAIL,
-                        app.settings.value.dataSaver,
-                    ),
+                    model = quotedReq,
                     contentDescription = m.altText.ifBlank { "Quoted media" },
                     contentScale = ContentScale.Crop,
                     modifier = Modifier.fillMaxWidth().height(130.dp).clip(RoundedCornerShape(12.dp)),
@@ -1891,6 +1982,7 @@ private fun TweetActionBar(
 ) {
     val cs = MaterialTheme.colorScheme
     val actions = LocalActionColors.current
+    val view = rememberView()
     Row(
         Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.SpaceBetween,
@@ -1900,33 +1992,49 @@ private fun TweetActionBar(
             icon = Icons.Outlined.ChatBubbleOutline,
             contentDescription = "Reply",
             count = tweet.metrics.replies,
+            isSelected = false,
             tint = cs.onSurfaceVariant,
             tag = "tweet_reply_${tweet.id}",
-            onClick = onReply,
+            onClick = {
+                Haptics.selection(view)
+                onReply()
+            },
         )
         ActionMetricButton(
             icon = Icons.Rounded.Repeat,
             contentDescription = "Repost or quote",
             count = tweet.metrics.reposts,
+            isSelected = tweet.viewerState.reposted,
             tint = if (tweet.viewerState.reposted) actions.repost else cs.onSurfaceVariant,
             tag = "tweet_repost_${tweet.id}",
-            onClick = onRepost,
+            onClick = {
+                Haptics.medium(view)
+                onRepost()
+            },
         )
         ActionMetricButton(
             icon = if (tweet.viewerState.liked) Icons.Rounded.Favorite else Icons.Outlined.FavoriteBorder,
             contentDescription = if (tweet.viewerState.liked) "Unlike" else "Like",
             count = tweet.metrics.likes,
+            isSelected = tweet.viewerState.liked,
             tint = if (tweet.viewerState.liked) actions.like else cs.onSurfaceVariant,
             tag = "tweet_like_${tweet.id}",
-            onClick = onLike,
+            onClick = {
+                Haptics.medium(view)
+                onLike()
+            },
         )
         ActionMetricButton(
             icon = if (tweet.viewerState.bookmarked) Icons.Rounded.Bookmark else Icons.Outlined.BookmarkBorder,
             contentDescription = if (tweet.viewerState.bookmarked) "Remove bookmark" else "Bookmark",
             count = 0,
+            isSelected = tweet.viewerState.bookmarked,
             tint = if (tweet.viewerState.bookmarked) actions.bookmark else cs.onSurfaceVariant,
             tag = "tweet_bookmark_${tweet.id}",
-            onClick = onBookmark,
+            onClick = {
+                Haptics.medium(view)
+                onBookmark()
+            },
         )
         if (showViews) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(3.dp)) {
@@ -1938,7 +2046,13 @@ private fun TweetActionBar(
                 )
             }
         }
-        IconButton(onClick = onShare, modifier = Modifier.testTag("tweet_share_${tweet.id}")) {
+        IconButton(
+            onClick = {
+                Haptics.selection(view)
+                onShare()
+            },
+            modifier = Modifier.testTag("tweet_share_${tweet.id}"),
+        ) {
             Icon(Icons.Rounded.Share, "Share post", Modifier.size(18.dp), tint = cs.onSurfaceVariant)
         }
     }
@@ -1949,16 +2063,27 @@ private fun ActionMetricButton(
     icon: ImageVector,
     contentDescription: String,
     count: Long,
+    isSelected: Boolean,
     tint: Color,
     tag: String,
     onClick: () -> Unit,
 ) {
-    val active = count > 0 || tag.contains("bookmark")
-    val popScale by animateFloatAsState(
-        targetValue = if (active) 1f else 0.96f,
-        animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = 700f),
-        label = "metricScale_$tag",
+    val animatedTint by animateColorAsState(
+        targetValue = tint,
+        animationSpec = spring(dampingRatio = 0.85f, stiffness = 520f),
+        label = "metricTint_$tag",
     )
+    val pop = remember { Animatable(1f) }
+    var initialized by remember { mutableStateOf(false) }
+    LaunchedEffect(isSelected) {
+        if (!initialized) {
+            initialized = true
+        } else if (isSelected) {
+            pop.snapTo(0.84f)
+            pop.animateTo(1.32f, spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = 900f))
+            pop.animateTo(1f, spring(dampingRatio = 0.65f, stiffness = 520f))
+        }
+    }
     Row(
         modifier = Modifier
             .minimumInteractiveComponentSize()
@@ -1972,17 +2097,44 @@ private fun ActionMetricButton(
         Icon(
             icon,
             contentDescription,
-            Modifier.size(19.dp).graphicsLayer { scaleX = popScale; scaleY = popScale },
-            tint = tint,
+            Modifier.size(19.dp).graphicsLayer { scaleX = pop.value; scaleY = pop.value },
+            tint = animatedTint,
         )
         if (count > 0) {
-            Text(
-                formatCount(count.toInt()),
+            RollingMetricCount(
+                count = count,
+                color = animatedTint,
                 style = MaterialTheme.typography.labelSmall,
-                color = tint,
                 fontWeight = FontWeight.Medium,
             )
         }
+    }
+}
+
+@Composable
+private fun RollingMetricCount(
+    count: Long,
+    color: Color,
+    style: androidx.compose.ui.text.TextStyle,
+    fontWeight: FontWeight,
+) {
+    AnimatedContent(
+        targetState = count,
+        transitionSpec = {
+            val up = targetState > initialState
+            (slideInVertically(tween(170)) { if (up) it / 2 else -it / 2 } + fadeIn(tween(150))) togetherWith
+                (slideOutVertically(tween(140)) { if (up) -it / 2 else it / 2 } + fadeOut(tween(120)))
+        },
+        label = "rollingCount",
+    ) { value ->
+        Text(
+            text = formatCount(value.toInt()),
+            style = style,
+            color = color,
+            fontWeight = fontWeight,
+            maxLines = 1,
+            softWrap = false,
+        )
     }
 }
 

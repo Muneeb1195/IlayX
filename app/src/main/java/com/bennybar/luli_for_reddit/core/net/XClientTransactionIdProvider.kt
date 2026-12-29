@@ -2,6 +2,7 @@ package com.bennybar.luli_for_reddit.core.net
 
 import android.util.Log
 import com.bennybar.luli_for_reddit.core.XConstants
+import com.bennybar.luli_for_reddit.core.storage.Prefs
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -9,6 +10,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import org.json.JSONObject
 import java.security.MessageDigest
 import java.security.SecureRandom
 import java.util.Base64
@@ -30,6 +32,41 @@ object XClientTransactionMath {
     const val TOTAL_TIME_MS = 4096.0
 
     data class KeyIndices(val rowIndex: Int, val keyByteIndices: List<Int>)
+
+    data class PersistedTxMaterial(
+        val keyBytes: IntArray,
+        val animationKey: String,
+        val fetchedAtMs: Long,
+        val source: String,
+    )
+
+    fun serializeMaterialJson(
+        keyBytes: IntArray,
+        animationKey: String,
+        fetchedAtMs: Long,
+        source: String,
+    ): String {
+        val rawBytes = ByteArray(keyBytes.size) { (keyBytes[it] and 0xFF).toByte() }
+        val encoded = Base64.getEncoder().encodeToString(rawBytes)
+        return JSONObject()
+            .put("k", encoded)
+            .put("a", animationKey)
+            .put("t", fetchedAtMs)
+            .put("s", source)
+            .toString()
+    }
+
+    fun parseMaterialJson(raw: String): PersistedTxMaterial? = runCatching {
+        val obj = JSONObject(raw)
+        val encoded = obj.optString("k").trim()
+        val animKey = obj.optString("a").trim()
+        val fetchedAt = obj.optLong("t", 0L)
+        val source = obj.optString("s", "Cached").ifBlank { "Cached" }
+        if (encoded.isBlank() || animKey.isBlank() || fetchedAt <= 0L) return null
+        val keyBytes = parseVerificationKeyBytes(encoded)
+        if (keyBytes.isEmpty()) return null
+        PersistedTxMaterial(keyBytes = keyBytes, animationKey = animKey, fetchedAtMs = fetchedAt, source = source)
+    }.getOrNull()
 
     fun parseVerificationKeyBytes(base64Key: String): IntArray {
         val decoded = Base64.getDecoder().decode(base64Key.trim())
@@ -204,6 +241,7 @@ object XClientTransactionMath {
 class XClientTransactionIdProvider(
     private val httpClient: OkHttpClient,
     private val hiddenBrowser: XHiddenBrowser? = null,
+    private val prefs: Prefs? = null,
 ) {
     private data class Material(
         val keyBytes: IntArray,
@@ -216,8 +254,18 @@ class XClientTransactionIdProvider(
     @Volatile private var material: Material? = null
     @Volatile private var lastRefreshAttemptMs = 0L
 
-    fun isReady(): Boolean = material != null
-    fun statusLabel(): String = material?.let { "Ready (${it.source})" } ?: "Warming up"
+    init {
+        restoreFromPrefs()
+    }
+
+    fun isReady(): Boolean {
+        val current = material ?: return false
+        return System.currentTimeMillis() - current.fetchedAtMs < TTL_MS
+    }
+
+    fun statusLabel(): String = material?.let {
+        if (System.currentTimeMillis() - it.fetchedAtMs < TTL_MS) "Ready (${it.source})" else "Refreshing"
+    } ?: "Warming up"
 
     suspend fun generate(method: String, path: String, cookieHeader: String? = null): String {
         val current = material
@@ -247,9 +295,33 @@ class XClientTransactionIdProvider(
         }
     }
 
-    /** Reactive refresh triggered by 404 or Settings -> Refresh X Endpoints. */
-    suspend fun ensureInitialized(): Boolean =
-        if (isReady()) true else forceRefresh(timeoutMs = 2_500L, allowBrowserFallback = false)
+    /** Hydrates genuine txId material directly from a shared [XDomSnapshot] (zero extra WebView load). */
+    suspend fun hydrateFromDomSnapshot(dom: XDomSnapshot): Boolean {
+        if (dom.verificationKey.isBlank() || dom.svgPaths.isEmpty()) return false
+        val built = buildMaterial(
+            verificationKey = dom.verificationKey,
+            svgPaths = dom.svgPaths,
+            ondemandUrl = dom.ondemandUrl,
+            source = "Runtime Sync",
+        ) ?: return false
+        material = built
+        persistMaterial(built)
+        return true
+    }
+
+    /** Reactive refresh triggered on startup, 404, or Settings -> Refresh X Endpoints. */
+    suspend fun ensureInitialized(
+        cookieHeader: String? = null,
+        allowBrowserFallback: Boolean = false,
+    ): Boolean = if (isReady()) {
+        true
+    } else {
+        forceRefresh(
+            timeoutMs = if (allowBrowserFallback) 12_000L else 2_500L,
+            cookieHeader = cookieHeader,
+            allowBrowserFallback = allowBrowserFallback,
+        )
+    }
 
     suspend fun forceRefresh(
         timeoutMs: Long = 4_000L,
@@ -267,13 +339,16 @@ class XClientTransactionIdProvider(
         val now = System.currentTimeMillis()
         val existing = material
         if (!force && existing != null && now - existing.fetchedAtMs < TTL_MS) return@withLock existing
-        if (force && now - lastRefreshAttemptMs < MIN_FORCE_INTERVAL_MS && existing != null) return@withLock existing
+        if (force && now - lastRefreshAttemptMs < MIN_FORCE_INTERVAL_MS && existing != null && now - existing.fetchedAtMs < TTL_MS) {
+            return@withLock existing
+        }
         lastRefreshAttemptMs = now
 
         // 1. Fast OkHttp path
         val direct = fetchViaOkHttp(cookieHeader)
         if (direct != null) {
             material = direct
+            persistMaterial(direct)
             return@withLock direct
         }
 
@@ -285,15 +360,39 @@ class XClientTransactionIdProvider(
                     verificationKey = dom.verificationKey,
                     svgPaths = dom.svgPaths,
                     ondemandUrl = dom.ondemandUrl,
-                    source = "Headless WebView",
+                    source = "Runtime Sync",
                 )
                 if (built != null) {
                     material = built
+                    persistMaterial(built)
                     return@withLock built
                 }
             }
         }
         material
+    }
+
+    private fun restoreFromPrefs() {
+        val raw = prefs?.getString(PREF_TXID_MATERIAL) ?: return
+        val parsed = XClientTransactionMath.parseMaterialJson(raw) ?: return
+        if (System.currentTimeMillis() - parsed.fetchedAtMs < TTL_MS) {
+            material = Material(
+                keyBytes = parsed.keyBytes,
+                animationKey = parsed.animationKey,
+                fetchedAtMs = parsed.fetchedAtMs,
+                source = "Cached",
+            )
+        }
+    }
+
+    private fun persistMaterial(m: Material) {
+        val store = prefs ?: return
+        runCatching {
+            store.setString(
+                PREF_TXID_MATERIAL,
+                XClientTransactionMath.serializeMaterialJson(m.keyBytes, m.animationKey, m.fetchedAtMs, m.source),
+            )
+        }
     }
 
     private suspend fun fetchViaOkHttp(cookieHeader: String?): Material? = withContext(Dispatchers.IO) {
@@ -377,6 +476,7 @@ class XClientTransactionIdProvider(
 
     companion object {
         private const val TAG = "XTxIdProvider"
+        private const val PREF_TXID_MATERIAL = "x_txid_material_v1"
         private const val TTL_MS = 4 * 60 * 60 * 1000L
         private const val COLD_START_WAIT_MS = 1_500L
         private const val MIN_FORCE_INTERVAL_MS = 15_000L

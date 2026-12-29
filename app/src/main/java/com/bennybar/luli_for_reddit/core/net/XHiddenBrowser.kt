@@ -27,11 +27,14 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 
-/** DOM snapshot extracted from live `x.com` by [XHiddenBrowser] for transaction-ID math. */
+/** DOM + live Webpack runtime snapshot extracted from `x.com` by [XHiddenBrowser]. */
 data class XDomSnapshot(
     val verificationKey: String,
     val svgPaths: List<String>,
     val ondemandUrl: String,
+    val webpackOperations: List<ParsedWebpackOperation> = emptyList(),
+    val featureSwitchDefaults: Map<String, Boolean> = emptyMap(),
+    val scriptChunkUrls: List<String> = emptyList(),
 )
 
 /** Live GraphQL operation hash + optional features, fieldToggles, boolean variable flags & HTTP method captured from real `x.com` traffic. */
@@ -192,16 +195,16 @@ class XHiddenBrowser(private val appContext: Context) {
                         view.onResume()
                         paused = false
                     }
-                    // Clear any previously captured response for this op so we never return another user's cached payload.
                     val safeOp = operationName.replace(Regex("[^A-Za-z0-9_]"), "")
-                    runCatching {
-                        view.evaluateJavascript(
-                            "(function(){try{if(window.__ilayCaptured){delete window.__ilayCaptured['$safeOp'];}}catch(e){}})();",
-                            null,
-                        )
-                    }
+                    val clearCapturedJs =
+                        "(function(){try{if(window.__ilayCaptured){delete window.__ilayCaptured['$safeOp'];}}catch(e){}})();"
+                    runCatching { view.evaluateJavascript(clearCapturedJs, null) }
                     view.webViewClient = buildClient(
-                        onStarted = { injectResponseHook(it) },
+                        onStarted = { v ->
+                            runCatching { v?.evaluateJavascript(clearCapturedJs, null) }
+                            injectResponseHook(v)
+                        },
+                        onLoadResource = { v -> injectResponseHook(v) },
                         onFinished = {
                             injectResponseHook(view)
                             if (!loaded.isCompleted) loaded.complete(Unit)
@@ -269,10 +272,15 @@ class XHiddenBrowser(private val appContext: Context) {
 
     private fun buildClient(
         onStarted: ((WebView?) -> Unit)? = null,
+        onLoadResource: ((WebView?) -> Unit)? = null,
         onFinished: () -> Unit,
     ): WebViewClient = object : WebViewClient() {
         override fun onPageStarted(view: WebView?, url: String?, favicon: android.graphics.Bitmap?) {
             onStarted?.invoke(view)
+        }
+
+        override fun onLoadResource(view: WebView?, url: String?) {
+            onLoadResource?.invoke(view)
         }
 
         override fun shouldInterceptRequest(view: WebView?, request: WebResourceRequest?): WebResourceResponse? {
@@ -395,11 +403,65 @@ class XHiddenBrowser(private val appContext: Context) {
             val p = pathsArr.optString(i)
             if (p.isNotBlank()) paths.add(p)
         }
-        if (key.isBlank() && paths.isEmpty() && ondemand.isBlank()) return null
+        val webpackOps = ArrayList<ParsedWebpackOperation>()
+        obj.optJSONArray("webpackOps")?.let { arr ->
+            for (i in 0 until arr.length()) {
+                val item = arr.optJSONObject(i) ?: continue
+                val opName = item.optString("operationName").trim()
+                val qid = item.optString("queryId").trim()
+                if (opName.isBlank() || qid.isBlank()) continue
+                val opType = item.optString("operationType").trim().takeIf { it.isNotBlank() }
+                val switches = ArrayList<String>()
+                item.optJSONArray("featureSwitches")?.let { fs ->
+                    for (j in 0 until fs.length()) {
+                        val s = fs.optString(j).trim()
+                        if (s.isNotBlank()) switches.add(s)
+                    }
+                }
+                val toggles = ArrayList<String>()
+                item.optJSONArray("fieldToggles")?.let { ft ->
+                    for (j in 0 until ft.length()) {
+                        val s = ft.optString(j).trim()
+                        if (s.isNotBlank()) toggles.add(s)
+                    }
+                }
+                webpackOps.add(
+                    ParsedWebpackOperation(
+                        operationName = opName,
+                        queryId = qid,
+                        operationType = opType,
+                        featureSwitches = switches,
+                        fieldToggles = toggles,
+                    ),
+                )
+            }
+        }
+        val featureDefaults = LinkedHashMap<String, Boolean>()
+        obj.optJSONObject("featureDefaults")?.let { fd ->
+            val keys = fd.keys()
+            while (keys.hasNext()) {
+                val k = keys.next()
+                val v = fd.opt(k)
+                if (v is Boolean) featureDefaults[k] = v
+            }
+        }
+        val scriptUrls = LinkedHashSet<String>()
+        obj.optJSONArray("scriptUrls")?.let { urls ->
+            for (i in 0 until urls.length()) {
+                val u = urls.optString(i).trim()
+                if (u.startsWith("https://abs.twimg.com/")) scriptUrls.add(u)
+            }
+        }
+        if (key.isBlank() && paths.isEmpty() && ondemand.isBlank() && webpackOps.isEmpty() && scriptUrls.isEmpty()) {
+            return null
+        }
         return XDomSnapshot(
             verificationKey = key,
             svgPaths = paths,
             ondemandUrl = ondemand,
+            webpackOperations = webpackOps,
+            featureSwitchDefaults = featureDefaults,
+            scriptChunkUrls = scriptUrls.toList(),
         )
     }
 
@@ -492,39 +554,105 @@ class XHiddenBrowser(private val appContext: Context) {
 
         private val DOM_EXTRACT_JS = """
             (function() {
+              var out = { verification: '', svgPaths: [], ondemand: '', webpackOps: [], featureDefaults: {}, scriptUrls: [] };
               try {
                 var meta = document.querySelector('meta[name="twitter-site-verification"]');
-                var verification = meta ? (meta.getAttribute('content') || '') : '';
+                out.verification = meta ? (meta.getAttribute('content') || '') : '';
+              } catch (e) {}
+              try {
                 var svgs = Array.prototype.slice.call(document.querySelectorAll('[id^="loading-x-anim"]'));
                 svgs.sort(function(a, b) {
                   var ai = parseInt((a.id || '').replace(/\D+/g, ''), 10) || 0;
                   var bi = parseInt((b.id || '').replace(/\D+/g, ''), 10) || 0;
                   return ai - bi;
                 });
-                var svgPaths = [];
                 svgs.forEach(function(svg) {
                   var paths = svg.querySelectorAll('path');
                   if (paths.length >= 2) {
-                    svgPaths.push(paths[1].getAttribute('d') || '');
+                    out.svgPaths.push(paths[1].getAttribute('d') || '');
                   } else if (paths.length === 1) {
-                    svgPaths.push(paths[0].getAttribute('d') || '');
+                    out.svgPaths.push(paths[0].getAttribute('d') || '');
                   }
                 });
+              } catch (e) {}
+              try {
+                var urlSet = {};
                 var scripts = document.querySelectorAll('script[src]');
-                var ondemand = '';
                 for (var i = 0; i < scripts.length; i++) {
                   var src = scripts[i].getAttribute('src') || '';
-                  if (src.indexOf('ondemand.s.') >= 0) { ondemand = src; break; }
+                  if (src.indexOf('ondemand.s.') >= 0 && !out.ondemand) out.ondemand = src;
+                  if (src.indexOf('abs.twimg.com/responsive-web/') >= 0 && !urlSet[src]) {
+                    urlSet[src] = true;
+                    out.scriptUrls.push(src);
+                  }
                 }
-                if (!ondemand) {
-                  var html = document.documentElement ? document.documentElement.innerHTML : '';
+                var html = document.documentElement ? document.documentElement.innerHTML : '';
+                if (!out.ondemand) {
                   var m = html.match(/ondemand\.s\.([a-f0-9]{6,16})a\.js/i);
-                  if (m) ondemand = 'https://abs.twimg.com/responsive-web/client-web/ondemand.s.' + m[1] + 'a.js';
+                  if (m) out.ondemand = 'https://abs.twimg.com/responsive-web/client-web/ondemand.s.' + m[1] + 'a.js';
                 }
-                return JSON.stringify({ verification: verification, svgPaths: svgPaths, ondemand: ondemand });
-              } catch (e) {
-                return JSON.stringify({ verification: '', svgPaths: [], ondemand: '' });
-              }
+                var chunkRe = /["']([A-Za-z0-9._\/-]{2,64})["']\s*:\s*["']([a-f0-9]{7,16})["']/g;
+                var cm;
+                while ((cm = chunkRe.exec(html)) !== null && out.scriptUrls.length < 80) {
+                  var cname = cm[1];
+                  var chash = cm[2];
+                  if (cname.indexOf('i18n/') === 0) continue;
+                  var low = cname.toLowerCase();
+                  if (low === 'api' || low.indexOf('endpoints') >= 0 || low.indexOf('search') >= 0 ||
+                      low.indexOf('profile') >= 0 || low.indexOf('bookmark') >= 0 || low.indexOf('list') >= 0 ||
+                      low.indexOf('communit') >= 0 || low.indexOf('tweet') >= 0 || low.indexOf('highlight') >= 0 ||
+                      low.indexOf('replies') >= 0 || low.indexOf('likes') >= 0 || low.indexOf('media') >= 0) {
+                    var cu = 'https://abs.twimg.com/responsive-web/client-web/' + cname + '.' + chash + 'a.js';
+                    if (!urlSet[cu]) { urlSet[cu] = true; out.scriptUrls.push(cu); }
+                  }
+                }
+              } catch (e) {}
+              try {
+                var fs = window.__INITIAL_STATE__ && window.__INITIAL_STATE__.featureSwitch;
+                var sources = [fs && fs.defaultConfig, fs && fs.user && fs.user.config];
+                for (var si = 0; si < sources.length; si++) {
+                  var cfg = sources[si];
+                  if (!cfg || typeof cfg !== 'object') continue;
+                  var keys = Object.keys(cfg);
+                  for (var ki = 0; ki < keys.length; ki++) {
+                    var k = keys[ki];
+                    var entry = cfg[k];
+                    if (entry && typeof entry.value === 'boolean') {
+                      out.featureDefaults[k] = entry.value;
+                    } else if (typeof entry === 'boolean') {
+                      out.featureDefaults[k] = entry;
+                    }
+                  }
+                }
+              } catch (e) {}
+              try {
+                var chunkArr = window.webpackChunk_twitter_responsive_web;
+                if (chunkArr && typeof chunkArr.push === 'function') {
+                  var seenOps = {};
+                  chunkArr.push([['__ilay_manifest_' + Date.now()], {}, function(req) {
+                    var cache = req && req.c ? req.c : {};
+                    var mids = Object.keys(cache);
+                    for (var mi = 0; mi < mids.length; mi++) {
+                      var mod = cache[mids[mi]];
+                      var exp = mod && mod.exports;
+                      if (exp && typeof exp === 'object' && typeof exp.queryId === 'string' && typeof exp.operationName === 'string') {
+                        if (!seenOps[exp.operationName]) {
+                          seenOps[exp.operationName] = true;
+                          var meta = exp.metadata || {};
+                          out.webpackOps.push({
+                            operationName: exp.operationName,
+                            queryId: exp.queryId,
+                            operationType: typeof exp.operationType === 'string' ? exp.operationType : '',
+                            featureSwitches: Array.isArray(meta.featureSwitches) ? meta.featureSwitches : [],
+                            fieldToggles: Array.isArray(meta.fieldToggles) ? meta.fieldToggles : []
+                          });
+                        }
+                      }
+                    }
+                  }]);
+                }
+              } catch (e) {}
+              return JSON.stringify(out);
             })();
         """.trimIndent()
     }

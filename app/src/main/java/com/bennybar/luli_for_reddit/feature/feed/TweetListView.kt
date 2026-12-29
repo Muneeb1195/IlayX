@@ -1,6 +1,7 @@
 package com.bennybar.luli_for_reddit.feature.feed
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
@@ -24,6 +25,7 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.ArrowUpward
+import androidx.compose.material.icons.rounded.DynamicFeed
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -43,26 +45,91 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import coil3.SingletonImageLoader
+import coil3.request.ImageRequest
+import coil3.size.Dimension
+import coil3.size.Precision
+import coil3.size.Size
 import com.bennybar.luli_for_reddit.app
 import com.bennybar.luli_for_reddit.core.XConstants
 import com.bennybar.luli_for_reddit.feature.foryou.showTuneSheet
 import com.bennybar.luli_for_reddit.feature.media.LocalListScrolling
+import com.bennybar.luli_for_reddit.model.MediaType
+import com.bennybar.luli_for_reddit.model.Tweet
 import com.bennybar.luli_for_reddit.nav.LocalNavigator
 import com.bennybar.luli_for_reddit.nav.Route
 import com.bennybar.luli_for_reddit.settings.PostDisplay
+import com.bennybar.luli_for_reddit.settings.ReadDim
+import com.bennybar.luli_for_reddit.settings.readDim
 import com.bennybar.luli_for_reddit.ui.ErrorView
 import com.bennybar.luli_for_reddit.ui.isChallengeError
 import com.bennybar.luli_for_reddit.ui.isSessionExpiredError
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 
 /**
- * Reusable Bloom paginated X tweet feed with pull-to-refresh, skeleton placeholders,
- * infinite scroll with retryable pagination errors, fling-aware media pausing,
- * and optional "New posts" pill.
+ * Stable Compose LazyColumn contentType key so similar tweet layouts recycle compositions
+ * cleanly at 120fps without tearing down media/poll/quote subtrees unnecessarily.
+ */
+internal fun tweetContentType(tweet: Tweet): String = when {
+    tweet.article != null -> "tweet_article"
+    tweet.media.any { it.type == MediaType.VIDEO || it.type == MediaType.GIF } -> "tweet_video"
+    tweet.media.size > 1 -> "tweet_gallery"
+    tweet.media.size == 1 -> "tweet_photo"
+    tweet.poll != null -> "tweet_poll"
+    tweet.quotedTweet != null -> "tweet_quote"
+    tweet.linkPreview != null -> "tweet_link"
+    else -> "tweet_text"
+}
+
+/**
+ * Pure lookahead prefetch URL selector for upcoming off-screen tweets.
+ * Respects Data Saver by skipping heavy media attachments while still keeping avatars warm.
+ */
+internal fun computePrefetchUrls(
+    tweets: List<Tweet>,
+    lastVisibleIndex: Int,
+    lookahead: Int = 4,
+    dataSaver: Boolean = false,
+): List<String> {
+    if (tweets.isEmpty() || lastVisibleIndex < 0 || lookahead <= 0) return emptyList()
+    val start = (lastVisibleIndex + 1).coerceAtLeast(0)
+    val endExclusive = (start + lookahead).coerceAtMost(tweets.size)
+    if (start >= endExclusive) return emptyList()
+
+    val urls = LinkedHashSet<String>()
+    for (i in start until endExclusive) {
+        val tweet = tweets[i]
+        if (tweet.author.avatarUrl.isNotBlank()) urls += tweet.author.avatarUrl
+        if (!dataSaver) {
+            tweet.media.take(2).forEach { m ->
+                val preview = m.previewUrl
+                if (preview.isNotBlank()) urls += preview
+            }
+            tweet.quotedTweet?.media?.firstOrNull()?.previewUrl
+                ?.takeIf { it.isNotBlank() }
+                ?.let { urls += it }
+            tweet.linkPreview?.imageUrl
+                ?.takeIf { it.isNotBlank() }
+                ?.let { urls += it }
+            tweet.article?.coverImageUrl
+                ?.takeIf { it.isNotBlank() }
+                ?.let { urls += it }
+        }
+    }
+    return urls.toList()
+}
+
+/**
+ * Reusable Bloom paginated X tweet feed with pull-to-refresh, shared-clock skeleton placeholders,
+ * lookahead media prefetching, hoisted state (zero per-card global flow subscriptions),
+ * infinite scroll with retryable pagination errors, fling-aware media pausing, and "New posts" pill.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -80,42 +147,100 @@ fun TweetListView(
     val history by app.history.state.collectAsStateWithLifecycle()
     val forYouMeta by app.forYou.meta.collectAsStateWithLifecycle()
     val nav = LocalNavigator.current
+    val context = LocalContext.current
+    val view = rememberView()
     val scope = rememberCoroutineScope()
-    val readIds = remember(history) { history.mapTo(HashSet()) { it.id } }
-    val visibleTweets = remember(state.tweets, overrides, settings.hideReadPosts, readIds) {
-        state.tweets.filter { t ->
-            overrides[t.id]?.deleted != true &&
-                (!settings.hideReadPosts || t.id !in readIds)
+    val decodeWidth = feedDecodeWidth()
+
+    val dimRead = settings.trackHistory && settings.readDim != ReadDim.OFF
+    val readIds = remember(history, settings.hideReadPosts, dimRead) {
+        if (settings.hideReadPosts || dimRead) {
+            history.mapTo(HashSet()) { it.id }
+        } else {
+            emptySet()
+        }
+    }
+    // Only depend on readIds for list filtering when hideReadPosts is actually enabled,
+    // preventing full-list refilters on every scroll tick when markReadOnScroll runs.
+    val filterReadIds = if (settings.hideReadPosts) readIds else emptySet()
+    val visibleTweets = remember(state.tweets, overrides, settings.hideReadPosts, filterReadIds) {
+        state.tweets.mapNotNull { raw ->
+            if (overrides[raw.id]?.deleted == true) return@mapNotNull null
+            if (settings.hideReadPosts && raw.id in filterReadIds) return@mapNotNull null
+            app.tweetOverrides.apply(raw)
         }
     }
 
-    // Record on-device impressions as tweets enter the viewport so fatigue & media-type CTR learn live.
+    // Lookahead Coil image prefetching for upcoming tweets (4 cards ahead) with bounded decode size.
+    val prefetchedUrls = remember(controller) { LinkedHashSet<String>() }
+    LaunchedEffect(listState, visibleTweets, settings.dataSaver, decodeWidth) {
+        if (visibleTweets.isEmpty()) return@LaunchedEffect
+        val headerOffset = if (header != null) 1 else 0
+        val loader = SingletonImageLoader.get(context)
+        snapshotFlow { listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1 }
+            .distinctUntilChanged()
+            .collect { rawLast ->
+                val lastTweetIdx = rawLast - headerOffset
+                if (lastTweetIdx < 0) return@collect
+                val urls = computePrefetchUrls(
+                    tweets = visibleTweets,
+                    lastVisibleIndex = lastTweetIdx,
+                    lookahead = 4,
+                    dataSaver = settings.dataSaver,
+                )
+                for (url in urls) {
+                    if (!prefetchedUrls.add(url)) continue
+                    if (prefetchedUrls.size > 240) {
+                        val first = prefetchedUrls.firstOrNull()
+                        if (first != null) prefetchedUrls.remove(first)
+                    }
+                    loader.enqueue(
+                        ImageRequest.Builder(context)
+                            .data(url)
+                            .size(Size(decodeWidth, Dimension.Undefined))
+                            .precision(Precision.INEXACT)
+                            .build(),
+                    )
+                }
+            }
+    }
+
+    // Record on-device impressions as tweets settle into the viewport so hot fling frames stay smooth.
     LaunchedEffect(listState, visibleTweets, settings.trackHistory) {
         if (!settings.trackHistory || visibleTweets.isEmpty()) return@LaunchedEffect
         val headerOffset = if (header != null) 1 else 0
-        snapshotFlow { listState.layoutInfo.visibleItemsInfo.map { it.index } }.collect { indices ->
-            for (rawIdx in indices) {
-                val tweetIdx = rawIdx - headerOffset
-                if (tweetIdx in visibleTweets.indices) {
-                    app.forYou.learner.impression(visibleTweets[tweetIdx])
+        snapshotFlow { listState.layoutInfo.visibleItemsInfo.map { it.index } }
+            .distinctUntilChanged()
+            .collect { indices ->
+                delay(120L)
+                for (rawIdx in indices) {
+                    val tweetIdx = rawIdx - headerOffset
+                    if (tweetIdx in visibleTweets.indices) {
+                        app.forYou.learner.impression(visibleTweets[tweetIdx])
+                    }
                 }
             }
-        }
     }
 
-    // Mark tweets as read when scrolled past (original Ilay markReadOnScroll).
+    // Mark tweets as read when scrolled past (original Ilay markReadOnScroll), throttled off fling ticks.
     LaunchedEffect(listState, settings.markReadOnScroll, visibleTweets) {
         if (!settings.markReadOnScroll || !settings.trackHistory) return@LaunchedEffect
         var prevFirst = listState.firstVisibleItemIndex
-        snapshotFlow { listState.firstVisibleItemIndex }.collect { cur ->
-            if (cur > prevFirst) {
-                val offset = if (header != null) 1 else 0
-                for (idx in (prevFirst - offset).coerceAtLeast(0) until (cur - offset).coerceAtMost(visibleTweets.size)) {
-                    visibleTweets.getOrNull(idx)?.let { app.history.markViewed(it) }
+        snapshotFlow { listState.firstVisibleItemIndex }
+            .distinctUntilChanged()
+            .collect { cur ->
+                if (cur > prevFirst) {
+                    val from = prevFirst
+                    prevFirst = cur
+                    delay(90L)
+                    val offset = if (header != null) 1 else 0
+                    for (idx in (from - offset).coerceAtLeast(0) until (cur - offset).coerceAtMost(visibleTweets.size)) {
+                        visibleTweets.getOrNull(idx)?.let { app.history.markViewed(it) }
+                    }
+                } else {
+                    prevFirst = cur
                 }
             }
-            prevFirst = cur
-        }
     }
 
     val itemSpacing = if (settings.postDisplay == PostDisplay.COMPACT) 6.dp else 10.dp
@@ -151,14 +276,20 @@ fun TweetListView(
             ) {
                 when {
                     state.loading && state.tweets.isEmpty() -> {
+                        val shimmerProgress = rememberShimmerProgress()
                         LazyColumn(
                             state = listState,
                             contentPadding = contentPadding,
                             verticalArrangement = Arrangement.spacedBy(10.dp),
                             modifier = Modifier.fillMaxSize(),
                         ) {
-                            if (header != null) item(key = "_header") { header() }
-                            items(5) { PostSkeleton() }
+                            if (header != null) item(key = "_header", contentType = "header") { header() }
+                            items(5, contentType = { "skeleton" }) { idx ->
+                                PostSkeleton(
+                                    progress = { shimmerProgress.value },
+                                    showMedia = idx % 2 == 0,
+                                )
+                            }
                         }
                     }
 
@@ -170,8 +301,8 @@ fun TweetListView(
                                 contentPadding = listPadding,
                                 modifier = Modifier.fillMaxSize(),
                             ) {
-                                item(key = "_header") { header() }
-                                item(key = "_error") {
+                                item(key = "_header", contentType = "header") { header() }
+                                item(key = "_error", contentType = "error") {
                                     ErrorView(
                                         message = err,
                                         onRetry = { controller.refresh() },
@@ -212,18 +343,19 @@ fun TweetListView(
                             contentPadding = listPadding,
                             modifier = Modifier.fillMaxSize(),
                         ) {
-                            if (header != null) item(key = "_header") { header() }
-                            item(key = "_empty") {
-                                Box(
-                                    Modifier.fillMaxWidth().padding(vertical = 48.dp, horizontal = 24.dp),
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    Text(
-                                        emptyMessage,
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    )
-                                }
+                            if (header != null) item(key = "_header", contentType = "header") { header() }
+                            item(key = "_empty", contentType = "empty") {
+                                ExpressiveEmptyState(
+                                    icon = Icons.Rounded.DynamicFeed,
+                                    title = emptyMessage,
+                                    subtitle = "Pull down or tap Refresh to check for new posts.",
+                                    actionLabel = "Refresh",
+                                    onAction = {
+                                        Haptics.selection(view)
+                                        controller.refresh()
+                                    },
+                                    actionTestTag = "feed_empty_refresh",
+                                )
                             }
                         }
                     }
@@ -235,13 +367,14 @@ fun TweetListView(
                             modifier = Modifier.fillMaxSize(),
                         ) {
                             if (header != null) {
-                                item(key = "_header") {
+                                item(key = "_header", contentType = "header") {
                                     Box(Modifier.padding(bottom = itemSpacing)) { header() }
                                 }
                             }
                             itemsIndexed(
                                 items = visibleTweets,
                                 key = { _, t -> t.id },
+                                contentType = { _, t -> tweetContentType(t) },
                             ) { index, tweet ->
                                 if (index >= visibleTweets.size - 4 && state.canLoadMore && state.loadMoreError == null) {
                                     LaunchedEffect(state.cursorBottom) { controller.loadMore() }
@@ -250,6 +383,7 @@ fun TweetListView(
                                 val next = visibleTweets.getOrNull(index + 1)
                                 val connectAbove = tweet.threadConnectsAbove && prev?.threadConnectsBelow == true
                                 val connectBelow = tweet.threadConnectsBelow && next?.threadConnectsAbove == true
+                                val isSeen = dimRead && tweet.id in readIds
                                 Box(
                                     Modifier
                                         .animateItem()
@@ -261,11 +395,14 @@ fun TweetListView(
                                         showThreadRailBelow = connectBelow,
                                         forYouReason = forYouMeta[tweet.id]?.reason,
                                         onTuneForYou = { showTuneSheet(tweet) },
+                                        settingsOverride = settings,
+                                        effectiveTweetOverride = tweet,
+                                        isSeenOverride = isSeen,
                                     )
                                 }
                             }
                             if (state.loadingMore) {
-                                item(key = "_loading_more") {
+                                item(key = "_loading_more", contentType = "loading_more") {
                                     Box(
                                         Modifier.fillMaxWidth().padding(vertical = 18.dp),
                                         contentAlignment = Alignment.Center,
@@ -274,7 +411,7 @@ fun TweetListView(
                                     }
                                 }
                             } else if (state.loadMoreError != null && !state.cursorBottom.isNullOrBlank()) {
-                                item(key = "_load_more_error") {
+                                item(key = "_load_more_error", contentType = "load_more_error") {
                                     Column(
                                         Modifier.fillMaxWidth().padding(vertical = 14.dp, horizontal = 20.dp),
                                         horizontalAlignment = Alignment.CenterHorizontally,
@@ -302,7 +439,7 @@ fun TweetListView(
             // Bloom "New posts" pill when refresh brings newer tweets
             AnimatedVisibility(
                 visible = settings.newPostsPill && state.newPostsCount > 0 && listState.firstVisibleItemIndex > 0,
-                enter = slideInVertically { -it } + fadeIn(),
+                enter = slideInVertically(spring(dampingRatio = 0.78f, stiffness = 420f)) { -it } + fadeIn(),
                 exit = slideOutVertically { -it } + fadeOut(),
                 modifier = Modifier
                     .align(Alignment.TopCenter)
@@ -310,6 +447,7 @@ fun TweetListView(
             ) {
                 Surface(
                     onClick = {
+                        Haptics.selection(view)
                         controller.dismissNewPosts()
                         scope.launch { listState.animateScrollToItem(0) }
                     },
@@ -320,7 +458,7 @@ fun TweetListView(
                     modifier = Modifier.testTag("new_posts_pill"),
                 ) {
                     Row(
-                        Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+                        Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Icon(Icons.Rounded.ArrowUpward, null, Modifier.size(16.dp))

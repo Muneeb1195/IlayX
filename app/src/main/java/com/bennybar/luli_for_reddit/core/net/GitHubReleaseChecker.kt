@@ -3,23 +3,30 @@ package com.bennybar.luli_for_reddit.core.net
 import android.os.Build
 import com.bennybar.luli_for_reddit.core.AppJson
 import com.bennybar.luli_for_reddit.core.XConstants
+import com.bennybar.luli_for_reddit.core.long
 import com.bennybar.luli_for_reddit.core.str
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import okhttp3.Request
+import java.util.Locale
 
 data class ReleaseInfo(
     val tagName: String,
     val releaseName: String,
     val htmlUrl: String,
     val apkDownloadUrl: String?,
+    val releaseNotes: String = "",
+    val publishedAt: String? = null,
+    val apkSizeBytes: Long? = null,
+    val apkFileName: String? = null,
+    val matchedAbi: String? = null,
 )
 
 /**
- * Checks GitHub Releases for `Muneeb1195/IlayX` (read-only HTTPS API call) so users can see
- * when a newer signed APK is published.
+ * Checks GitHub Releases for `Muneeb1195/IlayX` (read-only HTTPS API call) so users can preview
+ * release notes, matched ABI APK size, and install newer signed APKs seamlessly in-app.
  */
 object GitHubReleaseChecker {
     const val REPO_OWNER = "Muneeb1195"
@@ -27,6 +34,12 @@ object GitHubReleaseChecker {
     const val REPO_URL = "https://github.com/$REPO_OWNER/$REPO_NAME"
     const val RELEASES_URL = "$REPO_URL/releases"
     const val LATEST_RELEASE_API = "https://api.github.com/repos/$REPO_OWNER/$REPO_NAME/releases/latest"
+
+    private data class ApkAssetInfo(
+        val name: String,
+        val downloadUrl: String,
+        val sizeBytes: Long?,
+    )
 
     suspend fun fetchLatestRelease(): ReleaseInfo? = withContext(Dispatchers.IO) {
         val req = Request.Builder()
@@ -50,42 +63,61 @@ object GitHubReleaseChecker {
         val tag = obj["tag_name"].str()?.trim().orEmpty()
         if (tag.isBlank()) return null
         val name = obj["name"].str()?.trim().orEmpty().ifBlank { tag }
+        val notes = obj["body"].str()?.trim().orEmpty()
+        val publishedAt = obj["published_at"].str()?.trim()?.takeIf { it.isNotBlank() }
         val htmlUrl = obj["html_url"].str()?.trim().orEmpty()
             .takeIf { it.startsWith("$REPO_URL/") }
             ?: RELEASES_URL
         val apkAssets = (obj["assets"] as? JsonArray)
             ?.mapNotNull { it as? JsonObject }
             ?.mapNotNull { asset ->
-                val assetName = asset["name"].str().orEmpty().lowercase()
+                val rawName = asset["name"].str()?.trim().orEmpty()
+                val lowerName = rawName.lowercase()
                 val downloadUrl = asset["browser_download_url"].str()
                     ?.takeIf { it.startsWith("$REPO_URL/") }
                     ?: return@mapNotNull null
-                if (!assetName.endsWith(".apk") || assetName.contains("debug")) return@mapNotNull null
-                assetName to downloadUrl
+                if (!lowerName.endsWith(".apk") || lowerName.contains("debug")) return@mapNotNull null
+                val sizeBytes = asset["size"].long()?.takeIf { it > 0L }
+                ApkAssetInfo(name = rawName, downloadUrl = downloadUrl, sizeBytes = sizeBytes)
             }
             .orEmpty()
 
-        val apkUrl = selectBestApkUrl(apkAssets, supportedAbis)
+        val (bestAsset, abiLabel) = selectBestApkAsset(apkAssets, supportedAbis)
         return ReleaseInfo(
             tagName = tag,
             releaseName = name,
             htmlUrl = htmlUrl,
-            apkDownloadUrl = apkUrl,
+            apkDownloadUrl = bestAsset?.downloadUrl,
+            releaseNotes = notes,
+            publishedAt = publishedAt,
+            apkSizeBytes = bestAsset?.sizeBytes,
+            apkFileName = bestAsset?.name,
+            matchedAbi = abiLabel,
         )
     }
 
-    private fun selectBestApkUrl(
-        apkAssets: List<Pair<String, String>>,
+    private fun selectBestApkAsset(
+        apkAssets: List<ApkAssetInfo>,
         supportedAbis: List<String>,
-    ): String? {
-        if (apkAssets.isEmpty()) return null
+    ): Pair<ApkAssetInfo?, String?> {
+        if (apkAssets.isEmpty()) return null to null
         for (abi in supportedAbis) {
             val token = abi.trim().lowercase()
             if (token.isBlank()) continue
-            apkAssets.firstOrNull { (name, _) -> name.contains(token) }?.let { return it.second }
+            apkAssets.firstOrNull { it.name.lowercase().contains(token) }?.let { return it to abi.trim() }
         }
-        apkAssets.firstOrNull { (name, _) -> name.contains("universal") }?.let { return it.second }
-        return apkAssets.firstOrNull()?.second
+        apkAssets.firstOrNull { it.name.lowercase().contains("universal") }?.let { return it to "universal" }
+        return apkAssets.first() to "APK"
+    }
+
+    /** Formats a byte count cleanly for update UI (e.g., `18.4 MB`). */
+    fun formatBytes(bytes: Long): String {
+        if (bytes <= 0L) return "0 B"
+        val mb = bytes / (1024.0 * 1024.0)
+        if (mb >= 1.0) return String.format(Locale.US, "%.1f MB", mb)
+        val kb = bytes / 1024.0
+        if (kb >= 1.0) return String.format(Locale.US, "%.0f KB", kb)
+        return "$bytes B"
     }
 
     /**

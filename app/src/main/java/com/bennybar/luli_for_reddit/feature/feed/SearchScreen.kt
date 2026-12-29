@@ -44,9 +44,15 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -65,11 +71,19 @@ fun SearchScreen(initialQuery: String = "", fromHandle: String? = null) {
     val nav = LocalNavigator.current
     val scope = rememberCoroutineScope()
     val savedSearches by app.savedSearches.items.collectAsStateWithLifecycle()
+    val focusRequester = remember { FocusRequester() }
+    val focusManager = LocalFocusManager.current
+    val keyboard = LocalSoftwareKeyboardController.current
 
     val prefix = remember(fromHandle) {
         if (!fromHandle.isNullOrBlank()) "from:${fromHandle.removePrefix("@")} " else ""
     }
-    var input by remember { mutableStateOf(if (initialQuery.isNotBlank()) initialQuery else prefix) }
+    val initialText = remember(initialQuery, prefix) {
+        if (initialQuery.isNotBlank()) initialQuery else prefix
+    }
+    var input by remember {
+        mutableStateOf(TextFieldValue(text = initialText, selection = TextRange(initialText.length)))
+    }
     var submittedQuery by remember { mutableStateOf(initialQuery.trim()) }
     var activeTab by remember { mutableStateOf(SearchTab.TOP) }
 
@@ -90,6 +104,8 @@ fun SearchScreen(initialQuery: String = "", fromHandle: String? = null) {
     fun executeSearch(q: String, tab: SearchTab = activeTab) {
         val clean = q.trim()
         if (clean.isEmpty()) return
+        focusManager.clearFocus()
+        keyboard?.hide()
         submittedQuery = clean
         activeTab = tab
         if (tab == SearchTab.PEOPLE) {
@@ -120,9 +136,20 @@ fun SearchScreen(initialQuery: String = "", fromHandle: String? = null) {
         }
     }
 
+    // Auto-focus & pop keyboard on one tap when opening Search without a prefilled query (Explore / Home / Profile).
+    LaunchedEffect(Unit) {
+        if (initialQuery.isBlank()) {
+            delay(120L)
+            runCatching {
+                focusRequester.requestFocus()
+                keyboard?.show()
+            }
+        }
+    }
+
     // Live typeahead while typing
-    LaunchedEffect(input) {
-        val q = input.trim()
+    LaunchedEffect(input.text) {
+        val q = input.text.trim()
         if (q.length < 2 || q == submittedQuery) {
             if (q.isEmpty()) {
                 suggestions = UniversalSearchSuggestions()
@@ -146,7 +173,10 @@ fun SearchScreen(initialQuery: String = "", fromHandle: String? = null) {
         topBar = {
             Column(Modifier.fillMaxWidth().statusBarsPadding().padding(horizontal = 12.dp, vertical = 8.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    IconButton(onClick = { nav.pop() }, modifier = Modifier.testTag("search_back")) {
+                    IconButton(onClick = {
+                        keyboard?.hide()
+                        nav.pop()
+                    }, modifier = Modifier.testTag("search_back")) {
                         Icon(Icons.AutoMirrored.Rounded.ArrowBack, "Back")
                     }
                     OutlinedTextField(
@@ -155,25 +185,32 @@ fun SearchScreen(initialQuery: String = "", fromHandle: String? = null) {
                         placeholder = { Text(if (fromHandle != null) "Search @$fromHandle's posts" else "Search X") },
                         singleLine = true,
                         shape = RoundedCornerShape(28.dp),
-                        modifier = Modifier.weight(1f).testTag("search_input"),
+                        modifier = Modifier
+                            .weight(1f)
+                            .focusRequester(focusRequester)
+                            .testTag("search_input"),
                         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                        keyboardActions = KeyboardActions(onSearch = { executeSearch(input) }),
+                        keyboardActions = KeyboardActions(onSearch = { executeSearch(input.text) }),
                         trailingIcon = {
-                            if (input.isNotEmpty()) {
+                            if (input.text.isNotEmpty()) {
                                 IconButton(onClick = {
-                                    input = ""
+                                    input = TextFieldValue("")
                                     submittedQuery = ""
                                     peopleHeader = emptyList()
                                     users = emptyList()
+                                    runCatching {
+                                        focusRequester.requestFocus()
+                                        keyboard?.show()
+                                    }
                                 }) {
                                     Icon(Icons.Rounded.Close, "Clear query")
                                 }
                             }
                         },
                     )
-                    if (input.isNotBlank()) {
+                    if (input.text.isNotBlank()) {
                         IconButton(
-                            onClick = { executeSearch(input, activeTab) },
+                            onClick = { executeSearch(input.text, activeTab) },
                             modifier = Modifier.testTag("search_submit_button"),
                         ) {
                             Icon(Icons.Rounded.Search, "Search")
@@ -227,7 +264,11 @@ fun SearchScreen(initialQuery: String = "", fromHandle: String? = null) {
                             )
                         }
                         items(suggestions.users, key = { "u_${it.id}_${it.handle}" }) { user ->
-                            UserRowCard(user) { nav.openUser(user.handle) }
+                            UserRowCard(user) {
+                                focusManager.clearFocus()
+                                keyboard?.hide()
+                                nav.openUser(user.handle)
+                            }
                         }
                     }
                     if (suggestions.topics.isNotEmpty()) {
@@ -244,7 +285,7 @@ fun SearchScreen(initialQuery: String = "", fromHandle: String? = null) {
                                 headlineContent = { Text(topic) },
                                 leadingContent = { Icon(Icons.Rounded.Search, null) },
                                 modifier = Modifier.clickable {
-                                    input = topic
+                                    input = TextFieldValue(topic, selection = TextRange(topic.length))
                                     executeSearch(topic)
                                 },
                             )
@@ -269,7 +310,7 @@ fun SearchScreen(initialQuery: String = "", fromHandle: String? = null) {
                                     }
                                 },
                                 modifier = Modifier.clickable {
-                                    input = saved.query
+                                    input = TextFieldValue(saved.query, selection = TextRange(saved.query.length))
                                     executeSearch(saved.query)
                                 },
                             )

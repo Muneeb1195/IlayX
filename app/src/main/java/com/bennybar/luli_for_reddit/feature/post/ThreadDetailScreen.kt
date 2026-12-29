@@ -2,6 +2,7 @@ package com.bennybar.luli_for_reddit.feature.post
 
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
@@ -71,6 +72,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -96,20 +98,27 @@ import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.material.icons.rounded.FormatQuote
+import androidx.compose.material.icons.rounded.Forum
 import com.bennybar.luli_for_reddit.feature.feed.BloomTopBar
+import com.bennybar.luli_for_reddit.feature.feed.ExpressiveEmptyState
+import com.bennybar.luli_for_reddit.feature.feed.Haptics
 import com.bennybar.luli_for_reddit.feature.feed.MenuGroup
 import com.bennybar.luli_for_reddit.feature.feed.SwipeActions
 import com.bennybar.luli_for_reddit.feature.feed.SwipeSpec
+import com.bennybar.luli_for_reddit.feature.feed.ThreadDetailSkeleton
 import com.bennybar.luli_for_reddit.feature.feed.TweetCard
 import com.bennybar.luli_for_reddit.feature.feed.TweetRichText
 import com.bennybar.luli_for_reddit.feature.feed.VerifiedBadge
 import com.bennybar.luli_for_reddit.feature.feed.XAvatar
+import com.bennybar.luli_for_reddit.feature.feed.rememberView
 import com.bennybar.luli_for_reddit.model.ReplyBranch
 import com.bennybar.luli_for_reddit.model.SearchTab
 import com.bennybar.luli_for_reddit.model.ThreadConversation
 import com.bennybar.luli_for_reddit.model.Tweet
 import com.bennybar.luli_for_reddit.nav.LocalNavigator
 import com.bennybar.luli_for_reddit.nav.NavCache
+import com.bennybar.luli_for_reddit.settings.Settings
 import com.bennybar.luli_for_reddit.settings.SwipeAction
 import com.bennybar.luli_for_reddit.settings.ThreadFabPosition
 import com.bennybar.luli_for_reddit.settings.commentsCalm
@@ -125,13 +134,19 @@ private enum class ReplySort(val label: String, val mode: String) {
     LIKES("Likes", "Likes"),
 }
 
-private val DEPTH_RAIL_COLORS = listOf(
-    Color(0xFF6750A4),
-    Color(0xFF006D77),
-    Color(0xFFB56576),
-    Color(0xFF3A86FF),
-    Color(0xFFFB8500),
-)
+@Composable
+private fun rememberDepthRailColors(): List<Color> {
+    val cs = MaterialTheme.colorScheme
+    return remember(cs.primary, cs.tertiary, cs.secondary, cs.outline) {
+        listOf(
+            cs.primary,
+            cs.tertiary,
+            cs.secondary,
+            lerp(cs.primary, cs.tertiary, 0.5f),
+            lerp(cs.secondary, cs.outline, 0.35f),
+        )
+    }
+}
 
 /**
  * Connected Bloom Threaded Tweet Detail screen:
@@ -265,6 +280,9 @@ fun ThreadDetailScreen(tweetId: String, authorHandle: String = "") {
     }
 
     val settings by app.settings.state.collectAsStateWithLifecycle()
+    val overrides by app.tweetOverrides.state.collectAsStateWithLifecycle()
+    val view = rememberView()
+    val railColors = rememberDepthRailColors()
     val focusRequester = remember { FocusRequester() }
     LaunchedEffect(thread?.replyBranches) {
         if (settings.collapseTopLevel && collapsedIds.isEmpty()) {
@@ -331,13 +349,22 @@ fun ThreadDetailScreen(tweetId: String, authorHandle: String = "") {
                     shadowElevation = 4.dp,
                 ) {
                     Row(Modifier.padding(horizontal = 4.dp, vertical = 2.dp), verticalAlignment = Alignment.CenterVertically) {
-                        IconButton(onClick = { jumpBranch(forward = false) }, modifier = Modifier.size(38.dp)) {
+                        IconButton(onClick = {
+                            Haptics.selection(view)
+                            jumpBranch(forward = false)
+                        }) {
                             Icon(Icons.Rounded.KeyboardArrowUp, "Previous reply branch", Modifier.size(20.dp))
                         }
-                        IconButton(onClick = { scope.launch { listState.animateScrollToItem(0) } }, modifier = Modifier.size(38.dp)) {
+                        IconButton(onClick = {
+                            Haptics.selection(view)
+                            scope.launch { listState.animateScrollToItem(0) }
+                        }) {
                             Icon(Icons.Rounded.VerticalAlignTop, "Scroll to top", Modifier.size(18.dp))
                         }
-                        IconButton(onClick = { jumpBranch(forward = true) }, modifier = Modifier.size(38.dp)) {
+                        IconButton(onClick = {
+                            Haptics.selection(view)
+                            jumpBranch(forward = true)
+                        }) {
                             Icon(Icons.Rounded.KeyboardArrowDown, "Next reply branch", Modifier.size(20.dp))
                         }
                     }
@@ -409,9 +436,7 @@ fun ThreadDetailScreen(tweetId: String, authorHandle: String = "") {
             modifier = Modifier.fillMaxSize().padding(pad),
         ) {
             when {
-                loading && thread == null -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    CircularProgressIndicator()
-                }
+                loading && thread == null -> ThreadDetailSkeleton(Modifier.fillMaxSize())
                 error != null && thread == null -> ErrorView(error, onRetry = { load() })
                 conv != null -> {
                     LazyColumn(
@@ -491,20 +516,29 @@ fun ThreadDetailScreen(tweetId: String, authorHandle: String = "") {
                         if (activeTab == 0) {
                             if (flatNodes.isEmpty() && !loading) {
                                 item(key = "no_replies") {
-                                    Box(Modifier.fillMaxWidth().padding(32.dp), contentAlignment = Alignment.Center) {
-                                        Text("No replies yet.", color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                    }
+                                    ExpressiveEmptyState(
+                                        icon = Icons.Rounded.Forum,
+                                        title = "No replies yet",
+                                        subtitle = "Be the first to join the conversation.",
+                                    )
                                 }
                             } else {
                                 itemsIndexed(
                                     items = flatNodes,
                                     key = { _, n -> "rn_${n.tweet.id}" },
                                 ) { _, node ->
+                                    val resolvedTweet = remember(node.tweet, overrides) {
+                                        app.tweetOverrides.apply(node.tweet)
+                                    }
                                     ConnectedReplyRow(
                                         node = node,
-                                        isOp = focal != null && node.tweet.author.handle.equals(focal.author.handle, ignoreCase = true),
+                                        tweet = resolvedTweet,
+                                        settings = settings,
+                                        railColors = railColors,
+                                        isOp = focal != null && resolvedTweet.author.handle.equals(focal.author.handle, ignoreCase = true),
                                         isExpanding = expandingBranchIdx == node.branchIndex,
                                         onToggleCollapse = {
+                                            Haptics.selection(view)
                                             collapsedIds = if (node.tweet.id in collapsedIds) collapsedIds - node.tweet.id
                                             else collapsedIds + node.tweet.id
                                         },
@@ -529,13 +563,21 @@ fun ThreadDetailScreen(tweetId: String, authorHandle: String = "") {
                         } else {
                             if (quotes.isEmpty()) {
                                 item(key = "no_quotes") {
-                                    Box(Modifier.fillMaxWidth().padding(32.dp), contentAlignment = Alignment.Center) {
-                                        Text("No quote posts found.", color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                    }
+                                    ExpressiveEmptyState(
+                                        icon = Icons.Rounded.FormatQuote,
+                                        title = "No quote posts yet",
+                                        subtitle = "Quote posts referencing this thread will appear here.",
+                                    )
                                 }
                             } else {
                                 items(quotes, key = { "q_${it.id}" }) { q ->
-                                    Box(Modifier.padding(bottom = 8.dp)) { TweetCard(tweet = q) }
+                                    Box(Modifier.padding(bottom = 8.dp)) {
+                                        TweetCard(
+                                            tweet = q,
+                                            settingsOverride = settings,
+                                            effectiveTweetOverride = app.tweetOverrides.apply(q),
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -550,6 +592,9 @@ fun ThreadDetailScreen(tweetId: String, authorHandle: String = "") {
 @Composable
 private fun ConnectedReplyRow(
     node: ReplyNode,
+    tweet: Tweet,
+    settings: Settings,
+    railColors: List<Color>,
     isOp: Boolean,
     isExpanding: Boolean,
     onToggleCollapse: () -> Unit,
@@ -559,9 +604,6 @@ private fun ConnectedReplyRow(
     val cs = MaterialTheme.colorScheme
     val actions = LocalActionColors.current
     val scope = rememberCoroutineScope()
-    val settings by app.settings.state.collectAsStateWithLifecycle()
-    val overrides by app.tweetOverrides.state.collectAsStateWithLifecycle()
-    val tweet = remember(node.tweet, overrides) { app.tweetOverrides.apply(node.tweet) }
 
     val commentCornerFactor = settings.commentCornerRoundness.factor
     val outerRadius = (20f * commentCornerFactor).dp
@@ -572,7 +614,7 @@ private fun ConnectedReplyRow(
         bottomStart = if (node.isLastInBranch) outerRadius else 0.dp,
         bottomEnd = if (node.isLastInBranch) outerRadius else 0.dp,
     )
-    val railColor = DEPTH_RAIL_COLORS[node.depth % DEPTH_RAIL_COLORS.size].copy(alpha = 0.55f)
+    val railColor = railColors[node.depth % railColors.size].copy(alpha = 0.62f)
     val rowBg = if (calmComments) cs.surface else cs.surfaceContainerLow
 
     val openReplyMenu: () -> Unit = {
@@ -610,7 +652,7 @@ private fun ConnectedReplyRow(
             color = rowBg,
             modifier = Modifier
                 .fillMaxWidth()
-                .animateContentSize()
+                .animateContentSize(spring(dampingRatio = 0.82f, stiffness = 480f))
                 .combinedClickable(
                     onClick = { if (settings.tapToCollapse) onToggleCollapse() else nav.openTweet(tweet) },
                     onLongClick = openReplyMenu,

@@ -17,6 +17,7 @@ import com.bennybar.luli_for_reddit.core.net.XRateLimitTracker
 import com.bennybar.luli_for_reddit.core.storage.Prefs
 import com.bennybar.luli_for_reddit.core.storage.SecureStore
 import com.bennybar.luli_for_reddit.data.XRepository
+import com.bennybar.luli_for_reddit.feature.about.InAppUpdateManager
 import com.bennybar.luli_for_reddit.feature.digest.DigestModule
 import com.bennybar.luli_for_reddit.feature.feed.FeedModule
 import com.bennybar.luli_for_reddit.feature.foryou.ForYouModule
@@ -58,10 +59,11 @@ class AppContainer(val context: Context) {
     /** On-demand headless Chromium self-healer for DOM + live GraphQL queryId/feature sniffing. */
     val hiddenBrowser = XHiddenBrowser(context)
     val endpointRegistry = XEndpointRegistry(prefs, Http.client, hiddenBrowser, scope)
-    val txIdProvider = XClientTransactionIdProvider(Http.client, hiddenBrowser)
+    val txIdProvider = XClientTransactionIdProvider(Http.client, hiddenBrowser, prefs)
     val rateLimitTracker = XRateLimitTracker()
     val mediaUploader = XMediaUploader(Http.client, txIdProvider)
     val responseCache = ResponseCache(context.cacheDir)
+    val updater = InAppUpdateManager(context, prefs, scope)
 
     val client = XClient(
         httpClient = Http.client,
@@ -118,11 +120,18 @@ class AppContainer(val context: Context) {
         userScoped.forEach { it.onUserChanged("") }
         LauncherShortcuts.start(context, scope, recentProfiles.favorites)
 
-        // Pre-warm X GraphQL query IDs & transaction IDs in the background (OkHttp-only; never spawn WebView at startup)
-        scope.launch(Dispatchers.IO) {
-            runCatching { endpointRegistry.refreshFromWebBundles(force = false, allowBrowserFallback = false) }
-            runCatching { txIdProvider.ensureInitialized() }
+        endpointRegistry.setDomSnapshotListener { dom ->
+            txIdProvider.hydrateFromDomSnapshot(dom)
         }
+
+        // Pre-warm persisted X GraphQL manifest & genuine transaction IDs quietly in the background.
+        scope.launch(Dispatchers.IO) {
+            runCatching { txIdProvider.ensureInitialized(allowBrowserFallback = false) }
+            if (endpointRegistry.needsLaunchSync()) {
+                runCatching { endpointRegistry.refreshFromWebBundles(force = false, allowBrowserFallback = false) }
+            }
+        }
+        updater.checkOnStartup()
 
         // Reload per-account stores & bump XClient generation on account switches
         scope.launch {

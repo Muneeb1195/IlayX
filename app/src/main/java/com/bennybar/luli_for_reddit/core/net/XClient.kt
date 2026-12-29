@@ -309,7 +309,7 @@ class XClient(
             operationName = "SearchTimeline",
             variables = vars,
             account = account,
-            refererOverride = "${XConstants.BASE_URL}/search?q=${java.net.URLEncoder.encode(query, "UTF-8")}&src=typed_query",
+            refererOverride = searchPageUrl(query, product),
             useFastClient = true,
             allowBrowserHeal = allowBrowserHeal,
         )
@@ -967,35 +967,26 @@ class XClient(
             }
 
             is XApiException.NotFoundOrInvalidTxId -> {
-                if (!allowBrowserHeal) {
-                    // Fast non-blocking mode (e.g. Search): trigger background webpack refresh without blocking caller.
-                    registry.scheduleTargetedRefresh(operationName, updatedAcct.cookieHeader)
-                    Result.failure(classified)
-                } else if (!txIdRefreshed && txIdProvider.forceRefresh(
-                        timeoutMs = 2_500L,
-                        cookieHeader = updatedAcct.cookieHeader,
-                        allowBrowserFallback = false,
-                    )
-                ) {
-                    executeGraphql(
-                        isPost, operationName, variables, updatedAcct,
-                        txIdRefreshed = true, featurePatchesApplied = featurePatchesApplied,
-                        csrfRetried = csrfRetried, browserHealed = browserHealed,
-                        transientRetries = transientRetries, refererOverride = refererOverride,
-                        validateData = validateData, useFastClient = useFastClient, forceNetwork = forceNetwork,
-                        allowBrowserHeal = allowBrowserHeal,
-                    )
-                } else if (!browserHealed) {
-                    // Escalate once: concurrent targeted webpack scan, then headless XHiddenBrowser ONLY if target queryId did not change
+                if (!browserHealed) {
                     val beforeQueryId = resolved.queryId
+                    // Layer 2: Automatic fast manifest + genuine txId resync on 404 deploy rotation.
+                    val txRefreshedNow = if (!txIdRefreshed) {
+                        txIdProvider.forceRefresh(
+                            timeoutMs = 2_200L,
+                            cookieHeader = updatedAcct.cookieHeader,
+                            allowBrowserFallback = false,
+                        )
+                    } else {
+                        false
+                    }
                     registry.refreshFromLiveBundles(
                         cookieHeader = updatedAcct.cookieHeader,
                         force = true,
-                        allowBrowserFallback = false,
+                        allowBrowserFallback = allowBrowserHeal,
                         targetOperation = operationName,
                     )
-                    val updatedByWebpack = registry.resolve(operationName).queryId != beforeQueryId
-                    val browserCaptured = if (!updatedByWebpack) {
+                    val updatedByManifest = registry.resolve(operationName).queryId != beforeQueryId
+                    val browserCaptured = if (allowBrowserHeal && !updatedByManifest) {
                         registry.healOperationViaBrowser(
                             operationName = operationName,
                             cookieHeader = updatedAcct.cookieHeader,
@@ -1005,7 +996,7 @@ class XClient(
                     } else {
                         false
                     }
-                    if (updatedByWebpack || browserCaptured) {
+                    if (updatedByManifest || browserCaptured || txRefreshedNow) {
                         executeGraphql(
                             isPost, operationName, variables, updatedAcct,
                             txIdRefreshed = true, featurePatchesApplied = featurePatchesApplied,
@@ -1261,6 +1252,17 @@ class XClient(
                 else -> ""
             }
             return "${XConstants.BASE_URL}/$clean$suffix"
+        }
+
+        internal fun searchPageUrl(query: String, product: String): String {
+            val encoded = java.net.URLEncoder.encode(query.trim(), "UTF-8")
+            val filter = when (product.lowercase()) {
+                "latest" -> "&f=live"
+                "people" -> "&f=user"
+                "media" -> "&f=media"
+                else -> ""
+            }
+            return "${XConstants.BASE_URL}/search?q=$encoded&src=typed_query$filter"
         }
 
         /** Merges live-sniffed boolean schema flags onto request variables without clobbering userId/cursor/ads. */

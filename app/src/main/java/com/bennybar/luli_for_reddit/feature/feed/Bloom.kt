@@ -18,6 +18,7 @@ import android.view.HapticFeedbackConstants
 import android.view.View
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
@@ -123,13 +124,20 @@ fun BloomCard(
     glow: Color? = null,
     content: @Composable ColumnScope.() -> Unit,
 ) {
+    val cs = MaterialTheme.colorScheme
     val rtl = androidx.compose.ui.platform.LocalLayoutDirection.current == androidx.compose.ui.unit.LayoutDirection.Rtl
     val clickable = onClick != null || onLongClick != null
     // Pressed or long-pressed, a card's corners square off partway (M3 Expressive, #392).
     val press = remember { MutableInteractionSource() }
     val k = if (clickable) pressMorphCorner(press, rest = 1.dp, pressed = PRESSED_CORNER.dp).value else 1f
     val drawn = if (k == 1f) shape else remember(shape, k) { ScaledCornerShape(shape, k) }
-    var m = modifier.clip(drawn).background(color).voteGlow(glow, rtl)
+    val borderAlpha = if (cs.surface.luminance() < 0.5f) 0.24f else 0.14f
+    val hasRoundedCorners = shape != RoundedCornerShape(0.dp)
+    var m = modifier
+        .clip(drawn)
+        .background(color)
+        .then(if (hasRoundedCorners) Modifier.border(0.75.dp, cs.outlineVariant.copy(alpha = borderAlpha), drawn) else Modifier)
+        .voteGlow(glow, rtl)
     if (clickable) {
         m = m.combinedClickable(interactionSource = press, indication = ripple(), onClick = { onClick?.invoke() }, onLongClick = onLongClick)
     }

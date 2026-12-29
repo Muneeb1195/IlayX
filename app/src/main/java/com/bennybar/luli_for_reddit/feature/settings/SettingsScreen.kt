@@ -99,8 +99,8 @@ import com.bennybar.luli_for_reddit.core.Backup
 import com.bennybar.luli_for_reddit.core.XConstants
 import com.bennybar.luli_for_reddit.core.net.GitHubReleaseChecker
 import com.bennybar.luli_for_reddit.core.relativeTime
+import com.bennybar.luli_for_reddit.feature.about.UpdateUiState
 import com.bennybar.luli_for_reddit.feature.about.showWhatsNewSheet
-import com.bennybar.luli_for_reddit.feature.about.startInAppUpdate
 import com.bennybar.luli_for_reddit.feature.feed.BloomTopBar
 import com.bennybar.luli_for_reddit.feature.feed.collapsingHeader
 import com.bennybar.luli_for_reddit.feature.feed.rememberPageHeader
@@ -873,7 +873,28 @@ fun SettingsScreen() {
 
                     SettingsCategory.PRIVACY_ABOUT -> {
                         item {
-                            var checkingUpdates by remember { mutableStateOf(false) }
+                            val updateState by app.updater.state.collectAsStateWithLifecycle()
+                            val updateTitle = when (val u = updateState) {
+                                is UpdateUiState.Checking -> "Checking GitHub Releases…"
+                                is UpdateUiState.Available -> "Update Available (${u.release.tagName})"
+                                is UpdateUiState.Downloading -> "Downloading ${u.release.tagName}…"
+                                is UpdateUiState.Verifying -> "Verifying APK…"
+                                is UpdateUiState.NeedsInstallPermission -> "Install Permission Needed"
+                                is UpdateUiState.ReadyToInstall -> "Ready to Install ${u.release.tagName}"
+                                else -> "Check for Updates"
+                            }
+                            val updateSubtitle = when (val u = updateState) {
+                                is UpdateUiState.Available -> "Tap to view changelog and install · currently v${XConstants.APP_VERSION}"
+                                is UpdateUiState.Downloading -> {
+                                    val done = GitHubReleaseChecker.formatBytes(u.downloadedBytes)
+                                    val total = u.totalBytes.takeIf { it > 0L }?.let { " / ${GitHubReleaseChecker.formatBytes(it)}" }.orEmpty()
+                                    "Downloading in background ($done$total) — tap to view progress"
+                                }
+                                is UpdateUiState.ReadyToInstall -> "Verified APK ready — tap to open Android installer"
+                                is UpdateUiState.NeedsInstallPermission -> "Allow unknown app installs for Ilay for X to finish updating"
+                                is UpdateUiState.UpToDate -> "Up to date on v${u.currentVersion}"
+                                else -> "Compare v${XConstants.APP_VERSION} against ${GitHubReleaseChecker.REPO_OWNER}/${GitHubReleaseChecker.REPO_NAME}"
+                            }
                             SettingsGroup("Privacy & About") {
                                 SettingsSwitchRow(
                                     title = "App lock",
@@ -886,34 +907,19 @@ fun SettingsScreen() {
                                     checked = settings.installUpdatesInApp,
                                 ) { v -> app.settings.setInstallUpdatesInApp(v) }
                                 SettingsActionRow(
-                                    title = if (checkingUpdates) "Checking GitHub Releases…" else "Check for Updates",
-                                    subtitle = "Compare v${XConstants.APP_VERSION} against ${GitHubReleaseChecker.REPO_OWNER}/${GitHubReleaseChecker.REPO_NAME}",
+                                    title = updateTitle,
+                                    subtitle = updateSubtitle,
                                     icon = Icons.Rounded.SystemUpdate,
                                     tag = "settings_check_updates",
                                 ) {
-                                    if (checkingUpdates) return@SettingsActionRow
-                                    checkingUpdates = true
-                                    scope.launch {
-                                        try {
-                                            val release = GitHubReleaseChecker.fetchLatestRelease()
-                                            if (release == null) {
-                                                nav.showSnackbar("No GitHub release published yet — opening releases page.")
-                                                nav.openInBrowser(Uri.parse(GitHubReleaseChecker.RELEASES_URL))
-                                            } else if (GitHubReleaseChecker.isNewerVersion(XConstants.APP_VERSION, release.tagName)) {
-                                                if (settings.installUpdatesInApp && !release.apkDownloadUrl.isNullOrBlank()) {
-                                                    startInAppUpdate(release.apkDownloadUrl, release.tagName)
-                                                } else {
-                                                    nav.showSnackbar("Update available: ${release.tagName}")
-                                                    nav.openInBrowser(Uri.parse(release.htmlUrl))
-                                                }
-                                            } else {
-                                                nav.showSnackbar("You are on the latest version (${release.tagName}).")
-                                            }
-                                        } catch (e: Exception) {
-                                            nav.showSnackbar("Update check failed: ${e.message ?: "network error"}")
-                                        } finally {
-                                            checkingUpdates = false
-                                        }
+                                    when (updateState) {
+                                        is UpdateUiState.Available,
+                                        is UpdateUiState.Downloading,
+                                        is UpdateUiState.Verifying,
+                                        is UpdateUiState.NeedsInstallPermission,
+                                        is UpdateUiState.ReadyToInstall,
+                                        -> app.updater.openSheet()
+                                        else -> app.updater.checkManually()
                                     }
                                 }
                                 SettingsActionRow(

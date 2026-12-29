@@ -70,6 +70,7 @@ import com.bennybar.luli_for_reddit.core.isXHost
 import com.bennybar.luli_for_reddit.core.resolveTcoLink
 import com.bennybar.luli_for_reddit.core.routeForXUrl
 import com.bennybar.luli_for_reddit.core.xUrlInText
+import com.bennybar.luli_for_reddit.feature.about.InAppUpdateSheetHost
 import com.bennybar.luli_for_reddit.feature.auth.LoginScreen
 import com.bennybar.luli_for_reddit.feature.auth.WebLoginScreen
 import com.bennybar.luli_for_reddit.feature.compose.ComposerScreen
@@ -191,6 +192,7 @@ class IlayActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         app.session.reload()
+        app.updater.onResumeRecheckPermission()
         val now = System.currentTimeMillis()
         if (now - lastInboxSync > 2 * 60_000) {
             lastInboxSync = now
@@ -362,6 +364,7 @@ private fun AppRoot(pendingLink: MutableStateFlow<Uri?>) {
                 BackWhileOpening(controller, navigator)
                 MediaViewerHost(viewers)
                 OverlayHost()
+                InAppUpdateSheetHost()
                 SnackbarHost(
                     navigator.snackbar,
                     Modifier

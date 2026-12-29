@@ -7,6 +7,7 @@ import com.bennybar.luli_for_reddit.core.storage.Prefs
 import com.bennybar.luli_for_reddit.core.storage.SecureStore
 import com.bennybar.luli_for_reddit.core.storage.XAccountSession
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -79,7 +80,10 @@ class SessionManager(
                 val acct = (next as? SessionState.LoggedIn)?.session?.account
                 xClient.setActiveAccount(acct)
                 if (acct != null) {
-                    xClient.registry.scheduleBackgroundRefresh(acct.cookieHeader)
+                    xClient.registry.scheduleLaunchSync(acct.cookieHeader)
+                    scope.launch(Dispatchers.IO) {
+                        runCatching { xClient.txIdProvider.ensureInitialized(acct.cookieHeader, allowBrowserFallback = true) }
+                    }
                 }
             }
         }
@@ -119,7 +123,10 @@ class SessionManager(
             refreshSavedAccountsCache()
             _state.value = SessionState.LoggedIn(AuthSession(verified))
             _accountsVersion.value++
-            xClient.registry.scheduleBackgroundRefresh(verified.cookieHeader)
+            xClient.registry.scheduleLaunchSync(verified.cookieHeader)
+            scope.launch(Dispatchers.IO) {
+                runCatching { xClient.txIdProvider.ensureInitialized(verified.cookieHeader, allowBrowserFallback = true) }
+            }
         }
         return verified
     }
