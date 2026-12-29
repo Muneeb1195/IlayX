@@ -65,7 +65,14 @@ fun BookmarksScreen() {
             onAction = {
                 app.tweetOverrides.setBookmarked(removed.first, true)
                 controller.restoreTweet(removed.first, removed.second)
-                scope.launch { runCatching { app.repository.setBookmark(removed.first.id, true) } }
+                scope.launch {
+                    runCatching { app.repository.setBookmark(removed.first.id, true).getOrThrow() }
+                        .onFailure {
+                            app.tweetOverrides.setBookmarked(removed.first, false)
+                            controller.removeTweet(removed.first.id)
+                            nav.showActionError("restore bookmark", it)
+                        }
+                }
             },
         )
     }
@@ -118,7 +125,9 @@ fun BookmarksScreen() {
                         modifier = Modifier.fillMaxSize(),
                     ) {
                         items(filtered, key = { it.id }) { tweet ->
-                            TweetCard(tweet = tweet)
+                            Box(Modifier.animateItem()) {
+                                TweetCard(tweet = tweet)
+                            }
                         }
                     }
                 }
@@ -137,10 +146,13 @@ fun BookmarksScreen() {
 fun HistoryScreen() {
     val entries by app.history.state.collectAsStateWithLifecycle()
     val nav = LocalNavigator.current
+    val listState = androidx.compose.foundation.lazy.rememberLazyListState()
+    val collapsing = rememberPageHeader(listState)
     Scaffold(
         topBar = {
             BloomTopBar(
                 title = "Reading History",
+                collapsing = collapsing,
                 actions = {
                     if (entries.isNotEmpty()) {
                         IconButton(
@@ -156,6 +168,7 @@ fun HistoryScreen() {
                 },
             )
         },
+        modifier = Modifier.collapsingHeader(collapsing),
     ) { pad ->
         if (entries.isEmpty()) {
             Box(Modifier.fillMaxSize().padding(pad), contentAlignment = Alignment.Center) {
@@ -163,19 +176,22 @@ fun HistoryScreen() {
             }
         } else {
             LazyColumn(
+                state = listState,
                 contentPadding = PaddingValues(12.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
                 modifier = Modifier.fillMaxSize().padding(pad),
             ) {
                 items(entries, key = { it.id }) { entry ->
-                    SavedEntryCard(
-                        handle = entry.authorHandle,
-                        displayName = entry.authorName,
-                        snippet = entry.textSnippet,
-                        timestampMs = entry.viewedAt,
-                        tag = "history_card_${entry.id}",
-                        onClick = { nav.openTweetId(entry.id, entry.authorHandle) },
-                    )
+                    Box(Modifier.animateItem()) {
+                        SavedEntryCard(
+                            handle = entry.authorHandle,
+                            displayName = entry.authorName,
+                            snippet = entry.textSnippet,
+                            timestampMs = entry.viewedAt,
+                            tag = "history_card_${entry.id}",
+                            onClick = { nav.openTweetId(entry.id, entry.authorHandle) },
+                        )
+                    }
                 }
             }
         }
@@ -187,10 +203,13 @@ fun OfflineScreen() {
     val saved by app.offline.state.collectAsStateWithLifecycle()
     val nav = LocalNavigator.current
     val scope = rememberCoroutineScope()
+    val listState = androidx.compose.foundation.lazy.rememberLazyListState()
+    val collapsing = rememberPageHeader(listState)
     Scaffold(
         topBar = {
             BloomTopBar(
                 title = "Saved Offline",
+                collapsing = collapsing,
                 actions = {
                     if (saved.isNotEmpty()) {
                         IconButton(
@@ -208,6 +227,7 @@ fun OfflineScreen() {
                 },
             )
         },
+        modifier = Modifier.collapsingHeader(collapsing),
     ) { pad ->
         if (saved.isEmpty()) {
             Box(Modifier.fillMaxSize().padding(pad), contentAlignment = Alignment.Center) {
@@ -218,19 +238,22 @@ fun OfflineScreen() {
             }
         } else {
             LazyColumn(
+                state = listState,
                 contentPadding = PaddingValues(12.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
                 modifier = Modifier.fillMaxSize().padding(pad),
             ) {
                 items(saved, key = { it.id }) { entry ->
-                    SavedEntryCard(
-                        handle = entry.authorHandle,
-                        displayName = "",
-                        snippet = entry.title,
-                        timestampMs = entry.savedAt,
-                        tag = "offline_card_${entry.id}",
-                        onClick = { nav.openTweetId(entry.id, entry.authorHandle) },
-                    )
+                    Box(Modifier.animateItem()) {
+                        SavedEntryCard(
+                            handle = entry.authorHandle,
+                            displayName = "",
+                            snippet = entry.title,
+                            timestampMs = entry.savedAt,
+                            tag = "offline_card_${entry.id}",
+                            onClick = { nav.openTweetId(entry.id, entry.authorHandle) },
+                        )
+                    }
                 }
             }
         }

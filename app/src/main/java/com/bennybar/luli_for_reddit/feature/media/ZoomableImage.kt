@@ -65,6 +65,7 @@ internal fun ZoomableImage(
     decodeSize: coil3.size.Size = coil3.size.Size.ORIGINAL,
     // A smaller copy already in memory to show until the image is in (a picture's circle, #287).
     placeholderKey: coil3.memory.MemoryCache.Key? = null,
+    onLoadStateChanged: (AsyncImagePainter.State) -> Unit = {},
 ) {
     val context = LocalContext.current
     val density = LocalDensity.current.density
@@ -248,6 +249,7 @@ internal fun ZoomableImage(
             contentScale = ContentScale.Fit,
             onState = { s ->
                 state = s
+                onLoadStateChanged(s)
                 if (s is AsyncImagePainter.State.Success) intrinsic = s.painter.intrinsicSize
             },
             modifier = Modifier

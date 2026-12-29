@@ -32,26 +32,38 @@ data class FeedUiState(
 class FeedController private constructor(
     private val app: AppContainer,
     private val forceFetcher: suspend (cursor: String?, forceRefresh: Boolean) -> TimelinePage,
+    private val cacheProvider: (suspend () -> TimelinePage?)? = null,
+    private val progressiveFetcher: (suspend (forceRefresh: Boolean, onPartial: (TimelinePage) -> Unit) -> TimelinePage)? = null,
     @Suppress("UNUSED_PARAMETER") marker: Unit,
 ) {
     constructor(
         app: AppContainer,
         fetcher: suspend (cursor: String?) -> TimelinePage,
-    ) : this(app, { cursor, _ -> fetcher(cursor) }, Unit)
+    ) : this(app, { cursor, _ -> fetcher(cursor) }, null, null, Unit)
 
     companion object {
         fun withForceRefresh(
             app: AppContainer,
+            cacheProvider: (suspend () -> TimelinePage?)? = null,
+            progressiveFetcher: (suspend (forceRefresh: Boolean, onPartial: (TimelinePage) -> Unit) -> TimelinePage)? = null,
             fetcher: suspend (cursor: String?, forceRefresh: Boolean) -> TimelinePage,
-        ): FeedController = FeedController(app, fetcher, Unit)
+        ): FeedController = FeedController(app, fetcher, cacheProvider, progressiveFetcher, Unit)
     }
     private val _state = MutableStateFlow(FeedUiState())
     val state: StateFlow<FeedUiState> = _state
 
     private var activeJob: Job? = null
+    @Volatile private var lastEmptyOrErrorAtMs: Long = 0L
 
     fun start() {
-        if (_state.value.hasLoaded || _state.value.loading) return
+        val cur = _state.value
+        if (cur.loading) return
+        if (cur.hasLoaded && cur.tweets.isNotEmpty()) return
+        if (cur.hasLoaded && cur.tweets.isEmpty()) {
+            val now = System.currentTimeMillis()
+            if (cur.error == null && now - lastEmptyOrErrorAtMs < 10_000L) return
+            lastEmptyOrErrorAtMs = now
+        }
         load(refresh = false)
     }
 
@@ -60,6 +72,26 @@ class FeedController private constructor(
     private fun load(refresh: Boolean) {
         activeJob?.cancel()
         activeJob = app.scope.launch {
+            var hydratedFromCache = false
+            if (!refresh && _state.value.tweets.isEmpty() && cacheProvider != null) {
+                val cached = runCatching { cacheProvider.invoke() }.getOrNull()
+                val cachedFiltered = cached?.let { applyFilters(it.tweets) }.orEmpty()
+                if (cachedFiltered.isNotEmpty()) {
+                    hydratedFromCache = true
+                    _state.value = FeedUiState(
+                        tweets = cachedFiltered,
+                        loading = false,
+                        refreshing = false,
+                        loadingMore = false,
+                        error = null,
+                        loadMoreError = null,
+                        cursorBottom = cached?.bottomCursor,
+                        hasLoaded = false,
+                        newPostsCount = 0,
+                    )
+                }
+            }
+
             _state.value = _state.value.copy(
                 loading = !refresh && _state.value.tweets.isEmpty(),
                 refreshing = refresh,
@@ -67,8 +99,26 @@ class FeedController private constructor(
             )
             try {
                 val previousIds = if (refresh) _state.value.tweets.mapTo(HashSet()) { it.id } else emptySet()
-                val page = forceFetcher(null, refresh)
+                val page = if (progressiveFetcher != null) {
+                    progressiveFetcher.invoke(refresh) { partial ->
+                        val partialFiltered = applyFilters(partial.tweets)
+                        if (partialFiltered.isNotEmpty()) {
+                            _state.value = _state.value.copy(
+                                tweets = partialFiltered,
+                                loading = false,
+                                error = null,
+                                cursorBottom = partial.bottomCursor ?: _state.value.cursorBottom,
+                            )
+                        }
+                    }
+                } else {
+                    forceFetcher(null, refresh)
+                }
                 val filtered = applyFilters(page.tweets)
+                if (filtered.isEmpty() && hydratedFromCache && _state.value.tweets.isNotEmpty()) {
+                    _state.value = _state.value.copy(loading = false, refreshing = false, hasLoaded = true)
+                    return@launch
+                }
                 val arrivedCount = if (refresh && previousIds.isNotEmpty()) {
                     filtered.count { it.id !in previousIds }
                 } else {
@@ -91,7 +141,7 @@ class FeedController private constructor(
                 _state.value = _state.value.copy(
                     loading = false,
                     refreshing = false,
-                    error = e,
+                    error = if (_state.value.tweets.isEmpty()) e else null,
                     hasLoaded = true,
                 )
             }
@@ -173,30 +223,61 @@ class FeedModule(private val app: AppContainer) : UserScoped {
 
     private val controllers = HashMap<String, FeedController>()
 
-    fun forYou(): FeedController = controllerForce("for_you") { cursor, force ->
-        app.repository.homeTimeline(forYou = true, cursor = cursor, forceRefresh = force)
-    }
-    fun following(): FeedController = controllerForce("following") { cursor, force ->
-        app.repository.homeTimeline(forYou = false, cursor = cursor, forceRefresh = force)
-    }
-    fun ilayMix(): FeedController = controllerForce("ilay_mix") { _, force ->
-        app.forYou.loadIlayMix(forceRefresh = force)
-    }
-    fun bookmarks(): FeedController = controllerForce("bookmarks") { cursor, force ->
-        app.repository.bookmarks(cursor = cursor, forceRefresh = force)
+    fun forYou(): FeedController = controllers.getOrPut("for_you") {
+        FeedController.withForceRefresh(
+            app = app,
+            cacheProvider = { app.repository.readCachedHome(following = false) },
+        ) { cursor, force ->
+            app.repository.homeTimeline(forYou = true, cursor = cursor, forceRefresh = force)
+        }
     }
 
-    fun listFeed(listId: String): FeedController =
-        controller("list:$listId") { cursor -> app.repository.listTimeline(listId, cursor = cursor) }
+    fun following(): FeedController = controllers.getOrPut("following") {
+        FeedController.withForceRefresh(
+            app = app,
+            cacheProvider = { app.repository.readCachedHome(following = true) },
+        ) { cursor, force ->
+            app.repository.homeTimeline(forYou = false, cursor = cursor, forceRefresh = force)
+        }
+    }
 
-    fun communityFeed(communityId: String): FeedController =
-        controller("community:$communityId") { cursor -> app.repository.communityTimeline(communityId, cursor = cursor) }
+    fun ilayMix(): FeedController = controllers.getOrPut("ilay_mix") {
+        FeedController.withForceRefresh(
+            app = app,
+            cacheProvider = { app.forYou.loadCachedIlayMix() },
+            progressiveFetcher = { force, onPartial ->
+                app.forYou.loadIlayMixProgressive(forceRefresh = force, onPartial = onPartial)
+            },
+        ) { cursor, force ->
+            if (cursor.isNullOrBlank()) app.forYou.loadIlayMixProgressive(forceRefresh = force)
+            else app.forYou.loadIlayMixPage(cursor)
+        }
+    }
+
+    fun bookmarks(): FeedController = controllers.getOrPut("bookmarks") {
+        FeedController.withForceRefresh(
+            app = app,
+            cacheProvider = { app.repository.readCachedBookmarks() },
+        ) { cursor, force ->
+            app.repository.bookmarks(cursor = cursor, forceRefresh = force)
+        }
+    }
+
+    fun listFeed(listId: String): FeedController = controllerForce("list:$listId") { cursor, force ->
+        app.repository.listTimeline(listId, cursor = cursor, forceRefresh = force)
+    }
+
+    fun communityFeed(communityId: String): FeedController = controllerForce("community:$communityId") { cursor, force ->
+        app.repository.communityTimeline(communityId, cursor = cursor, forceRefresh = force)
+    }
+
+    fun existingTweets(key: String): List<Tweet> = controllers[key]?.state?.value?.tweets.orEmpty()
 
     fun controller(key: String, fetcher: suspend (String?) -> TimelinePage): FeedController =
         controllers.getOrPut(key) { FeedController(app, fetcher) }
 
     fun controllerForce(key: String, fetcher: suspend (String?, Boolean) -> TimelinePage): FeedController =
-        controllers.getOrPut(key) { FeedController.withForceRefresh(app, fetcher) }
+        controllers.getOrPut(key) { FeedController.withForceRefresh(app, fetcher = fetcher) }
 
     override fun onUserChanged(username: String) {
         controllers.values.forEach { it.clear() }

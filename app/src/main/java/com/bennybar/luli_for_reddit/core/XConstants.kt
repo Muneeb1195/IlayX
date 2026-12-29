@@ -85,7 +85,8 @@ object XConstants {
         "TweetDetail", "TweetResultByRestId" ->
             """{"withArticleRichContentState":true,"withArticlePlainText":false,"withGrokAnalyze":false,"withDisallowedReplyControls":false}"""
         "UserTweets", "UserTweetsAndReplies", "UserMedia", "UserHighlightsTweets", "Likes",
-        "HomeTimeline", "HomeLatestTimeline", "Bookmarks", "ListLatestTweetsTimeline", "CommunityTweetsTimeline",
+        "HomeTimeline", "HomeLatestTimeline", "Bookmarks", "SearchTimeline",
+        "ListLatestTweetsTimeline", "CommunityTweetsTimeline",
         -> """{"withArticlePlainText":false,"withArticleRichContentState":true}"""
         "UserByScreenName", "UserByRestId" ->
             """{"withAuxiliaryUserLabels":true}"""

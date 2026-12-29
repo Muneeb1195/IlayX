@@ -78,6 +78,7 @@ fun TweetListView(
     val overrides by app.tweetOverrides.state.collectAsStateWithLifecycle()
     val settings by app.settings.state.collectAsStateWithLifecycle()
     val history by app.history.state.collectAsStateWithLifecycle()
+    val forYouMeta by app.forYou.meta.collectAsStateWithLifecycle()
     val nav = LocalNavigator.current
     val scope = rememberCoroutineScope()
     val readIds = remember(history) { history.mapTo(HashSet()) { it.id } }
@@ -88,11 +89,25 @@ fun TweetListView(
         }
     }
 
+    // Record on-device impressions as tweets enter the viewport so fatigue & media-type CTR learn live.
+    LaunchedEffect(listState, visibleTweets, settings.trackHistory) {
+        if (!settings.trackHistory || visibleTweets.isEmpty()) return@LaunchedEffect
+        val headerOffset = if (header != null) 1 else 0
+        snapshotFlow { listState.layoutInfo.visibleItemsInfo.map { it.index } }.collect { indices ->
+            for (rawIdx in indices) {
+                val tweetIdx = rawIdx - headerOffset
+                if (tweetIdx in visibleTweets.indices) {
+                    app.forYou.learner.impression(visibleTweets[tweetIdx])
+                }
+            }
+        }
+    }
+
     // Mark tweets as read when scrolled past (original Ilay markReadOnScroll).
     LaunchedEffect(listState, settings.markReadOnScroll, visibleTweets) {
         if (!settings.markReadOnScroll || !settings.trackHistory) return@LaunchedEffect
         var prevFirst = listState.firstVisibleItemIndex
-        androidx.compose.runtime.snapshotFlow { listState.firstVisibleItemIndex }.collect { cur ->
+        snapshotFlow { listState.firstVisibleItemIndex }.collect { cur ->
             if (cur > prevFirst) {
                 val offset = if (header != null) 1 else 0
                 for (idx in (prevFirst - offset).coerceAtLeast(0) until (cur - offset).coerceAtMost(visibleTweets.size)) {
@@ -149,20 +164,46 @@ fun TweetListView(
 
                     state.error != null && state.tweets.isEmpty() -> {
                         val err = state.error
-                        ErrorView(
-                            message = err,
-                            onRetry = { controller.refresh() },
-                            secondaryLabel = when {
-                                isChallengeError(err) -> "Open X Web"
-                                isSessionExpiredError(err) -> "Sign in again"
-                                else -> null
-                            },
-                            onSecondary = when {
-                                isChallengeError(err) -> ({ nav.openXWeb(XConstants.HOME_URL, "Verify on X") })
-                                isSessionExpiredError(err) -> ({ nav.push(Route.WebLogin(clearFirst = true)) })
-                                else -> null
-                            },
-                        )
+                        if (header != null) {
+                            LazyColumn(
+                                state = listState,
+                                contentPadding = listPadding,
+                                modifier = Modifier.fillMaxSize(),
+                            ) {
+                                item(key = "_header") { header() }
+                                item(key = "_error") {
+                                    ErrorView(
+                                        message = err,
+                                        onRetry = { controller.refresh() },
+                                        secondaryLabel = when {
+                                            isChallengeError(err) -> "Open X Web"
+                                            isSessionExpiredError(err) -> "Sign in again"
+                                            else -> null
+                                        },
+                                        onSecondary = when {
+                                            isChallengeError(err) -> ({ nav.openXWeb(XConstants.HOME_URL, "Verify on X") })
+                                            isSessionExpiredError(err) -> ({ nav.push(Route.WebLogin(clearFirst = true)) })
+                                            else -> null
+                                        },
+                                    )
+                                }
+                            }
+                        } else {
+                            ErrorView(
+                                message = err,
+                                onRetry = { controller.refresh() },
+                                secondaryLabel = when {
+                                    isChallengeError(err) -> "Open X Web"
+                                    isSessionExpiredError(err) -> "Sign in again"
+                                    else -> null
+                                },
+                                onSecondary = when {
+                                    isChallengeError(err) -> ({ nav.openXWeb(XConstants.HOME_URL, "Verify on X") })
+                                    isSessionExpiredError(err) -> ({ nav.push(Route.WebLogin(clearFirst = true)) })
+                                    else -> null
+                                },
+                            )
+                        }
                     }
 
                     state.tweets.isEmpty() && state.hasLoaded || (visibleTweets.isEmpty() && state.hasLoaded && state.error == null) -> {
@@ -191,10 +232,13 @@ fun TweetListView(
                         LazyColumn(
                             state = listState,
                             contentPadding = listPadding,
-                            verticalArrangement = Arrangement.spacedBy(itemSpacing),
                             modifier = Modifier.fillMaxSize(),
                         ) {
-                            if (header != null) item(key = "_header") { header() }
+                            if (header != null) {
+                                item(key = "_header") {
+                                    Box(Modifier.padding(bottom = itemSpacing)) { header() }
+                                }
+                            }
                             itemsIndexed(
                                 items = visibleTweets,
                                 key = { _, t -> t.id },
@@ -202,11 +246,23 @@ fun TweetListView(
                                 if (index >= visibleTweets.size - 4 && state.canLoadMore && state.loadMoreError == null) {
                                     LaunchedEffect(state.cursorBottom) { controller.loadMore() }
                                 }
-                                TweetCard(
-                                    tweet = tweet,
-                                    forYouReason = app.forYou.reasonFor(tweet.id),
-                                    onTuneForYou = { showTuneSheet(tweet) },
-                                )
+                                val prev = visibleTweets.getOrNull(index - 1)
+                                val next = visibleTweets.getOrNull(index + 1)
+                                val connectAbove = tweet.threadConnectsAbove && prev?.threadConnectsBelow == true
+                                val connectBelow = tweet.threadConnectsBelow && next?.threadConnectsAbove == true
+                                Box(
+                                    Modifier
+                                        .animateItem()
+                                        .padding(bottom = if (connectBelow) 0.dp else itemSpacing),
+                                ) {
+                                    TweetCard(
+                                        tweet = tweet,
+                                        showThreadRailAbove = connectAbove,
+                                        showThreadRailBelow = connectBelow,
+                                        forYouReason = forYouMeta[tweet.id]?.reason,
+                                        onTuneForYou = { showTuneSheet(tweet) },
+                                    )
+                                }
                             }
                             if (state.loadingMore) {
                                 item(key = "_loading_more") {

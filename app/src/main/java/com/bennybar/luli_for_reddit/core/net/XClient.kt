@@ -91,7 +91,8 @@ class XClient(
         val getRes = executeGraphqlGet("HomeTimeline", vars, account, forceNetwork = forceNetwork)
         val err = getRes.exceptionOrNull()
         if (err is XApiException.NotFoundOrInvalidTxId || (err is XApiException && err.httpCode == 405)) {
-            return executeGraphqlPost("HomeTimeline", vars, account)
+            // Skip duplicate self-heal cycle on immediate POST fallback.
+            return executeGraphqlPost("HomeTimeline", vars, account, allowSelfHeal = false)
         }
         return getRes
     }
@@ -111,7 +112,7 @@ class XClient(
         val getRes = executeGraphqlGet("HomeLatestTimeline", vars, account, forceNetwork = forceNetwork)
         val err = getRes.exceptionOrNull()
         if (err is XApiException.NotFoundOrInvalidTxId || (err is XApiException && err.httpCode == 405)) {
-            return executeGraphqlPost("HomeLatestTimeline", vars, account)
+            return executeGraphqlPost("HomeLatestTimeline", vars, account, allowSelfHeal = false)
         }
         return getRes
     }
@@ -164,13 +165,13 @@ class XClient(
         runCatching {
             val token = ensureGuestToken() ?: error("Unable to obtain X guest token")
             val resolved = registry.resolve("TweetResultByRestId")
-            val path = "/i/api/graphql/${resolved.queryId}/${resolved.operationName}"
+            val path = "/graphql/${resolved.queryId}/${resolved.operationName}"
             val vars = JSONObject()
                 .put("tweetId", tweetId)
                 .put("withCommunity", false)
                 .put("includePromotedContent", false)
                 .put("withVoice", false)
-            val urlBuilder = "https://api.x.com/graphql/${resolved.queryId}/${resolved.operationName}".toHttpUrl().newBuilder()
+            val urlBuilder = "https://api.x.com$path".toHttpUrl().newBuilder()
                 .addQueryParameter("variables", vars.toString())
                 .addQueryParameter("features", resolved.featuresJson)
             XConstants.fieldTogglesFor("TweetResultByRestId")?.let {
@@ -229,20 +230,33 @@ class XClient(
         cursor: String? = null,
         count: Int = 20,
         handle: String? = null,
+        useFastClient: Boolean = false,
+        allowBrowserHeal: Boolean = true,
     ): Result<String> {
         val vars = JSONObject()
             .put("userId", userId)
             .put("count", count)
             .put("includePromotedContent", false)
-            .put("withQuickPromoteEligibilityTweetFields", true)
             .put("withVoice", true)
             .put("withV2Timeline", true)
-        if (operationName == "UserTweetsAndReplies") {
-            vars.put("withCommunity", true)
-        }
-        if (operationName == "Likes") {
-            vars.put("withClientEventToken", false)
-            vars.put("withBirdwatchNotes", true)
+        when (operationName) {
+            "UserTweets" -> {
+                vars.put("withQuickPromoteEligibilityTweetFields", true)
+            }
+            "UserTweetsAndReplies" -> {
+                vars.put("withCommunity", true)
+            }
+            "UserMedia" -> {
+                vars.put("withClientEventToken", false)
+                vars.put("withBirdwatchNotes", false)
+            }
+            "Likes" -> {
+                vars.put("withClientEventToken", false)
+                vars.put("withBirdwatchNotes", true)
+            }
+            "UserHighlightsTweets" -> {
+                // Highlights uses core userId/count/withVoice/withV2Timeline flags
+            }
         }
         if (!cursor.isNullOrBlank()) vars.put("cursor", cursor)
         val referer = handle?.takeIf { it.isNotBlank() }?.let { profileTabUrl(it, operationName) }
@@ -251,6 +265,8 @@ class XClient(
             variables = vars,
             account = account,
             refererOverride = referer,
+            useFastClient = useFastClient,
+            allowBrowserHeal = allowBrowserHeal,
         )
     }
 
@@ -281,6 +297,7 @@ class XClient(
         product: String = "Top",
         cursor: String? = null,
         count: Int = 20,
+        allowBrowserHeal: Boolean = false,
     ): Result<String> {
         val vars = JSONObject()
             .put("rawQuery", query)
@@ -293,6 +310,8 @@ class XClient(
             variables = vars,
             account = account,
             refererOverride = "${XConstants.BASE_URL}/search?q=${java.net.URLEncoder.encode(query, "UTF-8")}&src=typed_query",
+            useFastClient = true,
+            allowBrowserHeal = allowBrowserHeal,
         )
     }
 
@@ -302,6 +321,11 @@ class XClient(
         product: String = "Top",
         cursor: String? = null,
     ): Result<String> {
+        val effectiveQuery = if (product.equals("Media", ignoreCase = true) && !query.contains("filter:", ignoreCase = true)) {
+            "$query filter:media"
+        } else {
+            query
+        }
         val params = linkedMapOf(
             "include_profile_interstitial_type" to "1",
             "include_blocking" to "1",
@@ -309,18 +333,18 @@ class XClient(
             "include_followed_by" to "1",
             "include_mute_edge" to "1",
             "include_can_dm" to "1",
-            "q" to query,
+            "q" to effectiveQuery,
             "count" to "20",
             "query_source" to "typed_query",
             "pc" to "1",
             "spelling_corrections" to "1",
             "tweet_mode" to "extended",
+            "ext" to "mediaStats,highlightedLabel,voiceInfo,superFollowMetadata",
         )
         if (product.equals("Latest", ignoreCase = true)) params["tweet_search_mode"] = "live"
         if (product.equals("People", ignoreCase = true)) params["result_filter"] = "user"
-        if (product.equals("Media", ignoreCase = true)) params["result_filter"] = "image"
         if (!cursor.isNullOrBlank()) params["cursor"] = cursor
-        return executeRestGet("/i/api/2/search/adaptive.json", params, account)
+        return executeRestGet("/i/api/2/search/adaptive.json", params, account, useFastClient = true)
     }
 
     suspend fun fetchTypeahead(account: XAccountSession, query: String): Result<String> {
@@ -397,18 +421,33 @@ class XClient(
             .put("name", name)
             .put("description", description)
             .put("isPrivate", isPrivate)
-        return executeGraphqlPost("CreateList", vars, account)
+        return executeGraphqlPost(
+            operationName = "CreateList",
+            variables = vars,
+            account = account,
+            refererOverride = "${XConstants.BASE_URL}/i/lists/create",
+        )
     }
 
     suspend fun deleteList(account: XAccountSession, listId: String): Result<String> {
         val vars = JSONObject().put("listId", listId)
-        return executeGraphqlPost("DeleteList", vars, account)
+        return executeGraphqlPost(
+            operationName = "DeleteList",
+            variables = vars,
+            account = account,
+            refererOverride = "${XConstants.BASE_URL}/i/lists/$listId",
+        )
     }
 
     suspend fun setListMember(account: XAccountSession, listId: String, userId: String, add: Boolean): Result<String> {
         val op = if (add) "ListAddMember" else "ListRemoveMember"
         val vars = JSONObject().put("listId", listId).put("userId", userId)
-        return executeGraphqlPost(op, vars, account)
+        return executeGraphqlPost(
+            operationName = op,
+            variables = vars,
+            account = account,
+            refererOverride = "${XConstants.BASE_URL}/i/lists/$listId/members",
+        )
     }
 
     suspend fun fetchCommunitiesExplore(account: XAccountSession, cursor: String? = null): Result<String> {
@@ -457,7 +496,12 @@ class XClient(
     suspend fun setCommunityMembership(account: XAccountSession, communityId: String, join: Boolean): Result<String> {
         val op = if (join) "JoinCommunity" else "LeaveCommunity"
         val vars = JSONObject().put("communityId", communityId)
-        return executeGraphqlPost(op, vars, account)
+        return executeGraphqlPost(
+            operationName = op,
+            variables = vars,
+            account = account,
+            refererOverride = "${XConstants.BASE_URL}/i/communities/$communityId",
+        )
     }
 
     // =========================================================================
@@ -749,6 +793,7 @@ class XClient(
         refererOverride: String? = null,
         useFastClient: Boolean = false,
         forceNetwork: Boolean = false,
+        allowBrowserHeal: Boolean = true,
     ): Result<String> = executeGraphql(
         isPost = false,
         operationName = operationName,
@@ -758,6 +803,7 @@ class XClient(
         validateData = true,
         useFastClient = useFastClient,
         forceNetwork = forceNetwork,
+        allowBrowserHeal = allowBrowserHeal,
     )
 
     private suspend fun executeGraphqlPost(
@@ -766,15 +812,19 @@ class XClient(
         account: XAccountSession,
         refererOverride: String? = null,
         useFastClient: Boolean = false,
+        allowSelfHeal: Boolean = true,
     ): Result<String> = executeGraphql(
         isPost = true,
         operationName = operationName,
         variables = variables,
         account = account,
+        txIdRefreshed = !allowSelfHeal,
+        browserHealed = !allowSelfHeal,
         refererOverride = refererOverride,
         validateData = false,
         useFastClient = useFastClient,
         forceNetwork = false,
+        allowBrowserHeal = allowSelfHeal,
     )
 
     private suspend fun executeGraphql(
@@ -783,7 +833,7 @@ class XClient(
         variables: JSONObject,
         account: XAccountSession,
         txIdRefreshed: Boolean = false,
-        featurePatched: Boolean = false,
+        featurePatchesApplied: Int = 0,
         csrfRetried: Boolean = false,
         browserHealed: Boolean = false,
         transientRetries: Int = 0,
@@ -791,6 +841,7 @@ class XClient(
         validateData: Boolean = false,
         useFastClient: Boolean = false,
         forceNetwork: Boolean = false,
+        allowBrowserHeal: Boolean = true,
     ): Result<String> = withContext(Dispatchers.IO) {
         val activeAcct = latestAccountSnapshot(account)
         rateLimitTracker.getBlockedUntilEpochMs(activeAcct.userId, operationName)?.let { resetAt ->
@@ -810,12 +861,13 @@ class XClient(
         val method = if (usePost) "POST" else "GET"
         val txId = txIdProvider.generate(method, path, activeAcct.cookieHeader)
 
+        val effectiveVariables = mergeSniffedVariableFlags(variables, resolved.variableFlagsJson)
         val fieldToggles = resolved.fieldTogglesJson?.takeIf { it.isNotBlank() }
             ?: XConstants.fieldTogglesFor(operationName)
         val req = if (usePost) {
             val featuresObj = runCatching { JSONObject(resolved.featuresJson) }.getOrElse { JSONObject() }
             val payload = JSONObject()
-                .put("variables", variables)
+                .put("variables", effectiveVariables)
                 .put("features", featuresObj)
                 .put("queryId", resolved.queryId)
             if (!fieldToggles.isNullOrBlank()) {
@@ -826,7 +878,7 @@ class XClient(
                 .build()
         } else {
             val urlBuilder = "${XConstants.BASE_URL}$path".toHttpUrl().newBuilder()
-                .addQueryParameter("variables", variables.toString())
+                .addQueryParameter("variables", effectiveVariables.toString())
                 .addQueryParameter("features", resolved.featuresJson)
             if (!fieldToggles.isNullOrBlank()) {
                 urlBuilder.addQueryParameter("fieldToggles", fieldToggles)
@@ -855,7 +907,11 @@ class XClient(
             body = body,
             headers = headers,
             requireUsableData = validateData,
-        ) ?: return@withContext Result.success(body)
+        )
+        if (classified == null) {
+            registry.markOperationVerified(operationName)
+            return@withContext Result.success(body)
+        }
 
         when (classified) {
             is XApiException.RateLimited -> {
@@ -867,10 +923,11 @@ class XClient(
                 if (!csrfRetried && updatedAcct.ct0 != activeAcct.ct0) {
                     executeGraphql(
                         isPost, operationName, variables, updatedAcct,
-                        txIdRefreshed = txIdRefreshed, featurePatched = featurePatched,
+                        txIdRefreshed = txIdRefreshed, featurePatchesApplied = featurePatchesApplied,
                         csrfRetried = true, browserHealed = browserHealed,
                         transientRetries = transientRetries, refererOverride = refererOverride,
                         validateData = validateData, useFastClient = useFastClient, forceNetwork = forceNetwork,
+                        allowBrowserHeal = allowBrowserHeal,
                     )
                 } else {
                     Result.failure(classified)
@@ -878,13 +935,14 @@ class XClient(
             }
 
             is XApiException.MissingFeatureFlags -> {
-                if (!featurePatched && registry.patchMissingFeatures(operationName, classified.missingFlags)) {
+                if (featurePatchesApplied < MAX_FEATURE_PATCH_WAVES && registry.patchMissingFeatures(operationName, classified.missingFlags)) {
                     executeGraphql(
                         isPost, operationName, variables, updatedAcct,
-                        txIdRefreshed = txIdRefreshed, featurePatched = true,
+                        txIdRefreshed = txIdRefreshed, featurePatchesApplied = featurePatchesApplied + 1,
                         csrfRetried = csrfRetried, browserHealed = browserHealed,
                         transientRetries = transientRetries, refererOverride = refererOverride,
                         validateData = validateData, useFastClient = useFastClient, forceNetwork = forceNetwork,
+                        allowBrowserHeal = allowBrowserHeal,
                     )
                 } else {
                     registry.scheduleBackgroundRefresh(updatedAcct.cookieHeader)
@@ -897,10 +955,11 @@ class XClient(
                     delay(450L)
                     executeGraphql(
                         isPost, operationName, variables, updatedAcct,
-                        txIdRefreshed = txIdRefreshed, featurePatched = featurePatched,
+                        txIdRefreshed = txIdRefreshed, featurePatchesApplied = featurePatchesApplied,
                         csrfRetried = csrfRetried, browserHealed = browserHealed,
                         transientRetries = transientRetries + 1, refererOverride = refererOverride,
                         validateData = validateData, useFastClient = useFastClient, forceNetwork = forceNetwork,
+                        allowBrowserHeal = allowBrowserHeal,
                     )
                 } else {
                     Result.failure(classified)
@@ -908,21 +967,26 @@ class XClient(
             }
 
             is XApiException.NotFoundOrInvalidTxId -> {
-                if (!txIdRefreshed && txIdProvider.forceRefresh(
-                        timeoutMs = 3_000L,
+                if (!allowBrowserHeal) {
+                    // Fast non-blocking mode (e.g. Search): trigger background webpack refresh without blocking caller.
+                    registry.scheduleTargetedRefresh(operationName, updatedAcct.cookieHeader)
+                    Result.failure(classified)
+                } else if (!txIdRefreshed && txIdProvider.forceRefresh(
+                        timeoutMs = 2_500L,
                         cookieHeader = updatedAcct.cookieHeader,
                         allowBrowserFallback = false,
                     )
                 ) {
                     executeGraphql(
                         isPost, operationName, variables, updatedAcct,
-                        txIdRefreshed = true, featurePatched = featurePatched,
+                        txIdRefreshed = true, featurePatchesApplied = featurePatchesApplied,
                         csrfRetried = csrfRetried, browserHealed = browserHealed,
                         transientRetries = transientRetries, refererOverride = refererOverride,
                         validateData = validateData, useFastClient = useFastClient, forceNetwork = forceNetwork,
+                        allowBrowserHeal = allowBrowserHeal,
                     )
                 } else if (!browserHealed) {
-                    // Escalate once: targeted webpack scan, then headless XHiddenBrowser ONLY if target queryId did not change
+                    // Escalate once: concurrent targeted webpack scan, then headless XHiddenBrowser ONLY if target queryId did not change
                     val beforeQueryId = resolved.queryId
                     registry.refreshFromLiveBundles(
                         cookieHeader = updatedAcct.cookieHeader,
@@ -944,10 +1008,11 @@ class XClient(
                     if (updatedByWebpack || browserCaptured) {
                         executeGraphql(
                             isPost, operationName, variables, updatedAcct,
-                            txIdRefreshed = true, featurePatched = featurePatched,
+                            txIdRefreshed = true, featurePatchesApplied = featurePatchesApplied,
                             csrfRetried = csrfRetried, browserHealed = true,
                             transientRetries = transientRetries, refererOverride = refererOverride,
                             validateData = validateData, useFastClient = useFastClient, forceNetwork = forceNetwork,
+                            allowBrowserHeal = allowBrowserHeal,
                         )
                     } else {
                         Result.failure(classified)
@@ -958,7 +1023,7 @@ class XClient(
             }
 
             is XApiException.GraphqlError -> {
-                if (!browserHealed) {
+                if (allowBrowserHeal && !browserHealed) {
                     val healed = registry.healOperationViaBrowser(
                         operationName = operationName,
                         cookieHeader = updatedAcct.cookieHeader,
@@ -968,15 +1033,17 @@ class XClient(
                     if (healed) {
                         executeGraphql(
                             isPost, operationName, variables, updatedAcct,
-                            txIdRefreshed = true, featurePatched = featurePatched,
+                            txIdRefreshed = true, featurePatchesApplied = featurePatchesApplied,
                             csrfRetried = csrfRetried, browserHealed = true,
                             transientRetries = transientRetries, refererOverride = refererOverride,
                             validateData = validateData, useFastClient = useFastClient, forceNetwork = forceNetwork,
+                            allowBrowserHeal = allowBrowserHeal,
                         )
                     } else {
                         Result.failure(classified)
                     }
                 } else {
+                    if (!allowBrowserHeal) registry.scheduleTargetedRefresh(operationName, updatedAcct.cookieHeader)
                     Result.failure(classified)
                 }
             }
@@ -1169,12 +1236,20 @@ class XClient(
         .header("x-twitter-client-language", "en")
         .header("x-client-transaction-id", txId)
         .header("User-Agent", XConstants.WEB_USER_AGENT)
+        .header("Accept-Language", "en-US,en;q=0.9")
+        .header("sec-ch-ua", """"Chromium";v="135", "Not-A.Brand";v="8", "Google Chrome";v="135"""")
+        .header("sec-ch-ua-mobile", "?0")
+        .header("sec-ch-ua-platform", """"Windows"""")
+        .header("sec-fetch-dest", "empty")
+        .header("sec-fetch-mode", "cors")
+        .header("sec-fetch-site", "same-origin")
         .header("Referer", refererOverride ?: "${XConstants.BASE_URL}/home")
         .header("Origin", XConstants.BASE_URL)
         .header("Accept", "*/*")
 
     companion object {
         private const val GUEST_TOKEN_TTL_MS = 30 * 60 * 1000L
+        private const val MAX_FEATURE_PATCH_WAVES = 3
 
         internal fun profileTabUrl(handle: String, operationName: String): String {
             val clean = handle.trim().removePrefix("@")
@@ -1186,6 +1261,22 @@ class XClient(
                 else -> ""
             }
             return "${XConstants.BASE_URL}/$clean$suffix"
+        }
+
+        /** Merges live-sniffed boolean schema flags onto request variables without clobbering userId/cursor/ads. */
+        internal fun mergeSniffedVariableFlags(base: JSONObject, sniffedFlagsJson: String?): JSONObject {
+            if (sniffedFlagsJson.isNullOrBlank()) return base
+            val sniffed = runCatching { JSONObject(sniffedFlagsJson) }.getOrNull() ?: return base
+            val copy = runCatching { JSONObject(base.toString()) }.getOrElse { return base }
+            val keys = sniffed.keys()
+            while (keys.hasNext()) {
+                val k = keys.next()
+                val v = sniffed.opt(k)
+                if (v is Boolean && k != "includePromotedContent") {
+                    copy.put(k, v)
+                }
+            }
+            return copy
         }
     }
 }

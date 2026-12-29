@@ -199,7 +199,7 @@ data class Settings(
     val feedGalleryCarousel: Boolean = true,
     val viewerMuted: Boolean = false,
     val viewerControlsHidden: Boolean = false,
-    val loopVideos: Boolean = true,
+    val loopVideos: Boolean = false,
     val imageCacheMb: Int = 512,
     val videoCacheMb: Int = 200,
     val notifyInbox: Boolean = false,

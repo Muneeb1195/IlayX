@@ -190,15 +190,41 @@ object XErrorClassifier {
             )
         }
 
-        // HTTP 200: check if GraphQL returned no usable `data` alongside errors
-        if (requireUsableData && json != null) {
+        // HTTP 200: check if GraphQL returned errors with no usable payload (e.g. {"data":{"user":{"result":{"timeline_v2":{}}}},"errors":[...]})
+        if (json != null && firstMsg.isNotBlank()) {
             val dataObj = json.optJSONObject("data")
-            val hasData = dataObj != null && dataObj.length() > 0
-            if (!hasData && firstMsg.isNotBlank()) {
+            val hasUsableData = hasMeaningfulGraphqlPayload(dataObj)
+            val isSchemaError = firstMsg.contains("Unknown argument", ignoreCase = true) ||
+                firstMsg.contains("Cannot query field", ignoreCase = true) ||
+                firstMsg.contains("Query: Unspecified", ignoreCase = true) ||
+                firstMsg.contains("Variable", ignoreCase = true)
+            if (!hasUsableData && (requireUsableData || isSchemaError)) {
                 return XApiException.GraphqlError(firstMsg, httpCode, firstCode)
             }
         }
         return null
+    }
+
+    /**
+     * Returns true when a GraphQL `data` object actually contains populated instructions or
+     * concrete entity data (rather than nested empty `{}` containers next to `errors`).
+     */
+    private fun hasMeaningfulGraphqlPayload(obj: JSONObject?, depth: Int = 0): Boolean {
+        if (obj == null || obj.length() == 0 || depth > 10) return false
+        val instructions = obj.optJSONArray("instructions")
+        if (instructions != null && instructions.length() > 0) return true
+        if (obj.optString("rest_id").isNotBlank() && (obj.has("legacy") || obj.has("core"))) return true
+        val keys = obj.keys()
+        while (keys.hasNext()) {
+            val k = keys.next()
+            if (k == "__typename") continue
+            val v = obj.opt(k)
+            when (v) {
+                is JSONObject -> if (hasMeaningfulGraphqlPayload(v, depth + 1)) return true
+                is org.json.JSONArray -> if (v.length() > 0) return true
+            }
+        }
+        return false
     }
 
     fun parseResetHeaderMs(headers: Headers?): Long? {

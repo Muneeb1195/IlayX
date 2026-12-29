@@ -55,74 +55,138 @@ object XGraphqlParser {
 
     fun parseTimelinePage(rawJson: String): TimelinePage {
         val root = runCatching { JSONObject(rawJson) }.getOrNull() ?: return TimelinePage(emptyList())
-        val instructions = findInstructionsArray(root) ?: return TimelinePage(emptyList())
+        val instructionSets = findAllInstructionsArrays(root)
+        if (instructionSets.isEmpty()) return TimelinePage(emptyList())
         val tweets = mutableListOf<Tweet>()
         val seenIds = HashSet<String>()
         var bottomCursor: String? = null
         var topCursor: String? = null
 
-        for (i in 0 until instructions.length()) {
-            val inst = instructions.optJSONObject(i) ?: continue
-            val type = inst.optString("type")
-            val entries = when (type) {
-                "TimelinePinEntry", "TimelineReplaceEntry" -> {
-                    val single = inst.optJSONObject("entry")
-                    if (single != null) JSONArray().put(single) else null
-                }
-                else -> inst.optJSONArray("entries") ?: inst.optJSONArray("moduleItems")
-            } ?: continue
-
-            val isPinnedInst = type == "TimelinePinEntry"
-            for (j in 0 until entries.length()) {
-                val entry = entries.optJSONObject(j) ?: continue
-                val entryId = entry.optString("entryId")
-                val content = entry.optJSONObject("content") ?: entry.optJSONObject("item") ?: continue
-                val entryType = content.optString("entryType").ifBlank { content.optString("__typename") }
-
-                // Cursors
-                if (entryType.contains("Cursor", ignoreCase = true) || entryId.startsWith("cursor-")) {
-                    val cType = content.optString("cursorType")
-                    val cVal = content.optString("value")
-                    if (cVal.isNotBlank()) {
-                        if (cType.equals("Bottom", ignoreCase = true) || entryId.startsWith("cursor-bottom")) {
-                            bottomCursor = cVal
-                        } else if (cType.equals("Top", ignoreCase = true) || entryId.startsWith("cursor-top")) {
-                            topCursor = cVal
-                        }
+        for (instructions in instructionSets) {
+            for (i in 0 until instructions.length()) {
+                val inst = instructions.optJSONObject(i) ?: continue
+                val type = inst.optString("type")
+                val entries = when (type) {
+                    "TimelinePinEntry", "TimelineReplaceEntry" -> {
+                        val single = inst.optJSONObject("entry")
+                        if (single != null) JSONArray().put(single) else null
                     }
-                    continue
-                }
+                    else -> inst.optJSONArray("entries") ?: inst.optJSONArray("moduleItems")
+                } ?: continue
 
-                // Single tweet entry
-                val itemContent = content.optJSONObject("itemContent")
-                if (itemContent != null) {
-                    val tweetRes = itemContent.optJSONObject("tweet_results")?.optJSONObject("result")
-                    if (tweetRes != null) {
-                        val promoted = isPromotedTimelineNode(entryId, itemContent, content, tweetRes)
-                        if (!promoted) {
-                            parseTweetResult(tweetRes, isPromoted = false)?.let { t ->
-                                if (seenIds.add(t.id)) {
-                                    tweets.add(if (isPinnedInst) t.copy(isPinned = true) else t)
+                val isPinnedInst = type == "TimelinePinEntry"
+                val isAddToModule = type == "TimelineAddToModule"
+                val moduleId = inst.optString("moduleEntryId")
+                val addToModuleConvo = isAddToModule && moduleId.contains("conversation", ignoreCase = true)
+                val addToModuleTweets = if (addToModuleConvo) mutableListOf<Tweet>() else null
+
+                for (j in 0 until entries.length()) {
+                    val entry = entries.optJSONObject(j) ?: continue
+                    val entryId = entry.optString("entryId")
+                    val content = entry.optJSONObject("content") ?: entry.optJSONObject("item") ?: continue
+                    val entryType = content.optString("entryType").ifBlank { content.optString("__typename") }
+
+                    // Cursors
+                    if (entryType.contains("Cursor", ignoreCase = true) || entryId.startsWith("cursor-")) {
+                        val cType = content.optString("cursorType")
+                        val cVal = content.optString("value")
+                        if (cVal.isNotBlank()) {
+                            if (cType.equals("Bottom", ignoreCase = true) || entryId.startsWith("cursor-bottom")) {
+                                bottomCursor = cVal
+                            } else if (cType.equals("Top", ignoreCase = true) || entryId.startsWith("cursor-top")) {
+                                topCursor = cVal
+                            }
+                        }
+                        continue
+                    }
+
+                    // Single tweet entry (also covers TimelineAddToModule items)
+                    val itemContent = content.optJSONObject("itemContent")
+                        ?: content.optJSONObject("content")?.optJSONObject("itemContent")
+                    if (itemContent != null) {
+                        val itemType = itemContent.optString("itemType").ifBlank { itemContent.optString("__typename") }
+                        if (itemType.contains("Cursor", ignoreCase = true)) {
+                            val cType = itemContent.optString("cursorType")
+                            val cVal = itemContent.optString("value")
+                            if (cVal.isNotBlank()) {
+                                if (cType.equals("Bottom", ignoreCase = true)) bottomCursor = cVal
+                                else if (cType.equals("Top", ignoreCase = true)) topCursor = cVal
+                            }
+                            continue
+                        }
+                        val tweetRes = itemContent.optJSONObject("tweet_results")?.optJSONObject("result")
+                        if (tweetRes != null) {
+                            val promoted = isPromotedTimelineNode(entryId, itemContent, content, tweetRes)
+                            if (!promoted) {
+                                parseTweetResult(tweetRes, isPromoted = false)?.let { t ->
+                                    if (seenIds.add(t.id)) {
+                                        val finalTweet = if (isPinnedInst) t.copy(isPinned = true) else t
+                                        if (addToModuleTweets != null) addToModuleTweets.add(finalTweet)
+                                        else tweets.add(finalTweet)
+                                    }
                                 }
                             }
                         }
+                        continue
                     }
-                    continue
-                }
 
-                // Module entries (conversation threads / home modules)
-                val items = content.optJSONArray("items")
-                if (items != null) {
-                    for (k in 0 until items.length()) {
-                        val modEntry = items.optJSONObject(k) ?: continue
-                        val modEntryId = modEntry.optString("entryId")
-                        val modItem = modEntry.optJSONObject("item")?.optJSONObject("itemContent") ?: continue
-                        val tweetRes = modItem.optJSONObject("tweet_results")?.optJSONObject("result") ?: continue
-                        if (!isPromotedTimelineNode(modEntryId, modItem, modEntry, tweetRes)) {
-                            parseTweetResult(tweetRes, isPromoted = false)?.let { t ->
-                                if (seenIds.add(t.id)) tweets.add(t)
+                    // Module entries (profile-conversation threads, UserMedia profile-grid modules, home modules)
+                    val items = content.optJSONArray("items")
+                    if (items != null) {
+                        val displayType = content.optString("displayType")
+                        val isConversationModule = entryId.contains("conversation", ignoreCase = true) ||
+                            displayType.contains("Conversation", ignoreCase = true)
+                        val moduleTweets = mutableListOf<Tweet>()
+                        for (k in 0 until items.length()) {
+                            val modEntry = items.optJSONObject(k) ?: continue
+                            val modEntryId = modEntry.optString("entryId")
+                            val modItem = modEntry.optJSONObject("item")?.optJSONObject("itemContent")
+                                ?: modEntry.optJSONObject("content")?.optJSONObject("itemContent")
+                                ?: modEntry.optJSONObject("item")?.optJSONObject("content")
+                                ?: continue
+                            val modType = modItem.optString("itemType").ifBlank { modItem.optString("__typename") }
+                            if (modType.contains("Cursor", ignoreCase = true)) {
+                                val cType = modItem.optString("cursorType")
+                                val cVal = modItem.optString("value")
+                                if (cVal.isNotBlank() && cType.equals("Bottom", ignoreCase = true)) {
+                                    bottomCursor = cVal
+                                }
+                                continue
+                            }
+                            val tweetRes = modItem.optJSONObject("tweet_results")?.optJSONObject("result") ?: continue
+                            if (!isPromotedTimelineNode(modEntryId, modItem, modEntry, tweetRes)) {
+                                parseTweetResult(tweetRes, isPromoted = false)?.let { t ->
+                                    if (seenIds.add(t.id)) moduleTweets.add(t)
+                                }
                             }
                         }
+                        if (isConversationModule && moduleTweets.size >= 2) {
+                            moduleTweets.forEachIndexed { idx, t ->
+                                tweets.add(
+                                    t.copy(
+                                        threadConnectsAbove = idx > 0,
+                                        threadConnectsBelow = idx < moduleTweets.lastIndex,
+                                    ),
+                                )
+                            }
+                        } else {
+                            tweets.addAll(moduleTweets)
+                        }
+                    }
+                }
+
+                if (addToModuleTweets != null && addToModuleTweets.isNotEmpty()) {
+                    if (addToModuleTweets.size >= 2) {
+                        addToModuleTweets.forEachIndexed { idx, t ->
+                            tweets.add(
+                                t.copy(
+                                    threadConnectsAbove = idx > 0,
+                                    threadConnectsBelow = idx < addToModuleTweets.lastIndex,
+                                ),
+                            )
+                        }
+                    } else {
+                        tweets.addAll(addToModuleTweets)
                     }
                 }
             }
@@ -1434,13 +1498,18 @@ object XGraphqlParser {
     }
 
     private fun findInstructionsArray(node: JSONObject): JSONArray? {
-        node.optJSONArray("instructions")?.let { return it }
+        val all = findAllInstructionsArrays(node)
+        return all.firstOrNull { it.length() > 0 } ?: all.firstOrNull()
+    }
+
+    private fun findAllInstructionsArrays(node: JSONObject, out: MutableList<JSONArray> = mutableListOf()): List<JSONArray> {
+        node.optJSONArray("instructions")?.let { if (it.length() > 0) out.add(it) }
         val keys = node.keys()
         while (keys.hasNext()) {
             val child = node.optJSONObject(keys.next())
-            if (child != null) findInstructionsArray(child)?.let { return it }
+            if (child != null) findAllInstructionsArrays(child, out)
         }
-        return null
+        return out
     }
 
     private fun extractHost(url: String): String =

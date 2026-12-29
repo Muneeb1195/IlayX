@@ -65,10 +65,14 @@ import androidx.compose.material.icons.rounded.FastRewind
 import androidx.compose.material.icons.rounded.Forward10
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Repeat
+import androidx.compose.material.icons.rounded.RepeatOne
 import androidx.compose.material.icons.rounded.Replay10
 import androidx.compose.material.icons.rounded.ScreenRotation
 import androidx.compose.material.icons.rounded.StayCurrentPortrait
 import androidx.compose.material.icons.rounded.VideocamOff
+import androidx.compose.ui.platform.testTag
+import com.bennybar.luli_for_reddit.core.net.AdaptiveImageQualitySelector
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
@@ -241,15 +245,26 @@ internal fun Modifier.videoPinchZoom(zoom: () -> Float, pan: () -> Offset, onCha
  * [progress] and [growth]: a clip opened from its spot in a card or the post grows out of it
  * and back (#326), as a picture does (#319), its still standing in until it plays.
  */
+/** Resolves ExoPlayer repeat mode: GIFs always loop; regular videos respect [repeatEnabled]. */
+internal fun resolveRepeatMode(isGif: Boolean, repeatEnabled: Boolean): Int =
+    if (isGif || repeatEnabled) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
+
 @Composable
 internal fun VideoViewer(route: MediaViewer.Video, progress: () -> Float = { 1f }, growth: Growth? = null) {
     ImmersiveMode()
     val context = LocalContext.current
     val rotation = rememberVideoRotation()
+    var repeatEnabled by remember(route.url) { mutableStateOf(app.settings.value.loopVideos) }
+    val fullResVideoUrl = remember(route.url, route.downloadUrl) {
+        route.downloadUrl?.takeIf { AdaptiveImageQualitySelector.canUpgradeVideo(route.url, it) }
+    }
+    var hdRequested by remember(route.url) { mutableStateOf(false) }
+    var hdLoading by remember(route.url) { mutableStateOf(false) }
+    var hdLoaded by remember(route.url) { mutableStateOf(false) }
     val player = remember {
         buildPlayer(context, audioFocus = true).apply {
-            // Settings › Loop videos (#156); a GIF always loops.
-            repeatMode = if (route.gif || app.settings.value.loopVideos) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
+            // Settings › Loop videos (off by default); a GIF always loops.
+            repeatMode = resolveRepeatMode(route.gif, app.settings.value.loopVideos)
             // A GIF's mp4 has no sound, and Open videos muted plays none: it starts without
             // audio focus, so the user's music isn't stopped.
             if (route.gif || app.settings.value.viewerMuted) setAudioAttributes(audioAttributes, false)
@@ -258,6 +273,9 @@ internal fun VideoViewer(route: MediaViewer.Video, progress: () -> Float = { 1f 
             prepare()
             playWhenReady = true
         }
+    }
+    LaunchedEffect(repeatEnabled, route.gif) {
+        player.repeatMode = resolveRepeatMode(route.gif, repeatEnabled)
     }
     var muted by remember { mutableStateOf(app.settings.value.viewerMuted) }
     // Muted, it gives up audio focus too, so the user's music keeps playing.
@@ -298,9 +316,15 @@ internal fun VideoViewer(route: MediaViewer.Video, progress: () -> Float = { 1f 
             override fun onPlaybackStateChanged(state: Int) {
                 ended = state == Player.STATE_ENDED
                 if (ended) controls = true
-                if (state == Player.STATE_READY && !ready) {
-                    ready = true
-                    hideTick++
+                if (state == Player.STATE_READY) {
+                    if (!ready) {
+                        ready = true
+                        hideTick++
+                    }
+                    if (hdLoading) {
+                        hdLoading = false
+                        hdLoaded = true
+                    }
                 }
             }
 
@@ -316,6 +340,15 @@ internal fun VideoViewer(route: MediaViewer.Video, progress: () -> Float = { 1f 
 
             override fun onPlayerError(e: PlaybackException) {
                 Analytics.mediaError(player.currentMediaItem?.localConfiguration?.uri?.host, "video")
+                if (hdLoading && playingSrc != route.url) {
+                    hdLoading = false
+                    hdRequested = false
+                    playingSrc = route.url
+                    player.setMediaItem(mediaItemFor(route.url), player.currentPosition.coerceAtLeast(0L))
+                    player.prepare()
+                    nav.showSnackbar("Couldn't load HD video stream")
+                    return
+                }
                 val next = VideoFallbacks.next(route.url, playingSrc)
                 if (next != null) {
                     playingSrc = next
@@ -589,6 +622,22 @@ internal fun VideoViewer(route: MediaViewer.Video, progress: () -> Float = { 1f 
                         player.setPlaybackSpeed(it)
                         hideTick++
                     }
+                    // Repeat toggle for regular videos (GIFs always loop).
+                    if (!route.gif) {
+                        IconButton(
+                            onClick = {
+                                repeatEnabled = !repeatEnabled
+                                hideTick++
+                            },
+                            modifier = Modifier.testTag("video_repeat_button"),
+                        ) {
+                            Icon(
+                                if (repeatEnabled) Icons.Rounded.RepeatOne else Icons.Rounded.Repeat,
+                                if (repeatEnabled) "Disable repeat" else "Repeat video",
+                                tint = if (repeatEnabled) Color.White else Color.White.copy(alpha = 0.55f),
+                            )
+                        }
+                    }
                     // A GIF has no sound to turn on (#323).
                     if (!route.gif) IconButton(onClick = {
                         muted = !muted
@@ -613,6 +662,25 @@ internal fun VideoViewer(route: MediaViewer.Video, progress: () -> Float = { 1f 
                 downloadUrl = route.downloadUrl?.takeIf { ".m3u8" !in it },
                 downloadIsVideo = true,
                 modifier = if (err == null) Modifier.graphicsLayer { alpha = controlsAlpha * progress() } else Modifier,
+                actions = {
+                    if (fullResVideoUrl != null) {
+                        HdUpgradeButton(
+                            loaded = hdLoaded,
+                            loading = hdLoading,
+                            onClick = {
+                                val resumePos = player.currentPosition.coerceAtLeast(0L)
+                                val wasPlaying = player.playWhenReady
+                                hdRequested = true
+                                hdLoading = true
+                                playingSrc = fullResVideoUrl
+                                player.setMediaItem(mediaItemFor(fullResVideoUrl), resumePos)
+                                player.playWhenReady = wasPlaying
+                                player.prepare()
+                                hideTick++
+                            },
+                        )
+                    }
+                },
             )
         }
         EdgeBack()

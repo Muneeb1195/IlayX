@@ -20,6 +20,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.VolumeOff
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Replay
 import androidx.compose.material3.Icon
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -112,7 +113,7 @@ private const val VISIBLE_THRESHOLD = 0.6f
  * scrolled away and back resumes where it was. Main thread only.
  */
 class InlineVideoPool(private val context: Context) {
-    private class Candidate(var url: String, var fraction: Float, var muted: Boolean, var page: String?)
+    private class Candidate(var url: String, var fraction: Float, var muted: Boolean, var page: String?, var silent: Boolean = false)
     private val scope = MainScope()
 
     private var player: ExoPlayer? = null
@@ -123,6 +124,7 @@ class InlineVideoPool(private val context: Context) {
     private var activeUrl: String? = null
     // The address actually playing: a fallback of [activeUrl]'s when Reddit refused it (#371).
     private var activeSrc: String? = null
+    private var activeSilent: Boolean = false
     private var foreground = true
 
     /** A full-screen viewer is open over the feed (it stays composed beneath). */
@@ -146,6 +148,10 @@ class InlineVideoPool(private val context: Context) {
 
     /** The active clip can't be played here: its card goes back to the poster, with a play button. */
     val failed: StateFlow<Boolean> = _failed
+    private val _ended = MutableStateFlow(false)
+
+    /** The active non-looping clip finished playing and is paused on its final frame. */
+    val ended: StateFlow<Boolean> = _ended
     // The clip whose RedGifs address was asked for again after it failed: once each time it gets the player.
     private var reresolved: String? = null
 
@@ -160,24 +166,38 @@ class InlineVideoPool(private val context: Context) {
             override fun onStart(owner: LifecycleOwner) {
                 foreground = true
                 // Not under App lock's screen: [appUnlocked] resumes it.
-                if (_active.value != null && !covered && !com.bennybar.luli_for_reddit.core.AppLock.locked) player?.play()
+                if (_active.value != null && !covered && !com.bennybar.luli_for_reddit.core.AppLock.locked && !_ended.value) player?.play()
             }
         })
+        // Keep active player's repeat mode synced if the user toggles Settings › Loop videos.
+        scope.launch {
+            app.settings.state.collect { s ->
+                player?.repeatMode = resolveRepeatMode(activeSilent, s.loopVideos)
+            }
+        }
     }
 
     fun appUnlocked() {
-        if (_active.value != null && !covered) player?.play()
+        if (_active.value != null && !covered && !_ended.value) player?.play()
     }
 
     /** Pauses the feed clip while a media viewer covers it; resumes after. */
     fun setCovered(value: Boolean) {
         if (covered == value) return
         covered = value
-        if (value) player?.pause() else if (foreground && _active.value != null) player?.play()
+        if (value) player?.pause() else if (foreground && _active.value != null && !_ended.value) player?.play()
+    }
+
+    fun replay(key: Any) {
+        if (_active.value != key) return
+        val pl = player ?: return
+        _ended.value = false
+        pl.seekTo(0L)
+        pl.play()
     }
 
     private fun player(): ExoPlayer = player ?: buildPlayer(context, audioFocus = false).also { p ->
-        p.repeatMode = Player.REPEAT_MODE_ONE
+        p.repeatMode = resolveRepeatMode(activeSilent, app.settings.value.loopVideos)
         p.volume = 0f
         p.addListener(object : Player.Listener {
             override fun onRenderedFirstFrame() {
@@ -189,7 +209,12 @@ class InlineVideoPool(private val context: Context) {
             }
 
             override fun onPlaybackStateChanged(state: Int) {
-                if (state == Player.STATE_READY) _ready.value = true
+                if (state == Player.STATE_READY) {
+                    _ready.value = true
+                    _ended.value = false
+                } else if (state == Player.STATE_ENDED) {
+                    _ended.value = true
+                }
             }
 
             override fun onPlayerError(error: PlaybackException) {
@@ -203,20 +228,22 @@ class InlineVideoPool(private val context: Context) {
                 // Nothing left to try: the poster again, rather than a spinner for good.
                 _firstFrame.value = false
                 _ready.value = false
+                _ended.value = false
                 _failed.value = true
             }
         })
         player = p
     }
 
-    fun report(key: Any, url: String, fraction: Float, muted: Boolean, page: String? = null) {
+    fun report(key: Any, url: String, fraction: Float, muted: Boolean, page: String? = null, silent: Boolean = false) {
         val c = candidates[key]
         if (c == null) {
-            candidates[key] = Candidate(url, fraction, muted, page)
+            candidates[key] = Candidate(url, fraction, muted, page, silent)
         } else {
-            if (c.url == url && c.fraction == fraction) return
+            if (c.url == url && c.fraction == fraction && c.silent == silent) return
             c.url = url
             c.fraction = fraction
+            c.silent = silent
         }
         recompute()
     }
@@ -265,8 +292,10 @@ class InlineVideoPool(private val context: Context) {
         if (best == null) {
             _active.value = null
             activeUrl = null
+            activeSilent = false
             _ready.value = false
             _firstFrame.value = false
+            _ended.value = false
             _failed.value = false
             // Nothing on screen: free the decoder, keep the player for the next card.
             p?.stop()
@@ -277,17 +306,22 @@ class InlineVideoPool(private val context: Context) {
         val pl = player()
         _ready.value = false
         _firstFrame.value = false
+        _ended.value = false
         _failed.value = false
         reresolved = null
         _videoSize.value = VideoSize.UNKNOWN
         activeUrl = c.url
+        activeSilent = c.silent
         _active.value = bestKey
+        pl.repeatMode = resolveRepeatMode(c.silent, app.settings.value.loopVideos)
         sound(pl, c.muted)
         start(pl, c.url, c.url)
     }
 
     private fun start(pl: ExoPlayer, src: String, url: String) {
         activeSrc = src
+        _ended.value = false
+        pl.repeatMode = resolveRepeatMode(activeSilent, app.settings.value.loopVideos)
         pl.setMediaItem(mediaItemFor(src), positions[url] ?: 0L)
         pl.prepare()
         pl.playWhenReady = foreground && !covered
@@ -331,7 +365,7 @@ internal fun InlineVideoImpl(url: String, height: Dp, onTap: () -> Unit, modifie
                         val h = coords.size.height
                         val visible = if (h > 0 && coords.isAttached) coords.boundsInWindow().height / h else 0f
                         // Quantized, so scrolling doesn't recompute on every pixel.
-                        pool.report(key, currentUrl, (visible * 20).roundToInt() / 20f, muted, page)
+                        pool.report(key, currentUrl, (visible * 20).roundToInt() / 20f, muted, page, silent)
                     }
                 } else Modifier,
             ),
@@ -351,6 +385,7 @@ internal fun InlineVideoImpl(url: String, height: Dp, onTap: () -> Unit, modifie
         if (isActive) {
             val firstFrame by pool.firstFrame.collectAsStateWithLifecycle()
             val ready by pool.ready.collectAsStateWithLifecycle()
+            val ended by pool.ended.collectAsStateWithLifecycle()
             val size by pool.videoSize.collectAsStateWithLifecycle()
             val alpha by animateFloatAsState(if (firstFrame) 1f else 0f, tween(150), label = "inlineFade")
             AndroidView(
@@ -364,26 +399,45 @@ internal fun InlineVideoImpl(url: String, height: Dp, onTap: () -> Unit, modifie
                 // White, as in the full-screen player (#272).
                 Loading(Modifier.align(Alignment.Center).size(40.dp), color = Color.White)
             }
+            if (ended && !failed) {
+                Box(
+                    Modifier
+                        .align(Alignment.Center)
+                        .size(52.dp)
+                        .clip(CircleShape)
+                        .background(Color.Black.copy(alpha = 0.56f))
+                        .clickable(onClickLabel = "Replay video") { pool.replay(key) },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(Icons.Rounded.Replay, "Replay video", Modifier.size(28.dp), tint = Color.White)
+                }
+            }
             // Mute / unmute toggle; a GIF has no sound to turn on.
             if (ready && !silent) {
                 Box(
                     Modifier
                         .align(Alignment.BottomEnd)
-                        .padding(8.dp)
-                        .clip(CircleShape)
-                        .background(Color.Black.copy(alpha = 0.5f))
+                        .padding(4.dp)
+                        .size(48.dp)
                         .clickable {
                             muted = !muted
                             pool.setMuted(key, muted)
-                        }
-                        .padding(7.dp),
+                        },
+                    contentAlignment = Alignment.Center,
                 ) {
-                    Icon(
-                        if (muted) Icons.AutoMirrored.Rounded.VolumeOff else Icons.AutoMirrored.Rounded.VolumeUp,
-                        if (muted) "Unmute" else "Mute",
-                        Modifier.size(18.dp),
-                        tint = Color.White,
-                    )
+                    Box(
+                        Modifier
+                            .clip(CircleShape)
+                            .background(Color.Black.copy(alpha = 0.5f))
+                            .padding(7.dp),
+                    ) {
+                        Icon(
+                            if (muted) Icons.AutoMirrored.Rounded.VolumeOff else Icons.AutoMirrored.Rounded.VolumeUp,
+                            if (muted) "Unmute" else "Mute",
+                            Modifier.size(18.dp),
+                            tint = Color.White,
+                        )
+                    }
                 }
             }
         }

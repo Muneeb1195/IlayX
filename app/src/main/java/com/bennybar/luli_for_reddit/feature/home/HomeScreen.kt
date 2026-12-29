@@ -48,6 +48,7 @@ import androidx.compose.material.icons.outlined.Newspaper
 import androidx.compose.material.icons.outlined.OfflinePin
 import androidx.compose.material.icons.outlined.PersonOutline
 import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Bookmark
 import androidx.compose.material.icons.rounded.EditNote
 import androidx.compose.material.icons.rounded.Explore
@@ -112,6 +113,7 @@ import com.bennybar.luli_for_reddit.feature.feed.LetterAvatar
 import com.bennybar.luli_for_reddit.feature.inbox.InboxScreen
 import com.bennybar.luli_for_reddit.nav.LocalNavigator
 import com.bennybar.luli_for_reddit.nav.Route
+import com.bennybar.luli_for_reddit.settings.SideBarItem
 import com.bennybar.luli_for_reddit.ui.PullToRefreshActivity
 import com.bennybar.luli_for_reddit.ui.rememberPressShape
 import kotlinx.coroutines.CancellationException
@@ -214,6 +216,7 @@ private fun BloomSideBar(
     onPushRoute: (Route) -> Unit,
 ) {
     val cs = MaterialTheme.colorScheme
+    val settings by app.settings.state.collectAsStateWithLifecycle()
     val session by app.session.state.collectAsStateWithLifecycle()
     val unread by app.inbox.unreadCount.collectAsStateWithLifecycle()
     val account = (session as? SessionState.LoggedIn)?.session
@@ -283,59 +286,73 @@ private fun BloomSideBar(
                 )
             }
 
-            HorizontalDivider(Modifier.padding(vertical = 10.dp, horizontal = 12.dp), color = cs.outlineVariant.copy(alpha = 0.5f))
-
-            SideBarNavRow(
-                label = "Bookmarks",
-                icon = if (current is Route.Bookmarks) Icons.Rounded.Bookmark else Icons.Outlined.BookmarkBorder,
-                selected = current is Route.Bookmarks,
-                onClick = { onOpenRoute(Route.Bookmarks) },
-            )
-            SideBarNavRow(
-                label = "Lists",
-                icon = Icons.AutoMirrored.Rounded.List,
-                selected = current is Route.Lists,
-                onClick = { onOpenRoute(Route.Lists) },
-            )
-            SideBarNavRow(
-                label = "Communities",
-                icon = if (current is Route.Communities) Icons.Rounded.Groups else Icons.Outlined.Groups,
-                selected = current is Route.Communities,
-                onClick = { onOpenRoute(Route.Communities) },
-            )
-            SideBarNavRow(
-                label = "Daily Digest",
-                icon = if (current is Route.Digest) Icons.Rounded.Newspaper else Icons.Outlined.Newspaper,
-                selected = current is Route.Digest,
-                onClick = { onOpenRoute(Route.Digest) },
-            )
-            SideBarNavRow(
-                label = "Reading History",
-                icon = Icons.Rounded.History,
-                selected = current is Route.History,
-                onClick = { onOpenRoute(Route.History) },
-            )
-            SideBarNavRow(
-                label = "Saved Offline",
-                icon = if (current is Route.Offline) Icons.Rounded.OfflinePin else Icons.Outlined.OfflinePin,
-                selected = current is Route.Offline,
-                onClick = { onOpenRoute(Route.Offline) },
-            )
-            SideBarNavRow(
-                label = "Drafts",
-                icon = if (current is Route.Drafts) Icons.Rounded.EditNote else Icons.Outlined.EditNote,
-                selected = current is Route.Drafts,
-                onClick = { onOpenRoute(Route.Drafts) },
-            )
-
-            HorizontalDivider(Modifier.padding(vertical = 10.dp, horizontal = 12.dp), color = cs.outlineVariant.copy(alpha = 0.5f))
-
-            SideBarNavRow(
-                label = "Settings",
-                icon = if (current is Route.Settings) Icons.Rounded.Settings else Icons.Outlined.Settings,
-                selected = current is Route.Settings,
-                onClick = { onPushRoute(Route.Settings) },
-            )
+            val visibleEntries = remember(settings.sideBarItems) {
+                settings.sideBarItems.filter { it.shown || it.item == SideBarItem.SETTINGS }
+            }
+            if (visibleEntries.isNotEmpty()) {
+                HorizontalDivider(Modifier.padding(vertical = 10.dp, horizontal = 12.dp), color = cs.outlineVariant.copy(alpha = 0.5f))
+                visibleEntries.forEachIndexed { idx, entry ->
+                    if (entry.item == SideBarItem.SETTINGS && idx == visibleEntries.lastIndex && idx > 0) {
+                        HorizontalDivider(Modifier.padding(vertical = 10.dp, horizontal = 12.dp), color = cs.outlineVariant.copy(alpha = 0.5f))
+                    }
+                    when (entry.item) {
+                        SideBarItem.BOOKMARKS -> SideBarNavRow(
+                            label = entry.item.label,
+                            icon = if (current is Route.Bookmarks) Icons.Rounded.Bookmark else Icons.Outlined.BookmarkBorder,
+                            selected = current is Route.Bookmarks,
+                            onClick = { onOpenRoute(Route.Bookmarks) },
+                        )
+                        SideBarItem.LISTS -> SideBarNavRow(
+                            label = entry.item.label,
+                            icon = Icons.AutoMirrored.Rounded.List,
+                            selected = current is Route.Lists,
+                            onClick = { onOpenRoute(Route.Lists) },
+                        )
+                        SideBarItem.COMMUNITIES -> SideBarNavRow(
+                            label = entry.item.label,
+                            icon = if (current is Route.Communities) Icons.Rounded.Groups else Icons.Outlined.Groups,
+                            selected = current is Route.Communities,
+                            onClick = { onOpenRoute(Route.Communities) },
+                        )
+                        SideBarItem.DIGEST -> SideBarNavRow(
+                            label = entry.item.label,
+                            icon = if (current is Route.Digest) Icons.Rounded.Newspaper else Icons.Outlined.Newspaper,
+                            selected = current is Route.Digest,
+                            onClick = { onOpenRoute(Route.Digest) },
+                        )
+                        SideBarItem.HISTORY -> SideBarNavRow(
+                            label = entry.item.label,
+                            icon = Icons.Rounded.History,
+                            selected = current is Route.History,
+                            onClick = { onOpenRoute(Route.History) },
+                        )
+                        SideBarItem.OFFLINE -> SideBarNavRow(
+                            label = entry.item.label,
+                            icon = if (current is Route.Offline) Icons.Rounded.OfflinePin else Icons.Outlined.OfflinePin,
+                            selected = current is Route.Offline,
+                            onClick = { onOpenRoute(Route.Offline) },
+                        )
+                        SideBarItem.DRAFTS -> SideBarNavRow(
+                            label = entry.item.label,
+                            icon = if (current is Route.Drafts) Icons.Rounded.EditNote else Icons.Outlined.EditNote,
+                            selected = current is Route.Drafts,
+                            onClick = { onOpenRoute(Route.Drafts) },
+                        )
+                        SideBarItem.SUMMARIES -> SideBarNavRow(
+                            label = entry.item.label,
+                            icon = Icons.Rounded.AutoAwesome,
+                            selected = current is Route.Summaries,
+                            onClick = { onOpenRoute(Route.Summaries) },
+                        )
+                        SideBarItem.SETTINGS -> SideBarNavRow(
+                            label = entry.item.label,
+                            icon = if (current is Route.Settings) Icons.Rounded.Settings else Icons.Outlined.Settings,
+                            selected = current is Route.Settings,
+                            onClick = { onPushRoute(Route.Settings) },
+                        )
+                    }
+                }
+            }
         }
     }
 }
@@ -452,8 +469,8 @@ fun HomeScreen() {
     }
 
     val safeTab = tabIndex.coerceIn(0, 3)
-    // Back on Explore / Inbox / Profile always steps back through tabHistory to Home instead of exiting.
-    BackHandler(enabled = safeTab != 0) {
+    // Back on Explore / Inbox / Profile steps back through tabHistory to Home unless backLeavesApp is enabled.
+    BackHandler(enabled = !settings.backLeavesApp && safeTab != 0) {
         val prev = if (tabHistory.isNotEmpty()) tabHistory.removeAt(tabHistory.lastIndex) else 0
         selectTab(prev, recordHistory = false)
     }

@@ -234,6 +234,12 @@ fun TweetCard(
             else -> 0.dp
         },
     )
+    val connectedShape = RoundedCornerShape(
+        topStart = if (showThreadRailAbove) 6.dp else cardCorner,
+        topEnd = if (showThreadRailAbove) 6.dp else cardCorner,
+        bottomStart = if (showThreadRailBelow) 6.dp else cardCorner,
+        bottomEnd = if (showThreadRailBelow) 6.dp else cardCorner,
+    )
     val pressShape = rememberPressShape(cardCorner)
 
     val voteGlowColor = if (!isFocal && settings.voteGlow) {
@@ -376,7 +382,7 @@ fun TweetCard(
                             .testTag("tweet_card_${effective.id}"),
                         onClick = openThread,
                         onLongClick = onTuneForYou ?: onMoreAction,
-                        shape = RoundedCornerShape(cardCorner),
+                        shape = connectedShape,
                         color = cardBg,
                         glow = voteGlowColor,
                     ) {
@@ -499,16 +505,44 @@ fun TweetCard(
         )
     }
 
-    if (isFocal || !settings.swipeActionsEnabled) {
-        cardContent()
-    } else {
-        SwipeActions(
-            start = swipeSpecFor(settings.swipePostStart),
-            end = swipeSpecFor(settings.swipePostEnd),
-            corner = if (display == PostDisplay.COMPACT) 0.dp else cardCorner,
-        ) {
+    val renderedCard: @Composable () -> Unit = {
+        if (isFocal || !settings.swipeActionsEnabled) {
             cardContent()
+        } else {
+            SwipeActions(
+                start = swipeSpecFor(settings.swipePostStart),
+                end = swipeSpecFor(settings.swipePostEnd),
+                corner = if (display == PostDisplay.COMPACT) 0.dp else cardCorner,
+            ) {
+                cardContent()
+            }
         }
+    }
+
+    if (showThreadRailAbove || showThreadRailBelow) {
+        Column(Modifier.fillMaxWidth()) {
+            if (showThreadRailAbove) {
+                Box(
+                    Modifier
+                        .padding(start = 34.dp)
+                        .width(2.dp)
+                        .height(6.dp)
+                        .background(cs.outlineVariant, RoundedCornerShape(1.dp)),
+                )
+            }
+            renderedCard()
+            if (showThreadRailBelow) {
+                Box(
+                    Modifier
+                        .padding(start = 34.dp)
+                        .width(2.dp)
+                        .height(8.dp)
+                        .background(cs.outlineVariant, RoundedCornerShape(1.dp)),
+                )
+            }
+        }
+    } else {
+        renderedCard()
     }
 }
 
@@ -788,10 +822,10 @@ private fun CalmTweetActionRow(
             )
         }
         Spacer(Modifier.weight(1f))
-        IconButton(onClick = onShare, modifier = Modifier.size(40.dp)) {
+        IconButton(onClick = onShare) {
             Icon(Icons.Rounded.Share, "Share", Modifier.size(19.dp), tint = cs.onSurfaceVariant)
         }
-        IconButton(onClick = onBookmark, modifier = Modifier.size(40.dp)) {
+        IconButton(onClick = onBookmark) {
             Icon(
                 if (tweet.viewerState.bookmarked) Icons.Rounded.Bookmark else Icons.Outlined.BookmarkBorder,
                 if (tweet.viewerState.bookmarked) "Remove bookmark" else "Bookmark",
@@ -969,7 +1003,7 @@ private fun MiniTweetCard(
                     modifier = Modifier.weight(1f, fill = false),
                 )
                 Spacer(Modifier.weight(1f))
-                IconButton(onClick = onMore, modifier = Modifier.size(30.dp)) {
+                IconButton(onClick = onMore) {
                     Icon(Icons.Rounded.MoreHoriz, "More", Modifier.size(18.dp), tint = cs.onSurfaceVariant)
                 }
             }
@@ -1081,14 +1115,14 @@ private fun CompactCardsTweetCard(
                 TweetMediaBlock(effective, settings, mediaRadius = 10.dp, mediaHeightCap = null, onOpenMedia = onOpenMedia)
             }
             Spacer(Modifier.height(6.dp))
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                IconButton(onClick = onMore, modifier = Modifier.size(34.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                IconButton(onClick = onMore) {
                     Icon(Icons.Rounded.MoreHoriz, "More", Modifier.size(18.dp), tint = cs.onSurfaceVariant)
                 }
-                IconButton(onClick = onShare, modifier = Modifier.size(34.dp)) {
+                IconButton(onClick = onShare) {
                     Icon(Icons.Rounded.Share, "Share", Modifier.size(17.dp), tint = cs.onSurfaceVariant)
                 }
-                IconButton(onClick = onBookmark, modifier = Modifier.size(34.dp)) {
+                IconButton(onClick = onBookmark) {
                     Icon(
                         if (effective.viewerState.bookmarked) Icons.Rounded.Bookmark else Icons.Outlined.BookmarkBorder,
                         "Bookmark",
@@ -1957,7 +1991,7 @@ private fun toggleLike(tweet: Tweet, scope: kotlinx.coroutines.CoroutineScope, n
     app.tweetOverrides.setLiked(tweet, target)
     app.forYou.learner.like(tweet, target)
     scope.launch {
-        runCatching { app.repository.setLike(tweet.id, target) }
+        runCatching { app.repository.setLike(tweet.id, target).getOrThrow() }
             .onFailure {
                 app.tweetOverrides.setLiked(tweet, !target)
                 app.forYou.learner.like(tweet, !target)
@@ -1971,7 +2005,7 @@ private fun toggleBookmark(tweet: Tweet, scope: kotlinx.coroutines.CoroutineScop
     app.tweetOverrides.setBookmarked(tweet, target)
     app.forYou.learner.bookmark(tweet, target)
     scope.launch {
-        runCatching { app.repository.setBookmark(tweet.id, target) }
+        runCatching { app.repository.setBookmark(tweet.id, target).getOrThrow() }
             .onSuccess { nav.showSnackbar(if (target) "Bookmarked" else "Removed from Bookmarks") }
             .onFailure {
                 app.tweetOverrides.setBookmarked(tweet, !target)
@@ -1999,7 +2033,7 @@ private fun showRepostOrQuoteSheet(tweet: Tweet) {
                             app.tweetOverrides.setReposted(tweet, target)
                             app.forYou.learner.repost(tweet, target)
                             app.scope.launch {
-                                runCatching { app.repository.setRepost(tweet.id, target) }
+                                runCatching { app.repository.setRepost(tweet.id, target).getOrThrow() }
                                     .onFailure {
                                         app.tweetOverrides.setReposted(tweet, !target)
                                         app.forYou.learner.repost(tweet, !target)

@@ -57,6 +57,7 @@ import com.bennybar.luli_for_reddit.feature.feed.CollapsingTitleBar
 import com.bennybar.luli_for_reddit.feature.feed.XAvatar
 import com.bennybar.luli_for_reddit.feature.feed.collapsingHeader
 import com.bennybar.luli_for_reddit.feature.feed.rememberCollapsingTitle
+import com.bennybar.luli_for_reddit.feature.home.LocalScrollToTop
 import com.bennybar.luli_for_reddit.feature.home.LocalSideBar
 import com.bennybar.luli_for_reddit.feature.home.SideBarButton
 import com.bennybar.luli_for_reddit.model.DmConversation
@@ -95,6 +96,14 @@ fun InboxScreen(
     }
 
     val listState = rememberLazyListState()
+    val scrollToTop = LocalScrollToTop.current
+    LaunchedEffect(scrollToTop, pushed) {
+        if (!pushed) {
+            scrollToTop?.collect { tab ->
+                if (tab == 2) listState.animateScrollToItem(0)
+            }
+        }
+    }
     val collapsing = if (!pushed) {
         rememberCollapsingTitle { listState.firstVisibleItemIndex == 0 && listState.firstVisibleItemScrollOffset == 0 }
     } else null
@@ -146,7 +155,9 @@ fun InboxScreen(
                             modifier = Modifier.fillMaxSize(),
                         ) {
                             items(dmConversations, key = { it.id }) { convo ->
-                                DmConversationCard(convo) { nav.openDm(convo.id, convo.title) }
+                                Box(Modifier.animateItem()) {
+                                    DmConversationCard(convo) { nav.openDm(convo.id, convo.title) }
+                                }
                             }
                         }
                     }
@@ -174,10 +185,12 @@ fun InboxScreen(
                                 if (idx >= items.size - 4 && app.inbox.canLoadMore(activeTab)) {
                                     LaunchedEffect(items.size) { app.inbox.loadMore(activeTab) }
                                 }
-                                NotificationCard(item) {
-                                    when {
-                                        !item.targetTweetId.isNullOrBlank() -> nav.openTweetId(item.targetTweetId)
-                                        item.actors.isNotEmpty() -> nav.openUser(item.actors.first().handle)
+                                Box(Modifier.animateItem()) {
+                                    NotificationCard(item) {
+                                        when {
+                                            !item.targetTweetId.isNullOrBlank() -> nav.openTweetId(item.targetTweetId)
+                                            item.actors.isNotEmpty() -> nav.openUser(item.actors.first().handle)
+                                        }
                                     }
                                 }
                             }

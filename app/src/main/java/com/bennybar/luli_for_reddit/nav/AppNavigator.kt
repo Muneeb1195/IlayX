@@ -220,10 +220,15 @@ class AppNavigator(
                 val photos = media.filter { it.type == MediaType.PHOTO }
                 val dataSaver = app.settings.value.dataSaver
                 if (photos.size <= 1) {
+                    val cachedFeedThumb = com.bennybar.luli_for_reddit.core.net.AdaptiveImageQualitySelector.imageUrlFor(
+                        item.url,
+                        fullScreen = false,
+                        dataSaver = dataSaver,
+                    )
                     openImage(
                         url = item.toGalleryImage(fullScreen = true, dataSaver = dataSaver).url,
                         title = "@${tweet.author.handle}",
-                        thumb = item.url,
+                        thumb = cachedFeedThumb,
                         source = "${tweet.id}:${item.id}",
                         aspect = item.aspectRatio,
                     )

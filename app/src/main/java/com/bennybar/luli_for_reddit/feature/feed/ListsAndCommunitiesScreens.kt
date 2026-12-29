@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.List
@@ -29,6 +30,7 @@ import androidx.compose.material.icons.rounded.PushPin
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Icon
@@ -40,6 +42,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -65,6 +68,7 @@ import com.bennybar.luli_for_reddit.nav.LocalNavigator
 import com.bennybar.luli_for_reddit.ui.ErrorView
 import kotlinx.coroutines.launch
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ListsScreen() {
     val nav = LocalNavigator.current
@@ -72,24 +76,30 @@ fun ListsScreen() {
     val scope = rememberCoroutineScope()
     var lists by remember { mutableStateOf<List<XList>>(emptyList()) }
     var loading by remember { mutableStateOf(true) }
+    var refreshing by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<Throwable?>(null) }
     var showCreateDialog by remember { mutableStateOf(false) }
 
-    fun load() {
+    fun load(isRefresh: Boolean = false) {
         scope.launch {
-            loading = true
+            if (isRefresh) refreshing = true else loading = lists.isEmpty()
             error = null
             runCatching { app.repository.myLists() }
                 .onSuccess { lists = it }
                 .onFailure { error = it }
             loading = false
+            refreshing = false
         }
     }
 
     LaunchedEffect(Unit) { load() }
 
+    val listState = rememberLazyListState()
+    val collapsing = rememberPageHeader(listState)
+
     Scaffold(
-        topBar = { BloomTopBar("Lists") },
+        topBar = { BloomTopBar("Lists", collapsing = collapsing) },
+        modifier = Modifier.collapsingHeader(collapsing),
         floatingActionButton = {
             if (app.session.isSignedIn) {
                 FloatingActionButton(
@@ -101,42 +111,51 @@ fun ListsScreen() {
             }
         },
     ) { pad ->
-        when {
-            loading -> Box(Modifier.fillMaxSize().padding(pad), contentAlignment = Alignment.Center) {
-                CircularProgressIndicator()
-            }
-            error != null -> ErrorView(error, Modifier.padding(pad), onRetry = ::load)
-            lists.isEmpty() -> Box(Modifier.fillMaxSize().padding(pad), contentAlignment = Alignment.Center) {
-                Text("You haven't created or followed any X Lists yet.", color = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
-            else -> LazyColumn(
-                contentPadding = PaddingValues(14.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
-                modifier = Modifier.fillMaxSize().padding(pad),
-            ) {
-                items(lists, key = { it.id }) { list ->
-                    val pinned = list.id in settings.pinnedListIds
-                    val owned = list.ownerHandle.equals(app.session.handle, ignoreCase = true)
-                    XListCard(
-                        list = list,
-                        pinned = pinned,
-                        owned = owned,
-                        onOpen = { nav.openList(list.id, list.name) },
-                        onTogglePin = {
-                            app.settings.togglePinnedList(list.id, list.name)
-                            nav.showSnackbar(if (pinned) "Unpinned from Home" else "Pinned ${list.name} to Home")
-                        },
-                        onDelete = {
-                            scope.launch {
-                                runCatching { app.repository.deleteList(list.id).getOrThrow() }
-                                    .onSuccess {
-                                        nav.showSnackbar("Deleted ${list.name}")
-                                        load()
+        PullToRefreshBox(
+            isRefreshing = refreshing,
+            onRefresh = { load(isRefresh = true) },
+            modifier = Modifier.fillMaxSize().padding(pad),
+        ) {
+            when {
+                loading -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    CircularProgressIndicator()
+                }
+                error != null && lists.isEmpty() -> ErrorView(error, onRetry = { load() })
+                lists.isEmpty() -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    Text("You haven't created or followed any X Lists yet.", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                else -> LazyColumn(
+                    state = listState,
+                    contentPadding = PaddingValues(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier.fillMaxSize(),
+                ) {
+                    items(lists, key = { it.id }) { list ->
+                        val pinned = list.id in settings.pinnedListIds
+                        val owned = list.ownerHandle.equals(app.session.handle, ignoreCase = true)
+                        Box(Modifier.animateItem()) {
+                            XListCard(
+                                list = list,
+                                pinned = pinned,
+                                owned = owned,
+                                onOpen = { nav.openList(list.id, list.name) },
+                                onTogglePin = {
+                                    app.settings.togglePinnedList(list.id, list.name)
+                                    nav.showSnackbar(if (pinned) "Unpinned from Home" else "Pinned ${list.name} to Home")
+                                },
+                                onDelete = {
+                                    scope.launch {
+                                        runCatching { app.repository.deleteList(list.id).getOrThrow() }
+                                            .onSuccess {
+                                                nav.showSnackbar("Deleted ${list.name}")
+                                                load(isRefresh = true)
+                                            }
+                                            .onFailure { nav.showActionError("delete list", it) }
                                     }
-                                    .onFailure { nav.showActionError("delete list", it) }
-                            }
-                        },
-                    )
+                                },
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -281,11 +300,14 @@ fun ListFeedScreen(listId: String, listName: String) {
     val settings by app.settings.state.collectAsStateWithLifecycle()
     val pinned = listId in settings.pinnedListIds
     val nav = LocalNavigator.current
+    val listState = rememberLazyListState()
+    val collapsing = rememberPageHeader(listState)
 
     Scaffold(
         topBar = {
             BloomTopBar(
                 title = listName.ifBlank { "List" },
+                collapsing = collapsing,
                 actions = {
                     IconButton(onClick = {
                         app.settings.togglePinnedList(listId, listName)
@@ -300,15 +322,18 @@ fun ListFeedScreen(listId: String, listName: String) {
                 },
             )
         },
+        modifier = Modifier.collapsingHeader(collapsing),
     ) { pad ->
         TweetListView(
             controller = controller,
+            listState = listState,
             modifier = Modifier.padding(pad),
             emptyMessage = "No posts in this List yet.",
         )
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun CommunitiesScreen() {
     val nav = LocalNavigator.current
@@ -316,46 +341,63 @@ fun CommunitiesScreen() {
     val scope = rememberCoroutineScope()
     var communities by remember { mutableStateOf<List<XCommunity>>(emptyList()) }
     var loading by remember { mutableStateOf(true) }
+    var refreshing by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<Throwable?>(null) }
 
-    fun load() {
+    fun load(isRefresh: Boolean = false) {
         scope.launch {
-            loading = true
+            if (isRefresh) refreshing = true else loading = communities.isEmpty()
             error = null
             runCatching { app.repository.myCommunities() }
                 .onSuccess { communities = it }
                 .onFailure { error = it }
             loading = false
+            refreshing = false
         }
     }
 
     LaunchedEffect(Unit) { load() }
 
-    Scaffold(topBar = { BloomTopBar("Communities") }) { pad ->
-        when {
-            loading -> Box(Modifier.fillMaxSize().padding(pad), contentAlignment = Alignment.Center) {
-                CircularProgressIndicator()
-            }
-            error != null -> ErrorView(error, Modifier.padding(pad), onRetry = ::load)
-            communities.isEmpty() -> Box(Modifier.fillMaxSize().padding(pad), contentAlignment = Alignment.Center) {
-                Text("No X Communities joined yet.", color = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
-            else -> LazyColumn(
-                contentPadding = PaddingValues(14.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
-                modifier = Modifier.fillMaxSize().padding(pad),
-            ) {
-                items(communities, key = { it.id }) { community ->
-                    val pinned = community.id in settings.pinnedCommunityIds
-                    XCommunityCard(
-                        community = community,
-                        pinned = pinned,
-                        onOpen = { nav.openCommunity(community.id, community.name) },
-                        onTogglePin = {
-                            app.settings.togglePinnedCommunity(community.id, community.name)
-                            nav.showSnackbar(if (pinned) "Unpinned from Home" else "Pinned ${community.name} to Home")
-                        },
-                    )
+    val listState = rememberLazyListState()
+    val collapsing = rememberPageHeader(listState)
+
+    Scaffold(
+        topBar = { BloomTopBar("Communities", collapsing = collapsing) },
+        modifier = Modifier.collapsingHeader(collapsing),
+    ) { pad ->
+        PullToRefreshBox(
+            isRefreshing = refreshing,
+            onRefresh = { load(isRefresh = true) },
+            modifier = Modifier.fillMaxSize().padding(pad),
+        ) {
+            when {
+                loading -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    CircularProgressIndicator()
+                }
+                error != null && communities.isEmpty() -> ErrorView(error, onRetry = { load() })
+                communities.isEmpty() -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    Text("No X Communities joined yet.", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                else -> LazyColumn(
+                    state = listState,
+                    contentPadding = PaddingValues(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier.fillMaxSize(),
+                ) {
+                    items(communities, key = { it.id }) { community ->
+                        val pinned = community.id in settings.pinnedCommunityIds
+                        Box(Modifier.animateItem()) {
+                            XCommunityCard(
+                                community = community,
+                                pinned = pinned,
+                                onOpen = { nav.openCommunity(community.id, community.name) },
+                                onTogglePin = {
+                                    app.settings.togglePinnedCommunity(community.id, community.name)
+                                    nav.showSnackbar(if (pinned) "Unpinned from Home" else "Pinned ${community.name} to Home")
+                                },
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -432,8 +474,17 @@ fun CommunityFeedScreen(communityId: String, communityName: String) {
             }
     }
 
+    val listState = rememberLazyListState()
+    val collapsing = rememberPageHeader(listState)
+
     Scaffold(
-        topBar = { BloomTopBar(detail?.name?.ifBlank { communityName } ?: communityName.ifBlank { "Community" }) },
+        topBar = {
+            BloomTopBar(
+                detail?.name?.ifBlank { communityName } ?: communityName.ifBlank { "Community" },
+                collapsing = collapsing,
+            )
+        },
+        modifier = Modifier.collapsingHeader(collapsing),
         floatingActionButton = {
             FloatingActionButton(
                 onClick = { nav.openComposer(communityId = communityId, communityName = detail?.name ?: communityName) },
@@ -445,6 +496,7 @@ fun CommunityFeedScreen(communityId: String, communityName: String) {
     ) { pad ->
         TweetListView(
             controller = controller,
+            listState = listState,
             modifier = Modifier.padding(pad),
             emptyMessage = "No posts in this Community yet.",
             header = detail?.let { c ->

@@ -730,8 +730,11 @@ private fun ConnectedReplyRow(
                                         val target = !tweet.viewerState.liked
                                         app.tweetOverrides.setLiked(tweet, target)
                                         scope.launch {
-                                            runCatching { app.repository.setLike(tweet.id, target) }
-                                                .onFailure { app.tweetOverrides.setLiked(tweet, !target) }
+                                            runCatching { app.repository.setLike(tweet.id, target).getOrThrow() }
+                                                .onFailure {
+                                                    app.tweetOverrides.setLiked(tweet, !target)
+                                                    nav.showActionError(if (target) "like reply" else "unlike reply", it)
+                                                }
                                         }
                                     },
                                 )
@@ -743,8 +746,11 @@ private fun ConnectedReplyRow(
                                         val target = !tweet.viewerState.reposted
                                         app.tweetOverrides.setReposted(tweet, target)
                                         scope.launch {
-                                            runCatching { app.repository.setRepost(tweet.id, target) }
-                                                .onFailure { app.tweetOverrides.setReposted(tweet, !target) }
+                                            runCatching { app.repository.setRepost(tweet.id, target).getOrThrow() }
+                                                .onFailure {
+                                                    app.tweetOverrides.setReposted(tweet, !target)
+                                                    nav.showActionError("repost reply", it)
+                                                }
                                         }
                                     },
                                 )
@@ -756,8 +762,11 @@ private fun ConnectedReplyRow(
                                         val target = !tweet.viewerState.bookmarked
                                         app.tweetOverrides.setBookmarked(tweet, target)
                                         scope.launch {
-                                            runCatching { app.repository.setBookmark(tweet.id, target) }
-                                                .onFailure { app.tweetOverrides.setBookmarked(tweet, !target) }
+                                            runCatching { app.repository.setBookmark(tweet.id, target).getOrThrow() }
+                                                .onFailure {
+                                                    app.tweetOverrides.setBookmarked(tweet, !target)
+                                                    nav.showActionError("bookmark reply", it)
+                                                }
                                         }
                                     },
                                 )
@@ -797,7 +806,13 @@ private fun ConnectedReplyRow(
             onTrigger = {
                 val target = !tweet.viewerState.liked
                 app.tweetOverrides.setLiked(tweet, target)
-                scope.launch { runCatching { app.repository.setLike(tweet.id, target) } }
+                scope.launch {
+                    runCatching { app.repository.setLike(tweet.id, target).getOrThrow() }
+                        .onFailure {
+                            app.tweetOverrides.setLiked(tweet, !target)
+                            nav.showActionError(if (target) "like reply" else "unlike reply", it)
+                        }
+                }
             },
         )
         SwipeAction.REPOST -> SwipeSpec(
@@ -806,7 +821,13 @@ private fun ConnectedReplyRow(
             onTrigger = {
                 val target = !tweet.viewerState.reposted
                 app.tweetOverrides.setReposted(tweet, target)
-                scope.launch { runCatching { app.repository.setRepost(tweet.id, target) } }
+                scope.launch {
+                    runCatching { app.repository.setRepost(tweet.id, target).getOrThrow() }
+                        .onFailure {
+                            app.tweetOverrides.setReposted(tweet, !target)
+                            nav.showActionError("repost reply", it)
+                        }
+                }
             },
         )
         SwipeAction.BOOKMARK -> SwipeSpec(
@@ -815,7 +836,13 @@ private fun ConnectedReplyRow(
             onTrigger = {
                 val target = !tweet.viewerState.bookmarked
                 app.tweetOverrides.setBookmarked(tweet, target)
-                scope.launch { runCatching { app.repository.setBookmark(tweet.id, target) } }
+                scope.launch {
+                    runCatching { app.repository.setBookmark(tweet.id, target).getOrThrow() }
+                        .onFailure {
+                            app.tweetOverrides.setBookmarked(tweet, !target)
+                            nav.showActionError("bookmark reply", it)
+                        }
+                }
             },
         )
         SwipeAction.REPLY -> SwipeSpec(

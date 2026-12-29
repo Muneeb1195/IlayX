@@ -14,10 +14,12 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.List
 import androidx.compose.material.icons.automirrored.rounded.Logout
+import androidx.compose.material.icons.outlined.VideoLibrary
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Bookmark
 import androidx.compose.material.icons.rounded.Drafts
@@ -38,6 +40,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -52,7 +55,10 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.bennybar.luli_for_reddit.app
 import com.bennybar.luli_for_reddit.auth.SessionState
 import com.bennybar.luli_for_reddit.core.XConstants
+import com.bennybar.luli_for_reddit.feature.feed.CollapsingTitleBar
 import com.bennybar.luli_for_reddit.feature.feed.XAvatar
+import com.bennybar.luli_for_reddit.feature.feed.collapsingHeader
+import com.bennybar.luli_for_reddit.feature.feed.rememberCollapsingTitle
 import com.bennybar.luli_for_reddit.model.XUser
 import com.bennybar.luli_for_reddit.nav.LocalNavigator
 import com.bennybar.luli_for_reddit.nav.Route
@@ -67,12 +73,31 @@ fun AccountTab(bottomBarSpace: Dp) {
     val accountsTick by app.session.accountsVersion.collectAsStateWithLifecycle()
     val accounts = remember(accountsTick) { app.session.savedAccounts() }
     val loggedIn = (sessionState as? SessionState.LoggedIn)?.session
+    val listState = rememberLazyListState()
+    val collapsing = rememberCollapsingTitle {
+        listState.firstVisibleItemIndex == 0 && listState.firstVisibleItemScrollOffset == 0
+    }
+    val scrollToTop = LocalScrollToTop.current
+    LaunchedEffect(scrollToTop) {
+        scrollToTop?.collect { tab ->
+            if (tab == 3) listState.animateScrollToItem(0)
+        }
+    }
 
-    LazyColumn(
-        contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 10.dp, bottom = bottomBarSpace + 18.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
-        modifier = Modifier.fillMaxSize().statusBarsPadding(),
-    ) {
+    Column(Modifier.fillMaxSize().collapsingHeader(collapsing)) {
+        CollapsingTitleBar(
+            state = collapsing,
+            title = "Profile",
+            hasNavigation = LocalSideBar.current != null,
+            navigation = { if (LocalSideBar.current != null) SideBarButton() },
+            actions = {},
+        )
+        LazyColumn(
+            state = listState,
+            contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 6.dp, bottom = bottomBarSpace + 18.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+            modifier = Modifier.fillMaxSize(),
+        ) {
         item(key = "account_card") {
             Surface(
                 shape = RoundedCornerShape(26.dp),
@@ -186,7 +211,7 @@ fun AccountTab(bottomBarSpace: Dp) {
                     AccountMenuRow("Communities", Icons.Rounded.Groups, "menu_communities") { nav.push(Route.Communities) }
                     AccountMenuRow("Daily Digest", Icons.Rounded.Newspaper, "menu_digest") { nav.push(Route.Digest) }
                     AccountMenuRow("AI Summaries", Icons.Rounded.AutoAwesome, "menu_summaries") { nav.push(Route.Summaries) }
-                    AccountMenuRow("Browse Media", Icons.Rounded.Newspaper, "menu_media_browser") { nav.push(Route.MediaBrowser("home_mix")) }
+                    AccountMenuRow("Browse Media", Icons.Outlined.VideoLibrary, "menu_media_browser") { nav.push(Route.MediaBrowser("ilay_mix")) }
                     AccountMenuRow("Saved Offline", Icons.Rounded.OfflinePin, "menu_offline") { nav.push(Route.Offline) }
                     AccountMenuRow("Reading History", Icons.Rounded.History, "menu_history") { nav.push(Route.History) }
                     AccountMenuRow("Drafts", Icons.Rounded.Drafts, "menu_drafts") { nav.push(Route.Drafts) }
@@ -207,6 +232,7 @@ fun AccountTab(bottomBarSpace: Dp) {
                     }
                 }
             }
+        }
         }
     }
 }

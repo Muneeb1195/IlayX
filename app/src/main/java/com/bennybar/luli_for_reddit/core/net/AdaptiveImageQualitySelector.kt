@@ -44,11 +44,34 @@ object AdaptiveImageQualitySelector {
         val base = rawUrl.substringBefore('?')
         val ext = base.substringAfterLast('.', "jpg").lowercase()
             .takeIf { it in setOf("jpg", "jpeg", "png", "webp") } ?: "jpg"
-        return if (rawUrl.contains("format=")) {
-            rawUrl.replace(Regex("""name=[^&]+"""), "name=$targetName")
-        } else {
-            "$base?format=$ext&name=$targetName"
+        return when {
+            rawUrl.contains("name=") -> rawUrl.replace(Regex("""name=[^&]+"""), "name=$targetName")
+            rawUrl.contains("format=") -> "$rawUrl&name=$targetName"
+            else -> "$base?format=$ext&name=$targetName"
         }
+    }
+
+    /** Returns the highest original-resolution URL for a Twitter media image, or [rawUrl] if unchanged. */
+    fun fullResolutionUrl(rawUrl: String): String {
+        if (rawUrl.isBlank()) return rawUrl
+        if (rawUrl.contains("pbs.twimg.com/media/")) {
+            return selectImageUrl(rawUrl, Usage.FULLSCREEN, dataSaver = false)
+        }
+        return rawUrl
+    }
+
+    /** True when [url] is a Twitter media photo served below original (`name=orig`) resolution. */
+    fun canUpgradeToFullRes(url: String): Boolean {
+        if (url.isBlank() || !url.contains("pbs.twimg.com/media/")) return false
+        return fullResolutionUrl(url) != url
+    }
+
+    /** True when a higher-resolution progressive MP4 variant is available for an active video stream. */
+    fun canUpgradeVideo(currentUrl: String, fullResUrl: String?): Boolean {
+        val target = fullResUrl?.trim().orEmpty()
+        if (target.isBlank() || target == currentUrl.trim()) return false
+        if (".m3u8" in target) return false
+        return true
     }
 
     /**

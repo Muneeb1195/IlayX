@@ -1,5 +1,6 @@
 package com.bennybar.luli_for_reddit.feature.home
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -14,9 +15,9 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -54,6 +55,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -74,12 +76,12 @@ import com.bennybar.luli_for_reddit.nav.LocalNavigator
 import com.bennybar.luli_for_reddit.nav.Route
 import kotlinx.coroutines.launch
 
-private sealed class HomeFeedChoice(val label: String, val tag: String) {
-    data object IlayMix : HomeFeedChoice("Ilay Mix", "feed_tab_ilay_mix")
-    data object ForYou : HomeFeedChoice("For You", "feed_tab_for_you")
-    data object Following : HomeFeedChoice("Following", "feed_tab_following")
-    data class PinnedList(val id: String, val name: String) : HomeFeedChoice(name, "feed_tab_list_$id")
-    data class PinnedCommunity(val id: String, val name: String) : HomeFeedChoice(name, "feed_tab_comm_$id")
+private sealed class HomeFeedChoice(val label: String, val tag: String, val feedKey: String) {
+    data object IlayMix : HomeFeedChoice("Ilay Mix", "feed_tab_ilay_mix", "ilay_mix")
+    data object ForYou : HomeFeedChoice("For You", "feed_tab_for_you", "for_you")
+    data object Following : HomeFeedChoice("Following", "feed_tab_following", "following")
+    data class PinnedList(val id: String, val name: String) : HomeFeedChoice(name, "feed_tab_list_$id", "list:$id")
+    data class PinnedCommunity(val id: String, val name: String) : HomeFeedChoice(name, "feed_tab_comm_$id", "community:$id")
 }
 
 /**
@@ -126,15 +128,21 @@ fun FrontpageTab(bottomBarSpace: Dp) {
             is HomeFeedChoice.PinnedCommunity -> app.feed.communityFeed(active.id)
         }
     }
-    val listState = rememberLazyListState()
+    val listStates = remember { mutableMapOf<String, LazyListState>() }
+    val listState = listStates.getOrPut(active.feedKey) { LazyListState() }
+    val activeListState by rememberUpdatedState(listState)
     val collapsing = rememberCollapsingTitle {
-        listState.firstVisibleItemIndex == 0 && listState.firstVisibleItemScrollOffset == 0
+        activeListState.firstVisibleItemIndex == 0 && activeListState.firstVisibleItemScrollOffset == 0
     }
 
     LaunchedEffect(scrollToTop) {
         scrollToTop?.collect { tab ->
-            if (tab == 0) listState.animateScrollToItem(0)
+            if (tab == 0) activeListState.animateScrollToItem(0)
         }
+    }
+
+    BackHandler(enabled = settings.backScrollsToTop && !settings.backLeavesApp && listState.firstVisibleItemIndex > 0) {
+        scope.launch { listState.animateScrollToItem(0) }
     }
 
     val hasDrawer = LocalSideBar.current != null
@@ -150,7 +158,7 @@ fun FrontpageTab(bottomBarSpace: Dp) {
                     IconButton(onClick = { nav.openSearch() }, modifier = Modifier.testTag("home_search_button")) {
                         Icon(Icons.Rounded.Search, "Search X")
                     }
-                    IconButton(onClick = { showHomeQuickMenu(nav) }, modifier = Modifier.testTag("home_menu_button")) {
+                    IconButton(onClick = { showHomeQuickMenu(nav, active.feedKey) }, modifier = Modifier.testTag("home_menu_button")) {
                         Icon(Icons.Rounded.MoreVert, "Quick menu")
                     }
                 },
@@ -198,7 +206,7 @@ fun FrontpageTab(bottomBarSpace: Dp) {
                     app.settings.setHideReadPosts(next)
                     nav.showSnackbar(if (next) "Hiding read posts" else "Showing all posts")
                 },
-                onBrowseMedia = { nav.push(Route.MediaBrowser("home_mix")) },
+                onBrowseMedia = { nav.push(Route.MediaBrowser(active.feedKey)) },
                 modifier = Modifier
                     .align(Alignment.BottomEnd)
                     .navigationBarsPadding()
@@ -210,7 +218,7 @@ fun FrontpageTab(bottomBarSpace: Dp) {
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
-private fun showHomeQuickMenu(nav: com.bennybar.luli_for_reddit.nav.AppNavigator) {
+private fun showHomeQuickMenu(nav: com.bennybar.luli_for_reddit.nav.AppNavigator, feedKey: String) {
     app.scope.launch {
         Overlays.show<Unit> { done ->
             val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -283,7 +291,7 @@ private fun showHomeQuickMenu(nav: com.bennybar.luli_for_reddit.nav.AppNavigator
                     MenuGroup {
                         item("Browse media", Icons.Outlined.VideoLibrary) {
                             close()
-                            nav.push(Route.MediaBrowser("home_mix"))
+                            nav.push(Route.MediaBrowser(feedKey))
                         }
                         item("Autoplay media", Icons.Outlined.PlayCircleOutline, trailing = {
                             Switch(checked = s.autoplayMedia, onCheckedChange = null)

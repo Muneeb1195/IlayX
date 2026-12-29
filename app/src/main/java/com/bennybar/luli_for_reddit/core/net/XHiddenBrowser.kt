@@ -34,13 +34,14 @@ data class XDomSnapshot(
     val ondemandUrl: String,
 )
 
-/** Live GraphQL operation hash + optional features, fieldToggles & HTTP method captured from real `x.com` traffic. */
+/** Live GraphQL operation hash + optional features, fieldToggles, boolean variable flags & HTTP method captured from real `x.com` traffic. */
 data class CapturedXOperation(
     val operationName: String,
     val queryId: String,
     val featuresJson: String? = null,
     val httpMethod: String? = null,
     val fieldTogglesJson: String? = null,
+    val variableFlagsJson: String? = null,
 )
 
 /**
@@ -191,6 +192,14 @@ class XHiddenBrowser(private val appContext: Context) {
                         view.onResume()
                         paused = false
                     }
+                    // Clear any previously captured response for this op so we never return another user's cached payload.
+                    val safeOp = operationName.replace(Regex("[^A-Za-z0-9_]"), "")
+                    runCatching {
+                        view.evaluateJavascript(
+                            "(function(){try{if(window.__ilayCaptured){delete window.__ilayCaptured['$safeOp'];}}catch(e){}})();",
+                            null,
+                        )
+                    }
                     view.webViewClient = buildClient(
                         onStarted = { injectResponseHook(it) },
                         onFinished = {
@@ -275,6 +284,7 @@ class XHiddenBrowser(private val appContext: Context) {
                 val opName = match.groupValues[2]
                 val features = extractQueryParam(url, "features")
                 val fieldToggles = extractQueryParam(url, "fieldToggles")
+                val variableFlags = extractBooleanVariableFlags(extractQueryParam(url, "variables"))
                 val method = request.method?.uppercase()
                 if (queryId.isNotBlank() && opName.isNotBlank()) {
                     capturedOps[opName] = CapturedXOperation(
@@ -283,6 +293,7 @@ class XHiddenBrowser(private val appContext: Context) {
                         featuresJson = features,
                         httpMethod = method,
                         fieldTogglesJson = fieldToggles,
+                        variableFlagsJson = variableFlags,
                     )
                 }
             }
@@ -404,6 +415,22 @@ class XHiddenBrowser(private val appContext: Context) {
             }
         }
         return null
+    }
+
+    /** Extracts only boolean schema flags (e.g. withCommunity, withVoice, withV2Timeline) from a live variables JSON. */
+    private fun extractBooleanVariableFlags(variablesJson: String?): String? {
+        if (variablesJson.isNullOrBlank()) return null
+        val obj = runCatching { JSONObject(variablesJson) }.getOrNull() ?: return null
+        val out = JSONObject()
+        val keys = obj.keys()
+        while (keys.hasNext()) {
+            val k = keys.next()
+            val v = obj.opt(k)
+            if (v is Boolean && k != "includePromotedContent") {
+                out.put(k, v)
+            }
+        }
+        return if (out.length() > 0) out.toString() else null
     }
 
     companion object {

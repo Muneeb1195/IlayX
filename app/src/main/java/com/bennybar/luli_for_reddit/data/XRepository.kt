@@ -56,6 +56,11 @@ class XRepository(
         trendsCache.clear()
     }
 
+    suspend fun clearAllDiskCaches() {
+        clearCaches()
+        diskCache.clear()
+    }
+
     // =========================================================================
     // Home Timelines
     // =========================================================================
@@ -169,40 +174,84 @@ class XRepository(
         handle: String? = null,
     ): Result<TimelinePage> {
         val acct = runCatching { requireAccount() }.getOrElse { return Result.failure(it) }
+        val lowerTab = tab.lowercase()
         // X made Likes private to the account owner; never send doomed Likes requests for other users.
-        if (tab.equals("likes", ignoreCase = true) && userId != acct.userId) {
+        if (lowerTab == "likes" && userId != acct.userId) {
             return Result.success(TimelinePage(emptyList()))
         }
-        val op = when (tab.lowercase()) {
+
+        val fallbackQuery = handle?.let { buildProfileFallbackQuery(it, lowerTab) }
+        // If paginating from a REST fallback page, stay on REST directly (zero GraphQL cursor mismatch).
+        if (cursor != null && cursor.startsWith(REST_SEARCH_CURSOR_PREFIX) && !fallbackQuery.isNullOrBlank()) {
+            val rawCursor = cursor.removePrefix(REST_SEARCH_CURSOR_PREFIX)
+            return fetchAdaptiveSearchTweets(acct, fallbackQuery, SearchTab.LATEST, rawCursor)
+        }
+
+        val op = when (lowerTab) {
             "replies" -> "UserTweetsAndReplies"
             "media" -> "UserMedia"
             "likes" -> "Likes"
             "highlights" -> "UserHighlightsTweets"
             else -> "UserTweets"
         }
-        val primary = client.fetchUserTimeline(acct, userId, op, cursor, handle = handle).mapCatching { raw ->
+
+        val hasFastFallback = !fallbackQuery.isNullOrBlank() && cursor.isNullOrBlank()
+        val primary = client.fetchUserTimeline(
+            account = acct,
+            userId = userId,
+            operationName = op,
+            cursor = cursor,
+            handle = handle,
+            useFastClient = hasFastFallback,
+            allowBrowserHeal = !hasFastFallback,
+        ).mapCatching { raw ->
             withContext(Dispatchers.Default) { XGraphqlParser.parseTimelinePage(raw) }
         }
+
         val primaryTweets = primary.getOrNull()?.tweets
-        if (tab.equals("replies", ignoreCase = true) && cursor.isNullOrBlank() && !handle.isNullOrBlank() &&
-            (primary.isFailure || primaryTweets.isNullOrEmpty())
-        ) {
-            val pageUrl = com.bennybar.luli_for_reddit.core.net.XClient.profileTabUrl(handle, "UserTweetsAndReplies")
-            val browser = client.fetchOperationViaBrowserFallback(acct, "UserTweetsAndReplies", pageUrl).mapCatching { raw ->
-                withContext(Dispatchers.Default) { XGraphqlParser.parseTimelinePage(raw) }
-            }
-            if (browser.isSuccess && !browser.getOrNull()?.tweets.isNullOrEmpty()) return browser
+        if (hasFastFallback && (primary.isFailure || primaryTweets.isNullOrEmpty())) {
+            // Heal GraphQL endpoint hash + live variable schema asynchronously without blocking the UI.
+            val hintUrl = handle?.let { com.bennybar.luli_for_reddit.core.net.XClient.profileTabUrl(it, op) }
+            client.registry.scheduleTargetedRefresh(
+                operationName = op,
+                cookieHeader = acct.cookieHeader,
+                contextHint = hintUrl,
+                allowBrowserHeal = true,
+            )
+            // Serve results immediately via fast first-party X REST search (~250ms).
+            val rest = fetchAdaptiveSearchTweets(acct, fallbackQuery!!, SearchTab.LATEST, cursor = null)
+            if (rest.isSuccess && !rest.getOrNull()?.tweets.isNullOrEmpty()) return rest
+            return if (primary.isSuccess) primary else if (rest.isSuccess) rest else primary
         }
         return primary
     }
 
     suspend fun loadBookmarks(cursor: String? = null, forceRefresh: Boolean = false): Result<TimelinePage> {
         val acct = runCatching { requireAccount() }.getOrElse { return Result.failure(it) }
-        val key = "bookmarks_${acct.userId}_${cursor.orEmpty()}"
+        val key = bookmarksCacheKey(acct.userId, cursor)
         if (!forceRefresh && cursor.isNullOrBlank()) timelineCache.get(key)?.let { return Result.success(it) }
-        return client.fetchBookmarks(acct, cursor).mapCatching { raw ->
+        val res = client.fetchBookmarks(acct, cursor).mapCatching { raw ->
             withContext(Dispatchers.Default) { XGraphqlParser.parseTimelinePage(raw) }
-        }.onSuccess { if (cursor.isNullOrBlank()) timelineCache.put(key, it) }
+        }
+        return res.onSuccess { page ->
+            if (cursor.isNullOrBlank()) {
+                if (page.tweets.isNotEmpty()) timelineCache.put(key, page)
+                diskCache.write(key, AppJson.encodeToString(page))
+            }
+        }.recoverCatching { err ->
+            if (cursor.isNullOrBlank()) {
+                readCachedBookmarks()?.let { return@recoverCatching it }
+            }
+            throw err
+        }
+    }
+
+    suspend fun readCachedBookmarks(): TimelinePage? {
+        val acct = session.account ?: return null
+        val key = bookmarksCacheKey(acct.userId, cursor = null)
+        timelineCache.get(key)?.let { return it }
+        val elem = diskCache.read(key, maxAgeMillis = BOOKMARKS_DISK_TTL_MS) ?: return null
+        return runCatching { AppJson.decodeFromJsonElement(TimelinePage.serializer(), elem) }.getOrNull()
     }
 
     // =========================================================================
@@ -220,43 +269,71 @@ class XRepository(
 
     suspend fun searchTweets(query: String, tab: SearchTab, cursor: String? = null): Result<TimelinePage> {
         val acct = runCatching { requireAccount() }.getOrElse { return Result.failure(it) }
-        val primary = client.searchTimeline(acct, query, tab.product, cursor).mapCatching { raw ->
-            withContext(Dispatchers.Default) { XGraphqlParser.parseTimelinePage(raw) }
+
+        // If paginating from a REST adaptive.json page, stay on REST directly (no GraphQL mismatch).
+        if (cursor != null && cursor.startsWith(REST_SEARCH_CURSOR_PREFIX)) {
+            val rawCursor = cursor.removePrefix(REST_SEARCH_CURSOR_PREFIX)
+            return fetchAdaptiveSearchTweets(acct, query, tab, rawCursor)
         }
-        val primaryTweets = primary.getOrNull()?.tweets
-        if (primary.isSuccess && (!primaryTweets.isNullOrEmpty() || !cursor.isNullOrBlank())) return primary
-        // First-party headless WebView capture for SearchTimeline on page 1 when OkHttp fails or returns empty
-        if (cursor.isNullOrBlank()) {
-            val encoded = java.net.URLEncoder.encode(query, "UTF-8")
-            val filterParam = when (tab) {
-                SearchTab.LATEST -> "&f=live"
-                SearchTab.MEDIA -> "&f=media"
-                else -> ""
-            }
-            val searchUrl = "https://x.com/search?q=$encoded&src=typed_query$filterParam"
-            val browser = client.fetchOperationViaBrowserFallback(acct, "SearchTimeline", searchUrl).mapCatching { raw ->
+
+        // Fast path: when SearchTimeline is already verified (or paginating a GraphQL cursor),
+        // try fast non-blocking GraphQL (zero WebView stall) and fall back immediately to REST.
+        val preferGraphql = !cursor.isNullOrBlank() || client.registry.isOperationVerified("SearchTimeline")
+        if (preferGraphql) {
+            val gql = client.searchTimeline(acct, query, tab.product, cursor, allowBrowserHeal = false).mapCatching { raw ->
                 withContext(Dispatchers.Default) { XGraphqlParser.parseTimelinePage(raw) }
             }
-            if (browser.isSuccess && !browser.getOrNull()?.tweets.isNullOrEmpty()) return browser
+            val gqlTweets = gql.getOrNull()?.tweets
+            if (gql.isSuccess && (!gqlTweets.isNullOrEmpty() || !cursor.isNullOrBlank())) return gql
+            val rest = fetchAdaptiveSearchTweets(acct, query, tab, cursor)
+            return if (rest.isSuccess && !rest.getOrNull()?.tweets.isNullOrEmpty()) rest
+            else if (gql.isSuccess) gql
+            else rest
         }
-        // First-party fallback: REST v2 adaptive search when GraphQL fails or returns empty on page 1
-        val fallback = client.searchAdaptiveFallback(acct, query, tab.product, cursor).mapCatching { raw ->
-            withContext(Dispatchers.Default) { XGraphqlParser.parseAdaptiveSearch(raw).first }
+
+        // SearchTimeline not verified yet: hit fast REST adaptive.json immediately (~250ms) and
+        // refresh the GraphQL hash asynchronously in the background without blocking Search UI.
+        client.registry.scheduleTargetedRefresh("SearchTimeline", acct.cookieHeader)
+        val rest = fetchAdaptiveSearchTweets(acct, query, tab, cursor)
+        if (rest.isSuccess && !rest.getOrNull()?.tweets.isNullOrEmpty()) return rest
+
+        // Fallback to fast non-blocking GraphQL if REST was empty or failed.
+        val gql = client.searchTimeline(acct, query, tab.product, cursor, allowBrowserHeal = false).mapCatching { raw ->
+            withContext(Dispatchers.Default) { XGraphqlParser.parseTimelinePage(raw) }
         }
-        return if (fallback.isSuccess && !fallback.getOrNull()?.tweets.isNullOrEmpty()) fallback
-        else if (primary.isSuccess) primary
-        else fallback
+        return if (gql.isSuccess && !gql.getOrNull()?.tweets.isNullOrEmpty()) gql
+        else if (rest.isSuccess) rest
+        else gql
+    }
+
+    private suspend fun fetchAdaptiveSearchTweets(
+        acct: XAccountSession,
+        query: String,
+        tab: SearchTab,
+        cursor: String?,
+    ): Result<TimelinePage> = client.searchAdaptiveFallback(acct, query, tab.product, cursor).mapCatching { raw ->
+        val page = withContext(Dispatchers.Default) { XGraphqlParser.parseAdaptiveSearch(raw).first }
+        page.copy(bottomCursor = page.bottomCursor?.takeIf { it.isNotBlank() }?.let { "$REST_SEARCH_CURSOR_PREFIX$it" })
     }
 
     suspend fun searchUsers(query: String, cursor: String? = null): Result<List<XUser>> {
         val acct = runCatching { requireAccount() }.getOrElse { return Result.failure(it) }
-        val primary = client.searchTimeline(acct, query, "People", cursor).mapCatching { raw ->
-            withContext(Dispatchers.Default) { XGraphqlParser.parseUsersTimeline(raw) }
+        if (client.registry.isOperationVerified("SearchTimeline")) {
+            val primary = client.searchTimeline(acct, query, "People", cursor, allowBrowserHeal = false).mapCatching { raw ->
+                withContext(Dispatchers.Default) { XGraphqlParser.parseUsersTimeline(raw) }
+            }
+            if (primary.isSuccess && primary.getOrNull().orEmpty().isNotEmpty()) return primary
+        } else {
+            client.registry.scheduleTargetedRefresh("SearchTimeline", acct.cookieHeader)
         }
-        if (primary.isSuccess && primary.getOrNull().orEmpty().isNotEmpty()) return primary
-        return client.searchAdaptiveFallback(acct, query, "People", cursor).mapCatching { raw ->
+        val rest = client.searchAdaptiveFallback(acct, query, "People", cursor).mapCatching { raw ->
             withContext(Dispatchers.Default) { XGraphqlParser.parseAdaptiveSearch(raw).second }
         }
+        if (rest.isSuccess && rest.getOrNull().orEmpty().isNotEmpty()) return rest
+        val typeahead = client.fetchTypeahead(acct, query).mapCatching { raw ->
+            withContext(Dispatchers.Default) { XGraphqlParser.parseTypeahead(raw).users }
+        }
+        return if (typeahead.isSuccess && typeahead.getOrNull().orEmpty().isNotEmpty()) typeahead else rest
     }
 
     suspend fun fetchSearchSuggestions(query: String): Result<UniversalSearchSuggestions> {
@@ -282,10 +359,20 @@ class XRepository(
         }
     }
 
-    suspend fun loadListTimeline(listId: String, cursor: String? = null): Result<TimelinePage> {
+    suspend fun loadListTimeline(
+        listId: String,
+        cursor: String? = null,
+        forceRefresh: Boolean = false,
+    ): Result<TimelinePage> {
         val acct = runCatching { requireAccount() }.getOrElse { return Result.failure(it) }
+        val key = "list_${acct.userId}_${listId}_${cursor.orEmpty()}"
+        if (!forceRefresh && cursor.isNullOrBlank()) {
+            timelineCache.get(key)?.let { return Result.success(it) }
+        }
         return client.fetchListTweets(acct, listId, cursor).mapCatching { raw ->
             withContext(Dispatchers.Default) { XGraphqlParser.parseTimelinePage(raw) }
+        }.onSuccess { page ->
+            if (cursor.isNullOrBlank() && page.tweets.isNotEmpty()) timelineCache.put(key, page)
         }
     }
 
@@ -322,10 +409,17 @@ class XRepository(
         communityId: String,
         rankingMode: String = "Recency",
         cursor: String? = null,
+        forceRefresh: Boolean = false,
     ): Result<TimelinePage> {
         val acct = runCatching { requireAccount() }.getOrElse { return Result.failure(it) }
+        val key = "comm_${acct.userId}_${communityId}_${rankingMode}_${cursor.orEmpty()}"
+        if (!forceRefresh && cursor.isNullOrBlank()) {
+            timelineCache.get(key)?.let { return Result.success(it) }
+        }
         return client.fetchCommunityTweets(acct, communityId, rankingMode, cursor).mapCatching { raw ->
             withContext(Dispatchers.Default) { XGraphqlParser.parseTimelinePage(raw) }
+        }.onSuccess { page ->
+            if (cursor.isNullOrBlank() && page.tweets.isNotEmpty()) timelineCache.put(key, page)
         }
     }
 
@@ -385,7 +479,22 @@ class XRepository(
 
     suspend fun setBookmark(tweetId: String, bookmark: Boolean): Result<Unit> {
         val acct = runCatching { requireAccount() }.getOrElse { return Result.failure(it) }
-        return client.setBookmark(acct, tweetId, bookmark)
+        return client.setBookmark(acct, tweetId, bookmark).onSuccess {
+            val key = bookmarksCacheKey(acct.userId, cursor = null)
+            timelineCache.remove(key)
+            if (!bookmark) {
+                val cached = diskCache.read(key, maxAgeMillis = BOOKMARKS_DISK_TTL_MS)
+                    ?.let { runCatching { AppJson.decodeFromJsonElement(TimelinePage.serializer(), it) }.getOrNull() }
+                if (cached != null) {
+                    val patched = cached.copy(tweets = cached.tweets.filterNot { it.id == tweetId })
+                    diskCache.write(key, AppJson.encodeToString(patched))
+                } else {
+                    diskCache.remove(key)
+                }
+            } else {
+                diskCache.remove(key)
+            }
+        }
     }
 
     suspend fun createTweet(
@@ -510,8 +619,8 @@ class XRepository(
 
     suspend fun myLists(): List<XList> = loadMyLists().getOrThrow()
 
-    suspend fun listTimeline(listId: String, cursor: String? = null): TimelinePage =
-        loadListTimeline(listId, cursor).getOrThrow()
+    suspend fun listTimeline(listId: String, cursor: String? = null, forceRefresh: Boolean = false): TimelinePage =
+        loadListTimeline(listId, cursor, forceRefresh).getOrThrow()
 
     suspend fun myCommunities(): List<XCommunity> = loadCommunities().getOrThrow()
 
@@ -519,7 +628,8 @@ class XRepository(
         communityId: String,
         rankingMode: String = "Recency",
         cursor: String? = null,
-    ): TimelinePage = loadCommunityTimeline(communityId, rankingMode, cursor).getOrThrow()
+        forceRefresh: Boolean = false,
+    ): TimelinePage = loadCommunityTimeline(communityId, rankingMode, cursor, forceRefresh).getOrThrow()
 
     suspend fun notifications(tab: String = "all", cursor: String? = null): List<XNotification> =
         loadNotifications(tab, cursor).getOrThrow().first
@@ -531,5 +641,23 @@ class XRepository(
 
     suspend fun sendDm(conversationId: String, text: String, mediaId: String? = null) {
         sendDmMessage(conversationId, text, mediaId).getOrThrow()
+    }
+
+    companion object {
+        internal const val REST_SEARCH_CURSOR_PREFIX = "rest:"
+        internal const val BOOKMARKS_DISK_TTL_MS = 7L * 24 * 60 * 60 * 1000L
+
+        internal fun bookmarksCacheKey(userId: String, cursor: String?): String =
+            "bookmarks_${userId}_${cursor.orEmpty()}"
+
+        internal fun buildProfileFallbackQuery(handle: String, tab: String): String? {
+            val clean = handle.trim().removePrefix("@")
+            if (clean.isBlank()) return null
+            return when (tab.lowercase()) {
+                "replies" -> "from:$clean filter:replies"
+                "media" -> "from:$clean filter:media"
+                else -> null
+            }
+        }
     }
 }

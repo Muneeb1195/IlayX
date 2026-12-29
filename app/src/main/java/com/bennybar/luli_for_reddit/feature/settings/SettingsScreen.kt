@@ -81,13 +81,19 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import coil3.SingletonImageLoader
 import com.bennybar.luli_for_reddit.app
+import com.bennybar.luli_for_reddit.feature.media.clearVideoCache
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import java.io.File
 import com.bennybar.luli_for_reddit.core.AppIcon
 import com.bennybar.luli_for_reddit.core.Backup
 import com.bennybar.luli_for_reddit.core.XConstants
@@ -505,7 +511,7 @@ fun SettingsScreen() {
                                 ) { idx -> app.settings.setAutoplayMode(AutoplayMode.entries[idx]) }
                                 SettingsSwitchRow(
                                     title = "Loop videos",
-                                    subtitle = "Continuously replay short videos",
+                                    subtitle = "Continuously replay regular videos (GIFs always loop)",
                                     checked = settings.loopVideos,
                                 ) { v -> app.settings.setLoopVideos(v) }
                                 SettingsSwitchRow(
@@ -774,7 +780,81 @@ fun SettingsScreen() {
                             }
                         }
                         item {
-                            SettingsGroup("Backup & Cache") {
+                            val ctx = LocalContext.current
+                            var photoUsedMb by remember { mutableStateOf<Double?>(null) }
+                            var videoUsedMb by remember { mutableStateOf<Double?>(null) }
+                            var cacheTick by remember { mutableStateOf(0) }
+                            LaunchedEffect(cacheTick) {
+                                val (imgBytes, vidBytes) = withContext(Dispatchers.IO) {
+                                    dirSizeBytes(File(ctx.cacheDir, "image_cache")) to dirSizeBytes(File(ctx.cacheDir, "video"))
+                                }
+                                photoUsedMb = imgBytes / (1024.0 * 1024.0)
+                                videoUsedMb = vidBytes / (1024.0 * 1024.0)
+                            }
+                            val photoOptions = listOf(128, 256, 512, 1024)
+                            val videoOptions = listOf(100, 200, 500, 1024)
+                            val photoIdx = photoOptions.indexOf(settings.imageCacheMb).let { if (it >= 0) it else 2 }
+                            val videoIdx = videoOptions.indexOf(settings.videoCacheMb).let { if (it >= 0) it else 1 }
+
+                            SettingsGroup("Storage & Cache") {
+                                PickerDialogRow(
+                                    title = "Photo cache limit",
+                                    valueLabel = buildString {
+                                        photoUsedMb?.let { append("Using %.1f MB of ".format(it)) }
+                                        append(formatCacheCapMb(settings.imageCacheMb))
+                                        append(" (applies on restart)")
+                                    },
+                                    options = photoOptions.map { mb -> formatCacheCapMb(mb) to "" },
+                                    selectedIndex = photoIdx,
+                                ) { idx ->
+                                    app.settings.setImageCacheMb(photoOptions[idx])
+                                    nav.showSnackbar("Photo cache limit set to ${formatCacheCapMb(photoOptions[idx])} (applies on restart)")
+                                }
+                                PickerDialogRow(
+                                    title = "Video cache limit",
+                                    valueLabel = buildString {
+                                        videoUsedMb?.let { append("Using %.1f MB of ".format(it)) }
+                                        append(formatCacheCapMb(settings.videoCacheMb))
+                                        append(" (applies on restart)")
+                                    },
+                                    options = videoOptions.map { mb -> formatCacheCapMb(mb) to "" },
+                                    selectedIndex = videoIdx,
+                                ) { idx ->
+                                    app.settings.setVideoCacheMb(videoOptions[idx])
+                                    nav.showSnackbar("Video cache limit set to ${formatCacheCapMb(videoOptions[idx])} (applies on restart)")
+                                }
+                                SettingsActionRow(
+                                    title = "Clear photo & video cache",
+                                    subtitle = "Free cached images, avatars, and video clips from storage",
+                                    icon = Icons.Rounded.DeleteSweep,
+                                    tag = "settings_clear_media_cache",
+                                ) {
+                                    scope.launch {
+                                        withContext(Dispatchers.IO) {
+                                            val loader = SingletonImageLoader.get(ctx)
+                                            loader.memoryCache?.clear()
+                                            runCatching { loader.diskCache?.clear() }
+                                            runCatching { clearVideoCache(ctx) }
+                                        }
+                                        cacheTick++
+                                        nav.showSnackbar("Photo & video cache cleared")
+                                    }
+                                }
+                                SettingsActionRow(
+                                    title = "Clear feed & bookmarks cache",
+                                    subtitle = "Clear cached timelines, bookmarks, threads, and profiles",
+                                    icon = Icons.Rounded.DeleteSweep,
+                                    tag = "settings_clear_cache",
+                                ) {
+                                    scope.launch {
+                                        app.repository.clearAllDiskCaches()
+                                        nav.showSnackbar("Feed & bookmarks cache cleared")
+                                    }
+                                }
+                            }
+                        }
+                        item {
+                            SettingsGroup("Backup") {
                                 SettingsActionRow(
                                     title = "Export settings backup",
                                     subtitle = "Save preferences & filters to JSON (excludes secrets)",
@@ -787,15 +867,6 @@ fun SettingsScreen() {
                                     icon = Icons.Rounded.Download,
                                     tag = "settings_import_backup",
                                 ) { importBackupLauncher.launch(arrayOf("application/json")) }
-                                SettingsActionRow(
-                                    title = "Clear feed cache",
-                                    subtitle = "Clear cached timelines, threads, and profiles",
-                                    icon = Icons.Rounded.DeleteSweep,
-                                    tag = "settings_clear_cache",
-                                ) {
-                                    app.repository.clearCaches()
-                                    nav.showSnackbar("Feed cache cleared")
-                                }
                             }
                         }
                     }
@@ -1151,3 +1222,16 @@ private fun AiConfigDialog(onDismiss: () -> Unit) {
         },
     )
 }
+
+private fun dirSizeBytes(dir: File): Long {
+    if (!dir.exists()) return 0L
+    var total = 0L
+    dir.walkTopDown().forEach { f ->
+        if (f.isFile) total += f.length()
+    }
+    return total
+}
+
+internal fun formatCacheCapMb(mb: Int): String =
+    if (mb >= 1024 && mb % 1024 == 0) "${mb / 1024} GB" else "$mb MB"
+

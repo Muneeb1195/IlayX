@@ -19,9 +19,11 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.List
 import androidx.compose.material.icons.automirrored.rounded.TrendingUp
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Groups
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Star
@@ -29,9 +31,11 @@ import androidx.compose.material3.AssistChip
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -55,6 +59,7 @@ import com.bennybar.luli_for_reddit.feature.feed.rememberCollapsingTitle
 import com.bennybar.luli_for_reddit.model.TrendItem
 import com.bennybar.luli_for_reddit.nav.LocalNavigator
 import com.bennybar.luli_for_reddit.nav.Route
+import com.bennybar.luli_for_reddit.settings.ExploreSection
 import com.bennybar.luli_for_reddit.ui.ErrorView
 import kotlinx.coroutines.launch
 
@@ -64,8 +69,10 @@ import kotlinx.coroutines.launch
 fun ExploreTab(bottomBarSpace: Dp) {
     val nav = LocalNavigator.current
     val scope = rememberCoroutineScope()
+    val settings by app.settings.state.collectAsStateWithLifecycle()
     val favorites by app.recentProfiles.favorites.collectAsStateWithLifecycle()
     val recents by app.recentProfiles.recents.collectAsStateWithLifecycle()
+    val scrollToTop = LocalScrollToTop.current
 
     var trends by remember { mutableStateOf<List<TrendItem>>(emptyList()) }
     var loading by remember { mutableStateOf(true) }
@@ -90,6 +97,18 @@ fun ExploreTab(bottomBarSpace: Dp) {
     }
 
     LaunchedEffect(Unit) { load() }
+    LaunchedEffect(scrollToTop) {
+        scrollToTop?.collect { tab ->
+            if (tab == 1) listState.animateScrollToItem(0)
+        }
+    }
+
+    val visibleSections = remember(settings.exploreSections, settings.showRecentlyVisited) {
+        settings.exploreSections
+            .filter { it.shown }
+            .map { it.section }
+            .filter { it != ExploreSection.RECENT_PROFILES || settings.showRecentlyVisited }
+    }
 
     Column(Modifier.fillMaxSize().collapsingHeader(collapsing)) {
         CollapsingTitleBar(
@@ -134,86 +153,196 @@ fun ExploreTab(bottomBarSpace: Dp) {
                 verticalArrangement = Arrangement.spacedBy(10.dp),
                 modifier = Modifier.fillMaxSize(),
             ) {
-                // Quick tiles: Lists & Communities
-                item(key = "quick_tiles") {
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        ExploreQuickTile(
-                            title = "Lists",
-                            subtitle = "Curated feeds",
-                            icon = Icons.AutoMirrored.Rounded.List,
-                            modifier = Modifier.weight(1f).testTag("explore_lists_tile"),
-                            onClick = { nav.push(Route.Lists) },
-                        )
-                        ExploreQuickTile(
-                            title = "Communities",
-                            subtitle = "Your groups",
-                            icon = Icons.Rounded.Groups,
-                            modifier = Modifier.weight(1f).testTag("explore_communities_tile"),
-                            onClick = { nav.push(Route.Communities) },
-                        )
-                    }
-                }
-
-                // Favorite & Recent profiles
-                val favHandles = favorites.map { it.handle.lowercase() }.toSet()
-                val profiles = (favorites + recents).map { it.handle }.distinctBy { it.lowercase() }.take(12)
-                if (profiles.isNotEmpty()) {
-                    item(key = "profiles_section") {
-                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Text(
-                                "Accounts",
-                                style = MaterialTheme.typography.titleSmall,
-                                fontWeight = FontWeight.Bold,
-                                modifier = Modifier.padding(top = 4.dp, start = 4.dp),
-                            )
-                            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                items(profiles, key = { it.lowercase() }) { handle ->
-                                    val isFav = handle.lowercase() in favHandles
-                                    AssistChip(
-                                        onClick = { nav.openUser(handle) },
-                                        label = { Text("@$handle") },
-                                        leadingIcon = if (isFav) {
-                                            { Icon(Icons.Rounded.Star, null, Modifier.size(16.dp)) }
-                                        } else null,
+                var i = 0
+                while (i < visibleSections.size) {
+                    val section = visibleSections[i]
+                    val next = visibleSections.getOrNull(i + 1)
+                    // Pair Lists + Communities side-by-side when adjacent for compact Bloom density.
+                    if ((section == ExploreSection.LISTS && next == ExploreSection.COMMUNITIES) ||
+                        (section == ExploreSection.COMMUNITIES && next == ExploreSection.LISTS)
+                    ) {
+                        val firstLists = section == ExploreSection.LISTS
+                        item(key = "quick_tiles_pair") {
+                            Row(Modifier.fillMaxWidth().animateItem(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                if (firstLists) {
+                                    ExploreQuickTile(
+                                        title = "Lists",
+                                        subtitle = "Curated feeds",
+                                        icon = Icons.AutoMirrored.Rounded.List,
+                                        modifier = Modifier.weight(1f).testTag("explore_lists_tile"),
+                                        onClick = { nav.push(Route.Lists) },
+                                    )
+                                    ExploreQuickTile(
+                                        title = "Communities",
+                                        subtitle = "Your groups",
+                                        icon = Icons.Rounded.Groups,
+                                        modifier = Modifier.weight(1f).testTag("explore_communities_tile"),
+                                        onClick = { nav.push(Route.Communities) },
+                                    )
+                                } else {
+                                    ExploreQuickTile(
+                                        title = "Communities",
+                                        subtitle = "Your groups",
+                                        icon = Icons.Rounded.Groups,
+                                        modifier = Modifier.weight(1f).testTag("explore_communities_tile"),
+                                        onClick = { nav.push(Route.Communities) },
+                                    )
+                                    ExploreQuickTile(
+                                        title = "Lists",
+                                        subtitle = "Curated feeds",
+                                        icon = Icons.AutoMirrored.Rounded.List,
+                                        modifier = Modifier.weight(1f).testTag("explore_lists_tile"),
+                                        onClick = { nav.push(Route.Lists) },
                                     )
                                 }
                             }
                         }
+                        i += 2
+                        continue
                     }
-                }
 
-                // Live Trends header
-                item(key = "trends_header") {
-                    Row(
-                        Modifier.padding(top = 6.dp, start = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        Icon(Icons.AutoMirrored.Rounded.TrendingUp, null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.primary)
-                        Text("Trending on X", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
-                    }
-                }
-
-                when {
-                    loading -> item(key = "trends_loading") {
-                        Box(Modifier.fillMaxWidth().padding(32.dp), contentAlignment = Alignment.Center) {
-                            CircularProgressIndicator()
+                    when (section) {
+                        ExploreSection.LISTS -> item(key = "section_lists") {
+                            ExploreQuickTile(
+                                title = "Lists",
+                                subtitle = "Curated feeds",
+                                icon = Icons.AutoMirrored.Rounded.List,
+                                modifier = Modifier.fillMaxWidth().animateItem().testTag("explore_lists_tile"),
+                                onClick = { nav.push(Route.Lists) },
+                            )
+                        }
+                        ExploreSection.COMMUNITIES -> item(key = "section_communities") {
+                            ExploreQuickTile(
+                                title = "Communities",
+                                subtitle = "Your groups",
+                                icon = Icons.Rounded.Groups,
+                                modifier = Modifier.fillMaxWidth().animateItem().testTag("explore_communities_tile"),
+                                onClick = { nav.push(Route.Communities) },
+                            )
+                        }
+                        ExploreSection.FAVORITE_ACCOUNTS -> {
+                            val favList = favorites.map { it.handle }.distinctBy { it.lowercase() }.take(12)
+                            if (favList.isNotEmpty()) {
+                                item(key = "section_favorites") {
+                                    Column(Modifier.animateItem(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        Text(
+                                            section.label,
+                                            style = MaterialTheme.typography.titleSmall,
+                                            fontWeight = FontWeight.Bold,
+                                            modifier = Modifier.padding(top = 4.dp, start = 4.dp),
+                                        )
+                                        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                            items(favList, key = { "fav_${it.lowercase()}" }) { handle ->
+                                                AssistChip(
+                                                    onClick = { nav.openUser(handle) },
+                                                    label = { Text("@$handle") },
+                                                    leadingIcon = { Icon(Icons.Rounded.Star, null, Modifier.size(16.dp)) },
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        ExploreSection.RECENT_PROFILES -> {
+                            val recentList = recents.map { it.handle }.distinctBy { it.lowercase() }.take(12)
+                            if (recentList.isNotEmpty()) {
+                                item(key = "section_recents") {
+                                    Column(Modifier.animateItem(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        Row(
+                                            Modifier.fillMaxWidth().padding(top = 4.dp, start = 4.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                        ) {
+                                            Text(
+                                                section.label,
+                                                style = MaterialTheme.typography.titleSmall,
+                                                fontWeight = FontWeight.Bold,
+                                            )
+                                            TextButton(
+                                                onClick = {
+                                                    app.recentProfiles.clearRecent()
+                                                    nav.showSnackbar("Cleared recently visited accounts")
+                                                },
+                                                modifier = Modifier.testTag("explore_clear_recents_button"),
+                                            ) {
+                                                Icon(Icons.Rounded.Close, null, Modifier.size(16.dp))
+                                                Spacer(Modifier.width(4.dp))
+                                                Text("Clear")
+                                            }
+                                        }
+                                        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                            items(recentList, key = { "rec_${it.lowercase()}" }) { handle ->
+                                                Surface(
+                                                    shape = RoundedCornerShape(12.dp),
+                                                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                                                    modifier = Modifier.animateItem(),
+                                                ) {
+                                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                                        Text(
+                                                            "@$handle",
+                                                            style = MaterialTheme.typography.labelLarge,
+                                                            modifier = Modifier
+                                                                .clickable { nav.openUser(handle) }
+                                                                .padding(start = 12.dp, end = 2.dp, top = 12.dp, bottom = 12.dp),
+                                                        )
+                                                        IconButton(
+                                                            onClick = { app.recentProfiles.removeRecent(handle) },
+                                                            modifier = Modifier.testTag("explore_remove_recent_${handle.lowercase()}"),
+                                                        ) {
+                                                            Icon(
+                                                                Icons.Rounded.Close,
+                                                                contentDescription = "Remove @$handle from recently visited",
+                                                                modifier = Modifier.size(16.dp),
+                                                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                            )
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        ExploreSection.TRENDS -> {
+                            item(key = "trends_header") {
+                                Row(
+                                    Modifier.padding(top = 6.dp, start = 4.dp).animateItem(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    Icon(Icons.AutoMirrored.Rounded.TrendingUp, null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.primary)
+                                    Text(section.label, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                                }
+                            }
+                            when {
+                                loading -> item(key = "trends_loading") {
+                                    Box(Modifier.fillMaxWidth().padding(32.dp), contentAlignment = Alignment.Center) {
+                                        CircularProgressIndicator()
+                                    }
+                                }
+                                error != null && trends.isEmpty() -> item(key = "trends_error") {
+                                    ErrorView(error, onRetry = { load() })
+                                }
+                                trends.isEmpty() -> item(key = "trends_empty") {
+                                    Text(
+                                        "No trends available right now. Pull to refresh.",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.padding(12.dp),
+                                    )
+                                }
+                                else -> items(trends, key = { "${it.name}_${it.query}" }) { trend ->
+                                    Box(Modifier.animateItem()) {
+                                        TrendCard(trend) { nav.openSearch(trend.query.ifBlank { trend.name }) }
+                                    }
+                                }
+                            }
                         }
                     }
-                    error != null && trends.isEmpty() -> item(key = "trends_error") {
-                        ErrorView(error, onRetry = { load() })
-                    }
-                    trends.isEmpty() -> item(key = "trends_empty") {
-                        Text(
-                            "No trends available right now. Pull to refresh.",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.padding(12.dp),
-                        )
-                    }
-                    else -> items(trends, key = { "${it.name}_${it.query}" }) { trend ->
-                        TrendCard(trend) { nav.openSearch(trend.query.ifBlank { trend.name }) }
-                    }
+                    i++
                 }
             }
         }

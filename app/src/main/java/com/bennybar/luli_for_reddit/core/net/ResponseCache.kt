@@ -40,6 +40,13 @@ class ResponseCache(private val cacheDir: File) {
         }
     }
 
+    suspend fun remove(key: String) = withContext(Dispatchers.IO) {
+        try {
+            file(key).delete()
+        } catch (_: Exception) {}
+        Unit
+    }
+
     suspend fun clear() = withContext(Dispatchers.IO) {
         try {
             dir.deleteRecursively()

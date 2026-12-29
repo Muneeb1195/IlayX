@@ -9,6 +9,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
 /**
@@ -58,27 +59,163 @@ class ForYouModule(private val c: AppContainer) : UserScoped {
 
     fun metaFor(tweetId: String): ForYouMeta? = _meta.value[tweetId]
 
+    /** Instant cache-first Ilay Mix from in-memory/disk cached Home timelines (zero network wait). */
+    suspend fun loadCachedIlayMix(): TimelinePage? {
+        val cachedFollowing = runCatching { c.repository.readCachedHome(following = true) }.getOrNull()
+        val cachedForYou = runCatching { c.repository.readCachedHome(following = false) }.getOrNull()
+        val candidates = ArrayList<XCandidate>()
+        cachedFollowing?.tweets.orEmpty().forEach { candidates.add(XCandidate(it, "following")) }
+        cachedForYou?.tweets.orEmpty().forEach { candidates.add(XCandidate(it, "foryou")) }
+        if (candidates.isEmpty()) return null
+        val result = rankCandidates(candidates, pageSize = 60)
+        _meta.value = _meta.value + result.meta
+        val cursor = encodeMixCursor(
+            forYou = cachedForYou?.bottomCursor,
+            following = cachedFollowing?.bottomCursor,
+            list = null,
+        )
+        return TimelinePage(tweets = result.ranked, bottomCursor = cursor)
+    }
+
     /**
-     * Fetches candidate posts from Following + X For You (+ optional first pinned List),
-     * then blends & ranks them 100% locally via [rankXForYou].
+     * Progressive Ilay Mix loader:
+     * - Fires X For You, Following, and optional Pinned List concurrently.
+     * - Caps secondary sources at [SECONDARY_SOURCE_TIMEOUT_MS] so a slow/404-healing source never stalls the feed.
+     * - Emits an immediate ranked [onPartial] page as soon as the first source returns (~300ms),
+     *   then blends & re-ranks once remaining sources arrive.
+     * - Returns a composite cursor so scrolling to the bottom paginates smoothly.
      */
-    suspend fun loadIlayMix(forceRefresh: Boolean = false): TimelinePage = coroutineScope {
-        val followingDef = async { runCatching { c.repository.homeTimeline(forYou = false, forceRefresh = forceRefresh).tweets }.getOrDefault(emptyList()) }
-        val forYouDef = async { runCatching { c.repository.homeTimeline(forYou = true, forceRefresh = forceRefresh).tweets }.getOrDefault(emptyList()) }
+    suspend fun loadIlayMixProgressive(
+        forceRefresh: Boolean = false,
+        onPartial: (TimelinePage) -> Unit = {},
+    ): TimelinePage = coroutineScope {
         val pinnedListId = c.settings.value.pinnedListIds.firstOrNull()
-        val listDef = async {
-            if (pinnedListId.isNullOrBlank()) emptyList()
-            else runCatching { c.repository.listTimeline(pinnedListId).tweets }.getOrDefault(emptyList())
+        val lock = kotlinx.coroutines.sync.Mutex()
+        var forYouPage: TimelinePage? = null
+        var followingPage: TimelinePage? = null
+        var listPage: TimelinePage? = null
+        var emittedPartial = false
+
+        suspend fun buildRankedPage(mergeMeta: Boolean): TimelinePage {
+            val candidates = ArrayList<XCandidate>()
+            followingPage?.tweets.orEmpty().forEach { candidates.add(XCandidate(it, "following")) }
+            listPage?.tweets.orEmpty().forEach { candidates.add(XCandidate(it, "list")) }
+            forYouPage?.tweets.orEmpty().forEach { candidates.add(XCandidate(it, "foryou")) }
+            if (candidates.isEmpty()) return TimelinePage(emptyList())
+            val result = rankCandidates(candidates, pageSize = 60)
+            _meta.value = if (mergeMeta) _meta.value + result.meta else result.meta
+            val cursor = encodeMixCursor(
+                forYou = forYouPage?.bottomCursor,
+                following = followingPage?.bottomCursor,
+                list = listPage?.bottomCursor,
+            )
+            return TimelinePage(tweets = result.ranked, bottomCursor = cursor)
         }
 
-        val candidates = ArrayList<XCandidate>()
-        followingDef.await().forEach { candidates.add(XCandidate(it, "following")) }
-        listDef.await().forEach { candidates.add(XCandidate(it, "list")) }
-        forYouDef.await().forEach { candidates.add(XCandidate(it, "foryou")) }
+        val forYouJob = async {
+            val page = kotlinx.coroutines.withTimeoutOrNull(PRIMARY_SOURCE_TIMEOUT_MS) {
+                runCatching { c.repository.homeTimeline(forYou = true, forceRefresh = forceRefresh) }.getOrNull()
+            }
+            if (page != null && page.tweets.isNotEmpty()) {
+                val partial = lock.withLock {
+                    forYouPage = page
+                    if (!emittedPartial) {
+                        emittedPartial = true
+                        true
+                    } else false
+                }
+                if (partial) onPartial(buildRankedPage(mergeMeta = true))
+            }
+            page
+        }
 
+        val followingJob = async {
+            val page = kotlinx.coroutines.withTimeoutOrNull(SECONDARY_SOURCE_TIMEOUT_MS) {
+                runCatching { c.repository.homeTimeline(forYou = false, forceRefresh = forceRefresh) }.getOrNull()
+            }
+            if (page != null && page.tweets.isNotEmpty()) {
+                val partial = lock.withLock {
+                    followingPage = page
+                    if (!emittedPartial) {
+                        emittedPartial = true
+                        true
+                    } else false
+                }
+                if (partial) onPartial(buildRankedPage(mergeMeta = true))
+            }
+            page
+        }
+
+        val listJob = async {
+            if (pinnedListId.isNullOrBlank()) null
+            else kotlinx.coroutines.withTimeoutOrNull(SECONDARY_SOURCE_TIMEOUT_MS) {
+                runCatching { c.repository.listTimeline(pinnedListId, forceRefresh = forceRefresh) }.getOrNull()
+            }?.also { page ->
+                if (page.tweets.isNotEmpty()) {
+                    lock.withLock { listPage = page }
+                }
+            }
+        }
+
+        forYouJob.await()
+        followingJob.await()
+        listJob.await()
+
+        val finalPage = buildRankedPage(mergeMeta = false)
+        if (finalPage.tweets.isNotEmpty()) finalPage else loadCachedIlayMix() ?: TimelinePage(emptyList())
+    }
+
+    /** Paginates Ilay Mix using a composite cursor emitted by [loadIlayMixProgressive]. */
+    suspend fun loadIlayMixPage(cursor: String): TimelinePage = coroutineScope {
+        val cursors = decodeMixCursor(cursor)
+        val pinnedListId = c.settings.value.pinnedListIds.firstOrNull()
+
+        val fyDef = async {
+            val cur = cursors.forYou ?: return@async null
+            kotlinx.coroutines.withTimeoutOrNull(PAGE_SOURCE_TIMEOUT_MS) {
+                runCatching { c.repository.homeTimeline(forYou = true, cursor = cur) }.getOrNull()
+            }
+        }
+        val flDef = async {
+            val cur = cursors.following ?: return@async null
+            kotlinx.coroutines.withTimeoutOrNull(PAGE_SOURCE_TIMEOUT_MS) {
+                runCatching { c.repository.homeTimeline(forYou = false, cursor = cur) }.getOrNull()
+            }
+        }
+        val lsDef = async {
+            val cur = cursors.list ?: return@async null
+            if (pinnedListId.isNullOrBlank()) return@async null
+            kotlinx.coroutines.withTimeoutOrNull(PAGE_SOURCE_TIMEOUT_MS) {
+                runCatching { c.repository.listTimeline(pinnedListId, cursor = cur) }.getOrNull()
+            }
+        }
+
+        val fyPage = fyDef.await()
+        val flPage = flDef.await()
+        val lsPage = lsDef.await()
+
+        val candidates = ArrayList<XCandidate>()
+        flPage?.tweets.orEmpty().forEach { candidates.add(XCandidate(it, "following")) }
+        lsPage?.tweets.orEmpty().forEach { candidates.add(XCandidate(it, "list")) }
+        fyPage?.tweets.orEmpty().forEach { candidates.add(XCandidate(it, "foryou")) }
         if (candidates.isEmpty()) return@coroutineScope TimelinePage(emptyList())
 
-        val result = withContext(Dispatchers.Default) {
+        val result = rankCandidates(candidates, pageSize = 50)
+        _meta.value = _meta.value + result.meta
+        val nextCursor = encodeMixCursor(
+            forYou = fyPage?.bottomCursor?.takeIf { it != cursors.forYou },
+            following = flPage?.bottomCursor?.takeIf { it != cursors.following },
+            list = lsPage?.bottomCursor?.takeIf { it != cursors.list },
+        )
+        TimelinePage(tweets = result.ranked, bottomCursor = nextCursor)
+    }
+
+    /** Convenience wrapper for callers that only need a single blended page (e.g. Daily Digest). */
+    suspend fun loadIlayMix(forceRefresh: Boolean = false): TimelinePage =
+        loadIlayMixProgressive(forceRefresh = forceRefresh)
+
+    private suspend fun rankCandidates(candidates: List<XCandidate>, pageSize: Int): XRankResult =
+        withContext(Dispatchers.Default) {
             rankXForYou(
                 pool = candidates,
                 inputs = XRankInputs(
@@ -88,12 +225,39 @@ class ForYouModule(private val c: AppContainer) : UserScoped {
                     impressions = impressions.snapshot(),
                     explicit = explicit.value,
                 ),
-                pageSize = 60,
+                pageSize = pageSize,
             )
         }
-        _meta.value = result.meta
-        TimelinePage(tweets = result.ranked, bottomCursor = null)
+
+    companion object {
+        private const val PRIMARY_SOURCE_TIMEOUT_MS = 6_000L
+        private const val SECONDARY_SOURCE_TIMEOUT_MS = 3_500L
+        private const val PAGE_SOURCE_TIMEOUT_MS = 4_500L
     }
+}
+
+internal data class MixCursors(
+    val forYou: String? = null,
+    val following: String? = null,
+    val list: String? = null,
+)
+
+internal fun encodeMixCursor(forYou: String?, following: String?, list: String?): String? {
+    val obj = org.json.JSONObject()
+    if (!forYou.isNullOrBlank()) obj.put("fy", forYou)
+    if (!following.isNullOrBlank()) obj.put("fl", following)
+    if (!list.isNullOrBlank()) obj.put("ls", list)
+    return if (obj.length() == 0) null else obj.toString()
+}
+
+internal fun decodeMixCursor(raw: String?): MixCursors {
+    if (raw.isNullOrBlank()) return MixCursors()
+    val obj = runCatching { org.json.JSONObject(raw) }.getOrNull() ?: return MixCursors()
+    return MixCursors(
+        forYou = obj.optString("fy").takeIf { it.isNotBlank() },
+        following = obj.optString("fl").takeIf { it.isNotBlank() },
+        list = obj.optString("ls").takeIf { it.isNotBlank() },
+    )
 }
 
 /** Single place where Ilay Mix learns from user interactions. */

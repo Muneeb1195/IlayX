@@ -58,21 +58,55 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil3.compose.AsyncImage
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.PersonAdd
+import androidx.compose.material.icons.rounded.PersonRemove
+import androidx.compose.material.icons.rounded.PlaylistAdd
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.ui.text.style.TextOverflow
 import com.bennybar.luli_for_reddit.app
 import com.bennybar.luli_for_reddit.core.XConstants
 import com.bennybar.luli_for_reddit.core.formatCount
+import com.bennybar.luli_for_reddit.model.VerifiedType
+import com.bennybar.luli_for_reddit.model.XList
 import com.bennybar.luli_for_reddit.model.XUser
 import com.bennybar.luli_for_reddit.nav.LocalNavigator
+import com.bennybar.luli_for_reddit.nav.Route
 import com.bennybar.luli_for_reddit.ui.ErrorView
 import kotlinx.coroutines.launch
 
-private enum class ProfileTab(val label: String) {
+internal enum class ProfileTab(val label: String) {
     POSTS("Posts"),
     REPLIES("Replies"),
     MEDIA("Media"),
     LIKES("Likes"),
     HIGHLIGHTS("Highlights"),
 }
+
+/**
+ * Computes visible profile tabs:
+ * - X restricts Likes to the account owner only.
+ * - X restricts Highlights to X Premium accounts, so free users viewing their own profile
+ *   skip the permanently empty Highlights tab.
+ */
+internal fun visibleProfileTabs(isSelf: Boolean, verifiedType: VerifiedType): List<ProfileTab> =
+    if (isSelf) {
+        buildList {
+            add(ProfileTab.POSTS)
+            add(ProfileTab.REPLIES)
+            if (verifiedType != VerifiedType.NONE) add(ProfileTab.HIGHLIGHTS)
+            add(ProfileTab.MEDIA)
+            add(ProfileTab.LIKES)
+        }
+    } else {
+        listOf(ProfileTab.POSTS, ProfileTab.REPLIES, ProfileTab.HIGHLIGHTS, ProfileTab.MEDIA)
+    }
 
 @Composable
 fun UserProfileScreen(handle: String) {
@@ -88,6 +122,7 @@ fun UserProfileScreen(handle: String) {
     var following by remember(cleanHandle) { mutableStateOf(false) }
     var activeTabIndex by remember(cleanHandle) { mutableIntStateOf(0) }
     var menuOpen by remember { mutableStateOf(false) }
+    var listsSheetOpen by remember { mutableStateOf(false) }
 
     fun loadProfile() {
         scope.launch {
@@ -108,14 +143,8 @@ fun UserProfileScreen(handle: String) {
 
     val isSelf = user?.handle?.equals(app.session.handle, ignoreCase = true) == true ||
         cleanHandle.equals(app.session.handle, ignoreCase = true)
-    // X made Likes private to the account owner only.
-    val visibleTabs = remember(isSelf) {
-        if (isSelf) {
-            listOf(ProfileTab.POSTS, ProfileTab.REPLIES, ProfileTab.HIGHLIGHTS, ProfileTab.MEDIA, ProfileTab.LIKES)
-        } else {
-            listOf(ProfileTab.POSTS, ProfileTab.REPLIES, ProfileTab.HIGHLIGHTS, ProfileTab.MEDIA)
-        }
-    }
+    val verifiedType = user?.verifiedType ?: VerifiedType.NONE
+    val visibleTabs = remember(isSelf, verifiedType) { visibleProfileTabs(isSelf, verifiedType) }
     val safeTabIdx = activeTabIndex.coerceIn(0, visibleTabs.lastIndex)
     val activeTab = visibleTabs[safeTabIdx]
     val feedController = remember(user?.id, activeTab) {
@@ -163,6 +192,17 @@ fun UserProfileScreen(handle: String) {
                             Icon(Icons.Rounded.MoreVert, "Profile options")
                         }
                         DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+                            if (!isSelf && app.session.account != null && !user?.id.isNullOrBlank()) {
+                                DropdownMenuItem(
+                                    text = { Text("Add/remove from Lists") },
+                                    leadingIcon = { Icon(Icons.Rounded.PlaylistAdd, null) },
+                                    onClick = {
+                                        menuOpen = false
+                                        listsSheetOpen = true
+                                    },
+                                    modifier = Modifier.testTag("profile_manage_lists_menu_item"),
+                                )
+                            }
                             DropdownMenuItem(
                                 text = { Text("Mute @$cleanHandle") },
                                 leadingIcon = { Icon(Icons.Rounded.VolumeOff, null) },
@@ -205,7 +245,8 @@ fun UserProfileScreen(handle: String) {
             user != null && feedController != null -> {
                 val profile = user!!
                 val myId = app.session.session?.userId.orEmpty()
-                val profileListState = rememberLazyListState()
+                val tabListStates = remember(profile.id) { mutableMapOf<ProfileTab, androidx.compose.foundation.lazy.LazyListState>() }
+                val profileListState = tabListStates.getOrPut(activeTab) { androidx.compose.foundation.lazy.LazyListState() }
                 TweetListView(
                     controller = feedController,
                     listState = profileListState,
@@ -223,7 +264,7 @@ fun UserProfileScreen(handle: String) {
                                     val next = !following
                                     following = next
                                     scope.launch {
-                                        runCatching { app.repository.setFollow(profile.id, next) }
+                                        runCatching { app.repository.setFollow(profile.id, next).getOrThrow() }
                                             .onFailure {
                                                 following = !next
                                                 nav.showActionError(if (next) "follow" else "unfollow", it)
@@ -255,6 +296,219 @@ fun UserProfileScreen(handle: String) {
                         }
                     },
                 )
+            }
+        }
+    }
+
+    val targetUser = user
+    if (listsSheetOpen && targetUser != null && targetUser.id.isNotBlank()) {
+        AddToListsSheet(
+            targetUser = targetUser,
+            onDismiss = { listsSheetOpen = false },
+            onOpenLists = {
+                listsSheetOpen = false
+                nav.push(Route.Lists)
+            },
+        )
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun AddToListsSheet(
+    targetUser: XUser,
+    onDismiss: () -> Unit,
+    onOpenLists: () -> Unit,
+) {
+    val nav = LocalNavigator.current
+    val scope = rememberCoroutineScope()
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    var lists by remember { mutableStateOf<List<XList>>(emptyList()) }
+    var loading by remember { mutableStateOf(true) }
+    var error by remember { mutableStateOf<String?>(null) }
+    var busyIds by remember { mutableStateOf(emptySet<String>()) }
+    var addedIds by remember { mutableStateOf(emptySet<String>()) }
+
+    LaunchedEffect(targetUser.id) {
+        loading = true
+        error = null
+        val myHandle = app.session.handle.trim().removePrefix("@")
+        runCatching { app.repository.myLists() }
+            .onSuccess { all ->
+                val owned = all.filter { l ->
+                    l.ownerHandle.isBlank() || myHandle.isBlank() || l.ownerHandle.equals(myHandle, ignoreCase = true)
+                }
+                lists = owned.ifEmpty { all }
+            }
+            .onFailure { error = it.message ?: "Couldn't load your Lists" }
+        loading = false
+    }
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+    ) {
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .padding(horizontal = 20.dp)
+                .padding(bottom = 24.dp),
+        ) {
+            Text(
+                "Add or remove @${targetUser.handle}",
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.Bold,
+            )
+            Spacer(Modifier.height(4.dp))
+            Text(
+                "Choose a List to add or remove this account.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Spacer(Modifier.height(14.dp))
+
+            when {
+                loading -> Box(Modifier.fillMaxWidth().padding(vertical = 28.dp), contentAlignment = Alignment.Center) {
+                    CircularProgressIndicator()
+                }
+                error != null -> Column(
+                    Modifier.fillMaxWidth().padding(vertical = 16.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    Text(error!!, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium)
+                    Spacer(Modifier.height(10.dp))
+                    OutlinedButton(onClick = onOpenLists) { Text("Open Lists") }
+                }
+                lists.isEmpty() -> Column(
+                    Modifier.fillMaxWidth().padding(vertical = 20.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    Text(
+                        "You don't have any X Lists yet.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Spacer(Modifier.height(12.dp))
+                    FilledTonalButton(
+                        onClick = onOpenLists,
+                        modifier = Modifier.testTag("empty_lists_open_button"),
+                    ) { Text("Create a List") }
+                }
+                else -> LazyColumn(
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    items(lists, key = { it.id }) { list ->
+                        val busy = list.id in busyIds
+                        val isAdded = list.id in addedIds
+                        Surface(
+                            shape = RoundedCornerShape(18.dp),
+                            color = MaterialTheme.colorScheme.surfaceContainerLow,
+                            modifier = Modifier.fillMaxWidth().testTag("list_member_row_${list.id}"),
+                        ) {
+                            Row(
+                                Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Column(Modifier.weight(1f)) {
+                                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        Text(
+                                            list.name,
+                                            style = MaterialTheme.typography.titleSmall,
+                                            fontWeight = FontWeight.SemiBold,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                        if (list.isPrivate) {
+                                            Icon(
+                                                Icons.Rounded.Lock,
+                                                "Private list",
+                                                Modifier.size(14.dp),
+                                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            )
+                                        }
+                                    }
+                                    Text(
+                                        "${formatCount(list.memberCount)} members",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                                Spacer(Modifier.width(8.dp))
+                                if (busy) {
+                                    Box(Modifier.size(48.dp), contentAlignment = Alignment.Center) {
+                                        CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
+                                    }
+                                } else {
+                                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        if (isAdded) {
+                                            OutlinedButton(
+                                                onClick = {
+                                                    busyIds = busyIds + list.id
+                                                    scope.launch {
+                                                        app.repository.setListMember(list.id, targetUser.id, add = false)
+                                                            .onSuccess {
+                                                                addedIds = addedIds - list.id
+                                                                nav.showSnackbar("Removed @${targetUser.handle} from ${list.name}")
+                                                            }
+                                                            .onFailure { nav.showActionError("remove from list", it) }
+                                                        busyIds = busyIds - list.id
+                                                    }
+                                                },
+                                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                                                modifier = Modifier.testTag("list_remove_member_${list.id}"),
+                                            ) {
+                                                Icon(Icons.Rounded.PersonRemove, null, Modifier.size(16.dp))
+                                                Spacer(Modifier.width(4.dp))
+                                                Text("Remove")
+                                            }
+                                        } else {
+                                            FilledTonalButton(
+                                                onClick = {
+                                                    busyIds = busyIds + list.id
+                                                    scope.launch {
+                                                        app.repository.setListMember(list.id, targetUser.id, add = true)
+                                                            .onSuccess {
+                                                                addedIds = addedIds + list.id
+                                                                nav.showSnackbar("Added @${targetUser.handle} to ${list.name}")
+                                                            }
+                                                            .onFailure { nav.showActionError("add to list", it) }
+                                                        busyIds = busyIds - list.id
+                                                    }
+                                                },
+                                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                                                modifier = Modifier.testTag("list_add_member_${list.id}"),
+                                            ) {
+                                                Icon(Icons.Rounded.PersonAdd, null, Modifier.size(16.dp))
+                                                Spacer(Modifier.width(4.dp))
+                                                Text("Add")
+                                            }
+                                            IconButton(
+                                                onClick = {
+                                                    busyIds = busyIds + list.id
+                                                    scope.launch {
+                                                        app.repository.setListMember(list.id, targetUser.id, add = false)
+                                                            .onSuccess {
+                                                                nav.showSnackbar("Removed @${targetUser.handle} from ${list.name}")
+                                                            }
+                                                            .onFailure { nav.showActionError("remove from list", it) }
+                                                        busyIds = busyIds - list.id
+                                                    }
+                                                },
+                                                modifier = Modifier.testTag("list_remove_existing_${list.id}"),
+                                            ) {
+                                                Icon(Icons.Rounded.PersonRemove, "Remove from ${list.name}")
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
             }
         }
     }

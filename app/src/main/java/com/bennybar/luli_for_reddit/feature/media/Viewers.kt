@@ -79,6 +79,17 @@ import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsAnimationCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.sizeIn
+import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.Hd
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import coil3.compose.AsyncImagePainter
+import com.bennybar.luli_for_reddit.core.net.AdaptiveImageQualitySelector
 import com.bennybar.luli_for_reddit.nav.LocalNavigator
 import com.bennybar.luli_for_reddit.nav.MediaViewer
 import kotlinx.coroutines.launch
@@ -185,13 +196,72 @@ fun Modifier.opensPicture(url: String, name: String): Modifier {
 internal fun RoundBtn(icon: ImageVector, description: String, onTap: () -> Unit) {
     Box(
         Modifier
-            .size(44.dp)
+            .size(48.dp)
             .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null, onClick = onTap),
         contentAlignment = Alignment.Center,
     ) {
         // Shadow under the glyph: the same icon, offset and darkened.
         Icon(icon, null, Modifier.size(26.dp).graphicsLayer { translationY = 1.5f }, tint = Color.Black.copy(alpha = 0.45f))
         Icon(icon, description, Modifier.size(26.dp), tint = Color.White)
+    }
+}
+
+/**
+ * Top-bar full-resolution ("HD") upgrade button shown when viewing a Data Saver photo or video.
+ * Enforces a 48.dp minimum touch target while keeping a compact translucent capsule visual.
+ */
+@Composable
+internal fun HdUpgradeButton(
+    loaded: Boolean,
+    loading: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val label = when {
+        loading -> "Loading full resolution"
+        loaded -> "Full resolution loaded"
+        else -> "Load full resolution"
+    }
+    Box(
+        modifier = modifier
+            .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
+            .clickable(
+                enabled = !loaded && !loading,
+                role = Role.Button,
+                onClickLabel = label,
+                onClick = onClick,
+            )
+            .semantics { contentDescription = label }
+            .testTag("viewer_hd_button"),
+        contentAlignment = Alignment.Center,
+    ) {
+        val bg = if (loaded) Color.White else Color.Black.copy(alpha = 0.56f)
+        val fg = if (loaded) Color.Black else Color.White
+        Row(
+            modifier = Modifier
+                .clip(CircleShape)
+                .background(bg)
+                .border(1.dp, Color.White.copy(alpha = if (loaded) 0.9f else 0.55f), CircleShape)
+                .padding(horizontal = 10.dp, vertical = 5.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            when {
+                loading -> CircularProgressIndicator(
+                    modifier = Modifier.size(14.dp),
+                    strokeWidth = 2.dp,
+                    color = Color.White,
+                )
+                loaded -> Icon(Icons.Rounded.Check, null, Modifier.size(15.dp), tint = fg)
+                else -> Icon(Icons.Rounded.Hd, null, Modifier.size(17.dp), tint = fg)
+            }
+            Spacer(Modifier.width(4.dp))
+            Text(
+                text = "HD",
+                color = fg,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Bold,
+            )
+        }
     }
 }
 
@@ -314,15 +384,47 @@ private fun DismissableViewer(
 internal fun ImageViewer(v: MediaViewer.Image, progress: () -> Float = { 1f }, growth: Growth? = null) {
     val state = remember { DismissState() }
     var origin by remember { mutableStateOf<Offset?>(null) }
+    val nav = LocalNavigator.current
+    val canUpgrade = remember(v.url) { AdaptiveImageQualitySelector.canUpgradeToFullRes(v.url) }
+    var hdRequested by remember(v.url) { mutableStateOf(false) }
+    var hdLoading by remember(v.url) { mutableStateOf(false) }
+    var hdLoaded by remember(v.url) { mutableStateOf(false) }
+    val activeUrl = remember(v.url, hdRequested) {
+        if (hdRequested) AdaptiveImageQualitySelector.fullResolutionUrl(v.url) else v.url
+    }
+    // Keep the currently rendered Data Saver frame in place while the orig file streams in.
+    val placeholderKey = remember(v.url, v.thumb, v.from, hdRequested) {
+        when {
+            hdRequested -> MemoryCache.Key(v.url)
+            v.thumb != null -> if (v.from.isEmpty()) MemoryCache.Key(v.thumb) else MemoryCache.Key(v.thumb, mapOf("still" to "1"))
+            else -> null
+        }
+    }
     DismissableViewer(
         state,
         content = {
             ZoomableImage(
-                v.url,
+                activeUrl,
                 onTap = { state.showControls = !state.showControls },
                 onZoomChanged = { state.zoomed = it; growth?.zoomed = it },
-                // The spot's own copy, until the full picture is in (a circle's is a still frame).
-                placeholderKey = v.thumb?.let { if (v.from.isEmpty()) MemoryCache.Key(it) else MemoryCache.Key(it, mapOf("still" to "1")) },
+                placeholderKey = placeholderKey,
+                onLoadStateChanged = { loadState ->
+                    if (hdRequested) {
+                        when (loadState) {
+                            is AsyncImagePainter.State.Loading -> hdLoading = true
+                            is AsyncImagePainter.State.Success -> {
+                                hdLoading = false
+                                hdLoaded = true
+                            }
+                            is AsyncImagePainter.State.Error -> {
+                                hdLoading = false
+                                hdRequested = false
+                                nav.showSnackbar("Couldn't load full resolution image")
+                            }
+                            else -> {}
+                        }
+                    }
+                },
                 modifier = if (growth == null) Modifier else Modifier
                     .onGloballyPositioned { if (origin == null) origin = it.positionInRoot() }
                     .graphicsLayer {
@@ -332,7 +434,27 @@ internal fun ImageViewer(v: MediaViewer.Image, progress: () -> Float = { 1f }, g
                     },
             )
         },
-        controls = { m, enabled -> ViewerControls(v.title, v.url, m, downloadUrl = v.url, enabled = enabled) },
+        controls = { m, enabled ->
+            ViewerControls(
+                title = v.title,
+                sourceUrl = activeUrl,
+                modifier = m,
+                downloadUrl = activeUrl,
+                enabled = enabled,
+                actions = {
+                    if (canUpgrade) {
+                        HdUpgradeButton(
+                            loaded = hdLoaded,
+                            loading = hdLoading,
+                            onClick = {
+                                hdRequested = true
+                                hdLoading = true
+                            },
+                        )
+                    }
+                },
+            )
+        },
         progress = progress,
     )
 }
@@ -342,8 +464,13 @@ internal fun ImageViewer(v: MediaViewer.Image, progress: () -> Float = { 1f }, g
 internal fun GalleryViewer(route: MediaViewer.Gallery, progress: () -> Float = { 1f }, growth: Growth? = null) {
     val urls = route.urls
     if (urls.isEmpty()) return
+    val nav = LocalNavigator.current
     val state = remember { DismissState() }
     val pager = rememberPagerState(initialPage = route.initialIndex.coerceIn(0, urls.size - 1)) { urls.size }
+    var hdRequestedPages by remember(route.urls) { mutableStateOf(emptySet<Int>()) }
+    var hdLoadingPages by remember(route.urls) { mutableStateOf(emptySet<Int>()) }
+    var hdLoadedPages by remember(route.urls) { mutableStateOf(emptySet<Int>()) }
+
     LaunchedEffect(pager.currentPage) {
         state.zoomed = false
         growth?.zoomed = false
@@ -355,12 +482,35 @@ internal fun GalleryViewer(route: MediaViewer.Gallery, progress: () -> Float = {
         state,
         content = {
             HorizontalPager(pager, Modifier.fillMaxSize(), beyondViewportPageCount = 1, key = { it }) { i ->
+                val isHd = i in hdRequestedPages
+                val slideUrl = if (isHd) AdaptiveImageQualitySelector.fullResolutionUrl(urls[i]) else urls[i]
+                val placeholderKey = when {
+                    isHd -> MemoryCache.Key(urls[i])
+                    route.source != null -> MemoryCache.Key(urls[i])
+                    else -> null
+                }
                 ZoomableImage(
-                    urls[i],
+                    slideUrl,
                     onTap = { state.showControls = !state.showControls },
                     onZoomChanged = { if (i == pager.currentPage) { state.zoomed = it; growth?.zoomed = it } },
-                    // The card's copy of it, until the full image is in (#319).
-                    placeholderKey = if (route.source != null) MemoryCache.Key(urls[i]) else null,
+                    placeholderKey = placeholderKey,
+                    onLoadStateChanged = { loadState ->
+                        if (i in hdRequestedPages) {
+                            when (loadState) {
+                                is AsyncImagePainter.State.Loading -> hdLoadingPages = hdLoadingPages + i
+                                is AsyncImagePainter.State.Success -> {
+                                    hdLoadingPages = hdLoadingPages - i
+                                    hdLoadedPages = hdLoadedPages + i
+                                }
+                                is AsyncImagePainter.State.Error -> {
+                                    hdLoadingPages = hdLoadingPages - i
+                                    hdRequestedPages = hdRequestedPages - i
+                                    nav.showSnackbar("Couldn't load full resolution image")
+                                }
+                                else -> {}
+                            }
+                        }
+                    },
                     // The page shown grows out of its spot in the card and back into it (#319).
                     modifier = if (growth == null) Modifier else Modifier.graphicsLayer {
                         val p = progress()
@@ -373,13 +523,33 @@ internal fun GalleryViewer(route: MediaViewer.Gallery, progress: () -> Float = {
         },
         controls = { m, enabled ->
             val i = pager.currentPage
+            val baseUrl = urls[i]
+            val canUpgrade = AdaptiveImageQualitySelector.canUpgradeToFullRes(baseUrl)
+            val activeUrl = if (i in hdRequestedPages) AdaptiveImageQualitySelector.fullResolutionUrl(baseUrl) else baseUrl
+            val downloadUrls = remember(urls, hdRequestedPages) {
+                urls.mapIndexed { idx, u ->
+                    if (idx in hdRequestedPages) AdaptiveImageQualitySelector.fullResolutionUrl(u) else u
+                }
+            }
             ViewerControls(
                 route.title,
-                urls[i],
+                activeUrl,
                 m,
                 center = "${i + 1} / ${urls.size}",
-                downloadUrl = urls[i],
+                downloadUrl = activeUrl,
                 enabled = enabled,
+                actions = {
+                    if (canUpgrade) {
+                        HdUpgradeButton(
+                            loaded = i in hdLoadedPages,
+                            loading = i in hdLoadingPages,
+                            onClick = {
+                                hdRequestedPages = hdRequestedPages + i
+                                hdLoadingPages = hdLoadingPages + i
+                            },
+                        )
+                    }
+                },
             )
             // Download all (#416): a pill at the bottom, saving every image in order.
             if (enabled && urls.size > 1) {
@@ -387,7 +557,7 @@ internal fun GalleryViewer(route: MediaViewer.Gallery, progress: () -> Float = {
                 Box(Modifier.fillMaxSize().then(m).navigationBarsPadding().padding(bottom = 20.dp), contentAlignment = Alignment.BottomCenter) {
                     Row(
                         Modifier.clip(CircleShape).background(Color(0xD9303030))
-                            .clickable(onClickLabel = "Download all images") { scope.launch { saveAllMedia(urls, route.title) } }
+                            .clickable(onClickLabel = "Download all images") { scope.launch { saveAllMedia(downloadUrls, route.title) } }
                             .padding(horizontal = 18.dp, vertical = 10.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {

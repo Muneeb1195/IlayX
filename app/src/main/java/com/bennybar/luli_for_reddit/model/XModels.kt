@@ -240,6 +240,8 @@ data class Tweet(
     val sourceLabel: String = "",
     val communityName: String? = null,
     val communityId: String? = null,
+    val threadConnectsBelow: Boolean = false,
+    val threadConnectsAbove: Boolean = false,
 ) {
     val permalink: String get() = "https://x.com/${author.handle}/status/$id"
     val hasMedia: Boolean get() = media.isNotEmpty()

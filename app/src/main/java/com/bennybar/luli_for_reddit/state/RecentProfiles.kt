@@ -97,6 +97,17 @@ class RecentProfilesStore(private val prefs: Prefs) : UserScoped {
         prefs.setString(pinnedKey, AppJson.encodeToString(ListSerializer(PinnedFeedSource.serializer()), next))
     }
 
+    fun removeRecent(handle: String) {
+        val next = removeHandleFromList(_recent.value, handle)
+        if (next.size == _recent.value.size) return
+        _recent.value = next
+        if (next.isEmpty()) {
+            prefs.remove(recentKey)
+        } else {
+            prefs.setString(recentKey, AppJson.encodeToString(ListSerializer(RecentProfile.serializer()), next))
+        }
+    }
+
     fun clearRecent() {
         _recent.value = emptyList()
         prefs.remove(recentKey)
@@ -114,5 +125,11 @@ class RecentProfilesStore(private val prefs: Prefs) : UserScoped {
         private const val BASE_RECENT = "x_recent_profiles"
         private const val BASE_FAVS = "x_favorite_profiles"
         private const val BASE_PINNED = "x_pinned_feeds"
+
+        internal fun removeHandleFromList(list: List<RecentProfile>, handle: String): List<RecentProfile> {
+            val clean = handle.trim().removePrefix("@")
+            if (clean.isBlank()) return list
+            return list.filterNot { it.handle.trim().removePrefix("@").equals(clean, ignoreCase = true) }
+        }
     }
 }

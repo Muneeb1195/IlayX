@@ -80,8 +80,13 @@ fun MediaBrowserScreen(feedKey: String = "home") {
     LaunchedEffect(feedKey) {
         loading = true
         error = null
-        val cached = app.feed.controller(feedKey) { app.repository.homeTimeline(forYou = true, cursor = it) }.state.value.tweets
-            .filter { it.media.isNotEmpty() }
+        val normalizedKey = when (feedKey) {
+            "home", "home_mix" -> "ilay_mix"
+            else -> feedKey
+        }
+        val cached = app.feed.existingTweets(normalizedKey).filter { it.media.isNotEmpty() }
+            .ifEmpty { app.feed.existingTweets("ilay_mix").filter { it.media.isNotEmpty() } }
+            .ifEmpty { app.feed.existingTweets("for_you").filter { it.media.isNotEmpty() } }
         if (cached.isNotEmpty()) {
             items = cached
             loading = false
@@ -186,26 +191,48 @@ fun MediaBrowserScreen(feedKey: String = "home") {
                                 Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                     MediaOverlayAction(
                                         icon = if (tweet.viewerState.liked) Icons.Rounded.Favorite else Icons.Outlined.FavoriteBorder,
+                                        contentDescription = if (tweet.viewerState.liked) "Unlike post" else "Like post",
                                         label = if (tweet.metrics.likes > 0) formatCount(tweet.metrics.likes.toInt()) else null,
                                         tint = if (tweet.viewerState.liked) Color(0xFFFF4D6D) else Color.White,
                                     ) {
                                         val next = !tweet.viewerState.liked
                                         app.tweetOverrides.setLiked(tweet, next)
-                                        scope.launch { runCatching { app.repository.setLike(tweet.id, next) } }
+                                        app.forYou.learner.like(tweet, next)
+                                        scope.launch {
+                                            runCatching { app.repository.setLike(tweet.id, next).getOrThrow() }
+                                                .onFailure {
+                                                    app.tweetOverrides.setLiked(tweet, !next)
+                                                    app.forYou.learner.like(tweet, !next)
+                                                    nav.showActionError(if (next) "like post" else "unlike post", it)
+                                                }
+                                        }
                                     }
                                     MediaOverlayAction(
                                         icon = Icons.Outlined.ChatBubbleOutline,
+                                        contentDescription = "Open replies",
                                         label = if (tweet.metrics.replies > 0) formatCount(tweet.metrics.replies.toInt()) else null,
                                     ) { nav.openTweet(tweet) }
                                     MediaOverlayAction(
                                         icon = if (tweet.viewerState.bookmarked) Icons.Rounded.Bookmark else Icons.Outlined.BookmarkBorder,
+                                        contentDescription = if (tweet.viewerState.bookmarked) "Remove bookmark" else "Bookmark post",
                                         tint = if (tweet.viewerState.bookmarked) Color(0xFFFFD166) else Color.White,
                                     ) {
                                         val next = !tweet.viewerState.bookmarked
                                         app.tweetOverrides.setBookmarked(tweet, next)
-                                        scope.launch { runCatching { app.repository.setBookmark(tweet.id, next) } }
+                                        app.forYou.learner.bookmark(tweet, next)
+                                        scope.launch {
+                                            runCatching { app.repository.setBookmark(tweet.id, next).getOrThrow() }
+                                                .onFailure {
+                                                    app.tweetOverrides.setBookmarked(tweet, !next)
+                                                    app.forYou.learner.bookmark(tweet, !next)
+                                                    nav.showActionError("bookmark post", it)
+                                                }
+                                        }
                                     }
-                                    MediaOverlayAction(icon = Icons.Rounded.Share) {
+                                    MediaOverlayAction(
+                                        icon = Icons.Rounded.Share,
+                                        contentDescription = "Share post",
+                                    ) {
                                         nav.share(tweet.permalink, "@${tweet.author.handle}")
                                     }
                                 }
@@ -250,16 +277,23 @@ fun MediaBrowserScreen(feedKey: String = "home") {
 @Composable
 private fun MediaOverlayAction(
     icon: androidx.compose.ui.graphics.vector.ImageVector,
+    contentDescription: String,
     label: String? = null,
     tint: Color = Color.White,
     onClick: () -> Unit,
 ) {
-    Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.clickable(onClick = onClick)) {
+    Column(
+        horizontalAlignment = Alignment.CenterHorizontally,
+        modifier = Modifier
+            .size(width = 48.dp, height = if (label.isNullOrBlank()) 48.dp else 60.dp)
+            .clickable(onClick = onClick),
+        verticalArrangement = Arrangement.Center,
+    ) {
         Box(
             Modifier.size(42.dp).clip(CircleShape).background(Color.Black.copy(alpha = 0.45f)),
             contentAlignment = Alignment.Center,
         ) {
-            Icon(icon, null, tint = tint, modifier = Modifier.size(22.dp))
+            Icon(icon, contentDescription, tint = tint, modifier = Modifier.size(22.dp))
         }
         if (!label.isNullOrBlank()) {
             Text(label, color = Color.White, style = MaterialTheme.typography.labelSmall)

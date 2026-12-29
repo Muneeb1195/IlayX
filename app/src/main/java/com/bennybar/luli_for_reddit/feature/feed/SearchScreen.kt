@@ -74,6 +74,7 @@ fun SearchScreen(initialQuery: String = "", fromHandle: String? = null) {
     var activeTab by remember { mutableStateOf(SearchTab.TOP) }
 
     var suggestions by remember { mutableStateOf(UniversalSearchSuggestions()) }
+    var suggestionsQuery by remember { mutableStateOf("") }
     var peopleHeader by remember { mutableStateOf<List<XUser>>(emptyList()) }
     var users by remember { mutableStateOf<List<XUser>>(emptyList()) }
     var loading by remember { mutableStateOf(false) }
@@ -101,11 +102,18 @@ fun SearchScreen(initialQuery: String = "", fromHandle: String? = null) {
                 loading = false
             }
         } else if (tab == SearchTab.TOP) {
-            peopleHeader = emptyList()
-            scope.launch {
-                val found = runCatching { app.repository.searchPeople(clean) }.getOrNull().orEmpty()
-                peopleHeader = if (found.isNotEmpty()) found.take(3)
-                else runCatching { app.repository.searchTypeahead(clean).users.take(3) }.getOrDefault(emptyList())
+            // Reuse already-fetched typeahead accounts immediately (zero extra GraphQL contention).
+            if (suggestionsQuery.equals(clean, ignoreCase = true) && suggestions.users.isNotEmpty()) {
+                peopleHeader = suggestions.users.take(3)
+            } else {
+                peopleHeader = emptyList()
+                scope.launch {
+                    val fastUsers = runCatching { app.repository.searchTypeahead(clean).users.take(3) }
+                        .getOrDefault(emptyList())
+                    if (submittedQuery.equals(clean, ignoreCase = true)) {
+                        peopleHeader = fastUsers
+                    }
+                }
             }
         } else {
             peopleHeader = emptyList()
@@ -116,12 +124,18 @@ fun SearchScreen(initialQuery: String = "", fromHandle: String? = null) {
     LaunchedEffect(input) {
         val q = input.trim()
         if (q.length < 2 || q == submittedQuery) {
-            if (q.isEmpty()) suggestions = UniversalSearchSuggestions()
+            if (q.isEmpty()) {
+                suggestions = UniversalSearchSuggestions()
+                suggestionsQuery = ""
+            }
             return@LaunchedEffect
         }
-        delay(280)
+        delay(220)
         runCatching { app.repository.searchTypeahead(q) }
-            .onSuccess { suggestions = it }
+            .onSuccess {
+                suggestions = it
+                suggestionsQuery = q
+            }
     }
 
     LaunchedEffect(initialQuery) {
