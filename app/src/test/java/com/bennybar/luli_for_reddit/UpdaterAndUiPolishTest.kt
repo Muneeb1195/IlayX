@@ -172,4 +172,56 @@ class UpdaterAndUiPolishTest {
 
         assertTrue(computePrefetchUrls(tweets, lastVisibleIndex = 6, lookahead = 3, dataSaver = false).isEmpty())
     }
+
+    @Test
+    fun parseReleaseNotes_trimsDownloadsFooterAndCleansMarkdown() {
+        val generatedMarkdown = """
+            ## Highlights
+            Faster scrolling and automatic release notes.
+
+            ### New Features
+            - Add **commit-grouped** release notes ([`a1b2c3d`](https://github.com/Muneeb1195/IlayX/commit/a1b2c3d))
+            - Support `arm64-v8a` APK size previews ([PR #42](https://github.com/Muneeb1195/IlayX/pull/42))
+
+            ### Bug Fixes
+            - Fix thread reply crash (`deadbee`)
+
+            <!-- ilay-downloads -->
+            ---
+
+            ### Downloads
+            | ABI | File | Size | Best For |
+            | --- | --- | ---: | --- |
+            | **`arm64-v8a`** | `Ilay-for-X-v3.2.0-arm64-v8a.apk` | 18.5 MB | Modern devices |
+
+            **Full Changelog**: https://github.com/Muneeb1195/IlayX/compare/v3.1.0...v3.2.0
+        """.trimIndent()
+
+        val sections = InAppUpdateManager.parseReleaseNotes(generatedMarkdown)
+        assertEquals(3, sections.size)
+
+        assertEquals("Highlights", sections[0].heading)
+        assertEquals(listOf("Faster scrolling and automatic release notes."), sections[0].items)
+
+        assertEquals("New Features", sections[1].heading)
+        assertEquals(
+            listOf(
+                "Add commit-grouped release notes",
+                "Support arm64-v8a APK size previews (PR #42)",
+            ),
+            sections[1].items,
+        )
+
+        assertEquals("Bug Fixes", sections[2].heading)
+        assertEquals(listOf("Fix thread reply crash"), sections[2].items)
+    }
+
+    @Test
+    fun parseReleaseNotes_handlesManualLegacyDownloadsOnlyBodySafely() {
+        val legacyDownloadsOnly = """
+            ### Downloads
+            - **`arm64-v8a`** — Recommended
+        """.trimIndent()
+        assertTrue(InAppUpdateManager.parseReleaseNotes(legacyDownloadsOnly).isEmpty())
+    }
 }

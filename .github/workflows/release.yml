@@ -7,9 +7,14 @@ on:
   workflow_dispatch:
     inputs:
       release_tag:
-        description: 'Release tag name (e.g. v3.0.0)'
+        description: 'Release tag name (e.g. v3.1.0)'
         required: true
         type: string
+      release_notes:
+        description: 'Optional custom highlight prepended above auto-generated changelog'
+        required: false
+        type: string
+        default: ''
 
 permissions:
   contents: write
@@ -27,6 +32,8 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
 
       - name: Resolve release tag
         id: tag
@@ -119,6 +126,20 @@ jobs:
           (cd release-dist && sha256sum Ilay-for-X-*.apk > SHA256SUMS.txt)
           cat release-dist/SHA256SUMS.txt
 
+      - name: Generate grouped release notes
+        shell: bash
+        env:
+          CUSTOM_HIGHLIGHT: ${{ github.event.inputs.release_notes }}
+        run: |
+          python3 .github/scripts/generate_release_notes.py \
+            --tag "${TAG_NAME}" \
+            --repo-url "${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}" \
+            --signing-mode "${SIGNING_MODE}" \
+            --dist-dir "release-dist" \
+            --highlight "${CUSTOM_HIGHLIGHT}" \
+            --output "release-dist/RELEASE_NOTES.md"
+          cat release-dist/RELEASE_NOTES.md >> "$GITHUB_STEP_SUMMARY"
+
       - name: Clean up ephemeral signing files
         if: always()
         shell: bash
@@ -129,15 +150,8 @@ jobs:
         with:
           tag_name: ${{ env.TAG_NAME }}
           name: "Ilay for X ${{ env.TAG_NAME }}"
-          generate_release_notes: true
-          body: |
-            ### Downloads
-            - **`arm64-v8a`** — Recommended for almost all modern Android phones and tablets
-            - **`armeabi-v7a`** — Older 32-bit ARM Android devices
-            - **`x86_64`** — Android emulators and x86_64 Chromebooks
-            - **`universal`** — Works on any device if you're unsure which architecture to pick
-
-            **Signing:** ${{ env.SIGNING_MODE }} — verify downloads against `SHA256SUMS.txt`.
+          generate_release_notes: false
+          body_path: release-dist/RELEASE_NOTES.md
           files: |
             release-dist/Ilay-for-X-*.apk
             release-dist/SHA256SUMS.txt

@@ -398,8 +398,76 @@ class InAppUpdateManager(
             if (raw.length < 10) return null
             return raw.substring(0, 10)
         }
+
+        /**
+         * Parses GitHub Release Markdown into clean structured sections for the in-app updater:
+         * - Trims GitHub-only footer blocks (`<!-- ilay-downloads -->`, `### Downloads`, SHA-256, Full Changelog)
+         * - Groups `##` / `###` headings and cleans bullet lines, bold/code markers, and trailing commit links
+         */
+        internal fun parseReleaseNotes(rawMarkdown: String): List<ReleaseNoteSection> {
+            val trimmed = rawMarkdown.trim()
+            if (trimmed.isBlank()) return emptyList()
+
+            val sections = mutableListOf<ReleaseNoteSection>()
+            var currentHeading: String? = null
+            val currentItems = mutableListOf<String>()
+
+            fun flush() {
+                if (currentItems.isNotEmpty()) {
+                    sections += ReleaseNoteSection(heading = currentHeading, items = currentItems.toList())
+                    currentItems.clear()
+                }
+            }
+
+            for (rawLine in trimmed.lines()) {
+                val line = rawLine.trim()
+                if (line.equals("<!-- ilay-downloads -->", ignoreCase = true) ||
+                    line.matches(Regex("^#{1,6}\\s+downloads\\b.*", RegexOption.IGNORE_CASE)) ||
+                    line.startsWith("**Full Changelog**", ignoreCase = true) ||
+                    line.startsWith("<details", ignoreCase = true)
+                ) {
+                    break
+                }
+                if (line.isBlank() || line == "---" || line == "***") continue
+
+                val headingMatch = Regex("^#{1,6}\\s+(.+)$").matchEntire(line)
+                if (headingMatch != null) {
+                    flush()
+                    currentHeading = cleanInlineMarkdown(headingMatch.groupValues[1])
+                    continue
+                }
+
+                val bulletText = when {
+                    line.startsWith("- ") || line.startsWith("* ") || line.startsWith("• ") -> line.substring(2)
+                    else -> line
+                }
+                val cleaned = cleanInlineMarkdown(bulletText)
+                if (cleaned.isNotBlank()) {
+                    currentItems += cleaned
+                }
+            }
+            flush()
+            return sections
+        }
+
+        internal fun cleanInlineMarkdown(text: String): String {
+            var s = text.trim()
+            // Remove trailing commit links like "([`abc1234`](https://github.com/.../commit/abc1234))" or "(`abc1234`)"
+            s = s.replace(Regex("\\s*\\(\\[`?[0-9a-fA-F]{7,40}`?]\\([^)]+\\)\\)\\s*$"), "")
+            s = s.replace(Regex("\\s*\\(`?[0-9a-fA-F]{7,40}`?\\)\\s*$"), "")
+            // Convert remaining Markdown links [label](url) -> label
+            s = s.replace(Regex("\\[([^\\]]+)]\\([^)]+\\)"), "$1")
+            // Strip emphasis and inline code delimiters
+            s = s.replace("**", "").replace("__", "").replace("`", "")
+            return s.trim()
+        }
     }
 }
+
+internal data class ReleaseNoteSection(
+    val heading: String?,
+    val items: List<String>,
+)
 
 /** Backwards-compatible helper launching the full reactive in-app update sheet. */
 fun startInAppUpdate(apkUrl: String, tagName: String) {
@@ -847,18 +915,19 @@ private fun UpdateHeader(release: ReleaseInfo) {
 @Composable
 private fun ReleaseNotesCard(notes: String) {
     val cs = MaterialTheme.colorScheme
-    val displayNotes = notes.trim().ifBlank { "Bug fixes, stability improvements, and performance optimizations." }
+    val sections = InAppUpdateManager.parseReleaseNotes(notes)
     Surface(
         shape = RoundedCornerShape(20.dp),
         color = cs.surfaceContainer,
-        modifier = Modifier.fillMaxWidth().heightIn(max = 220.dp),
+        border = BorderStroke(0.75.dp, cs.outlineVariant.copy(alpha = 0.25f)),
+        modifier = Modifier.fillMaxWidth().heightIn(max = 260.dp),
     ) {
         Column(
             Modifier
                 .fillMaxWidth()
                 .verticalScroll(rememberScrollState())
                 .padding(14.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             Text(
                 "What's new",
@@ -866,11 +935,46 @@ private fun ReleaseNotesCard(notes: String) {
                 color = cs.primary,
                 fontWeight = FontWeight.SemiBold,
             )
-            Text(
-                displayNotes,
-                style = MaterialTheme.typography.bodyMedium,
-                color = cs.onSurface,
-            )
+            if (sections.isEmpty()) {
+                Text(
+                    "Bug fixes, stability improvements, and performance optimizations.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = cs.onSurface,
+                )
+            } else {
+                sections.forEach { section ->
+                    Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                        if (!section.heading.isNullOrBlank()) {
+                            Text(
+                                text = section.heading,
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = cs.onSurfaceVariant,
+                            )
+                        }
+                        section.items.forEach { item ->
+                            Row(
+                                verticalAlignment = Alignment.Top,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Box(
+                                    Modifier
+                                        .padding(top = 8.dp)
+                                        .size(5.dp)
+                                        .clip(CircleShape)
+                                        .background(cs.primary.copy(alpha = 0.72f)),
+                                )
+                                Text(
+                                    text = item,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = cs.onSurface,
+                                    modifier = Modifier.weight(1f),
+                                )
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
 }
