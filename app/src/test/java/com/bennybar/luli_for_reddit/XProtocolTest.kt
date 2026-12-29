@@ -306,10 +306,12 @@ class XProtocolTest {
         val bookmarkToggles = com.bennybar.luli_for_reddit.core.XConstants.fieldTogglesFor("Bookmarks")
         val listToggles = com.bennybar.luli_for_reddit.core.XConstants.fieldTogglesFor("ListLatestTweetsTimeline")
         val commToggles = com.bennybar.luli_for_reddit.core.XConstants.fieldTogglesFor("CommunityTweetsTimeline")
+        val exploreToggles = com.bennybar.luli_for_reddit.core.XConstants.fieldTogglesFor("CommunitiesExploreTimeline")
         assertNotNull(bookmarkToggles)
         assertNotNull(listToggles)
         assertNotNull(commToggles)
-        assertTrue(bookmarkToggles!!.contains("withArticleRichContentState"))
+        assertNotNull(exploreToggles)
+        assertTrue(bookmarkToggles!!.contains("withArticlePlainText"))
     }
 
     @Test

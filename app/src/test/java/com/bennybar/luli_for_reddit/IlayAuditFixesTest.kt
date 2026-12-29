@@ -58,7 +58,8 @@ class IlayAuditFixesTest {
     fun `SearchTimeline has explicit fieldToggles configured`() {
         val toggles = XConstants.fieldTogglesFor("SearchTimeline")
         assertNotNull(toggles)
-        assertTrue(toggles!!.contains("withArticleRichContentState"))
+        assertTrue(toggles!!.contains("withArticlePlainText"))
+        assertTrue(XConstants.fieldTogglesFor("TweetDetail")!!.contains("withArticleRichContentState"))
     }
 
     @Test

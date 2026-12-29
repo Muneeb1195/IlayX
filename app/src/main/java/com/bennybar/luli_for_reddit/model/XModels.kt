@@ -323,6 +323,17 @@ data class XCommunity(
 )
 
 @Serializable
+data class CommunitiesHubData(
+    val joined: List<XCommunity> = emptyList(),
+    val discovered: List<XCommunity> = emptyList(),
+    val feedTweets: List<Tweet> = emptyList(),
+    val bottomCursor: String? = null,
+) {
+    val allCommunities: List<XCommunity> get() = (joined + discovered).distinctBy { it.id }
+    val isEmpty: Boolean get() = joined.isEmpty() && discovered.isEmpty() && feedTweets.isEmpty()
+}
+
+@Serializable
 enum class NotificationType { LIKE, REPOST, REPLY, MENTION, FOLLOW, QUOTE, SYSTEM }
 
 @Serializable

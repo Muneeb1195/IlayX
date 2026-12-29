@@ -82,13 +82,24 @@ object XClientTransactionMath {
         }
     }
 
-    /** Extracts `(rowIndex, keyByteIndices)` from X's `ondemand.s` JS source. */
+    /** Extracts `(rowIndex, keyByteIndices)` from X's `ondemand.s` JS source across minified variants. */
     fun parseIndicesFromOndemandJs(js: String): KeyIndices? {
-        val matches = Regex("""\(\w+\[(\d{1,2})\],\s*16\)""").findAll(js)
-            .mapNotNull { it.groupValues[1].toIntOrNull() }
-            .toList()
-        if (matches.size < 4) return null
-        return KeyIndices(rowIndex = matches.first(), keyByteIndices = matches.drop(1).take(3))
+        val patterns = listOf(
+            Regex("""\(\w+\[(\d{1,2})\],\s*16\)"""),
+            Regex("""parseInt\(\w+\[(\d{1,2})\],\s*16\)"""),
+            Regex("""\(\w+\[(\d{1,2})\]\s*%\s*16\)"""),
+            Regex("""\w+\[(\d{1,2})\]\s*%\s*16"""),
+        )
+        for (regex in patterns) {
+            val matches = regex.findAll(js)
+                .mapNotNull { it.groupValues[1].toIntOrNull() }
+                .filter { it in 0..63 }
+                .toList()
+            if (matches.size >= 4) {
+                return KeyIndices(rowIndex = matches.first(), keyByteIndices = matches.drop(1).take(3))
+            }
+        }
+        return null
     }
 
     /** Computes the animation key hex string from key bytes, SVG path rows, and key byte indices. */

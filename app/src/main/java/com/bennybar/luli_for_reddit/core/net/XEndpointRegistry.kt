@@ -107,12 +107,18 @@ class XEndpointRegistry(
         restoreFromPrefs()
     }
 
+    fun currentXpForwardedFor(): String? = hiddenBrowser.latestXpForwardedFor()
+
     fun resolve(operationName: String): ResolvedXEndpoint {
         val qid = queryIds[operationName]
             ?: XConstants.DEFAULT_QUERY_IDS[operationName]
             ?: ""
-        val baseFeatures = perOpFeatures[operationName] ?: XConstants.DEFAULT_FEATURES_JSON
-        val mergedFeatures = mergePatchedFlags(baseFeatures)
+        val exactPerOp = perOpFeatures[operationName]
+        val mergedFeatures = if (!exactPerOp.isNullOrBlank()) {
+            exactPerOp
+        } else {
+            mergePatchedFlags(XConstants.DEFAULT_FEATURES_JSON)
+        }
         return ResolvedXEndpoint(
             operationName = operationName,
             queryId = qid,
@@ -122,6 +128,21 @@ class XEndpointRegistry(
             variableFlagsJson = perOpVariableFlags[operationName],
         )
     }
+
+    /**
+     * Resolves an ordered candidate list of operation names against the live synced manifest,
+     * preferring live-verified operations first, then known queryIds, then any synced operations
+     * matching [patternFallback] (so rotated X operation names are picked up automatically).
+     */
+    fun resolveCandidateOperations(
+        candidates: List<String>,
+        patternFallback: Regex? = null,
+    ): List<String> = selectCandidateOperations(
+        candidates = candidates,
+        knownQueryIds = queryIds,
+        verifiedOperations = verifiedOps.keys,
+        patternFallback = patternFallback,
+    )
 
     /** Patches missing GraphQL feature flags reported by X Code 336 in <1ms. */
     fun patchMissingFeatures(operationName: String, missingFlags: Set<String>): Boolean {
@@ -226,6 +247,24 @@ class XEndpointRegistry(
         )
         recordCapturedOperations(hiddenBrowser.capturedOperationsSnapshot(), source = "Headless WebView ($operationName)")
         return raw
+    }
+
+    suspend fun captureMatchingGraphqlResponsesViaBrowser(
+        pageUrl: String,
+        cookieHeader: String?,
+        matchPredicate: (String) -> Boolean,
+        settleAfterFirstMs: Long = 1_600L,
+        timeoutMs: Long = 12_500L,
+    ): Map<String, String> {
+        val responses = hiddenBrowser.captureMatchingGraphqlResponses(
+            pageUrl = pageUrl,
+            cookieHeader = cookieHeader,
+            matchPredicate = matchPredicate,
+            settleAfterFirstMs = settleAfterFirstMs,
+            timeoutMs = timeoutMs,
+        )
+        recordCapturedOperations(hiddenBrowser.capturedOperationsSnapshot(), source = "Headless WebView (multi-op)")
+        return responses
     }
 
     /**
@@ -382,14 +421,17 @@ class XEndpointRegistry(
             "ListsManagementPageTimeline", "ListLatestTweetsTimeline",
             "CreateList", "DeleteList", "ListAddMember", "ListRemoveMember",
             -> "${XConstants.BASE_URL}/i/lists"
-            "CommunitiesMainPageTimeline", "CommunityTweetsTimeline",
-            "CommunityQuery", "JoinCommunity", "LeaveCommunity",
-            -> "${XConstants.BASE_URL}/i/communities"
+            "CommunitiesMainPageTimeline", "CommunitiesExploreTimeline",
+            "CommunitiesRankedTimeline", "CommunitiesMembershipsSlice",
+            "UserCommunities", "CommunitiesTabBar", "CommunitiesSearchSlice",
+            "CommunityTweetsTimeline", "CommunityRankedTimeline",
+            "CommunitiesFetchOneQuery", "CommunityQuery", "JoinCommunity", "LeaveCommunity",
+            -> hintUrl ?: "${XConstants.BASE_URL}/i/communities"
             "TweetDetail", "TweetResultByRestId" -> hintUrl ?: "${XConstants.BASE_URL}/home"
             "UserTweets", "UserTweetsAndReplies", "UserMedia",
             "Likes", "UserHighlightsTweets", "UserByScreenName",
             -> hintUrl ?: "${XConstants.BASE_URL}/home"
-            else -> "${XConstants.BASE_URL}/home"
+            else -> hintUrl ?: "${XConstants.BASE_URL}/home"
         }
         val cap = hiddenBrowser.sniffOperation(operationName, pageUrl, cookieHeader, forceRefresh = forceRefresh)
         val all = hiddenBrowser.capturedOperationsSnapshot()
@@ -826,24 +868,64 @@ class XEndpointRegistry(
         }
 
         /**
-         * Builds the JSON `features` map for an operation by preserving known base defaults,
-         * applying X's live `featureSwitch.defaultConfig` values, and guaranteeing every
-         * `requiredSwitches` entry from the operation's Webpack metadata is present.
+         * Pure-JVM candidate selector: prioritizes verified live candidates first, then known
+         * candidates in ranked order, then any live-discovered operations matching [patternFallback].
+         */
+        internal fun selectCandidateOperations(
+            candidates: List<String>,
+            knownQueryIds: Map<String, String>,
+            verifiedOperations: Set<String>,
+            patternFallback: Regex? = null,
+        ): List<String> {
+            val ordered = LinkedHashSet<String>()
+            // 1. Live-verified candidates in preference order
+            for (op in candidates) {
+                if (op in verifiedOperations && !knownQueryIds[op].isNullOrBlank()) {
+                    ordered.add(op)
+                }
+            }
+            // 2. Live-verified dynamic matches from Webpack (e.g., newly renamed Communit* ops)
+            if (patternFallback != null) {
+                for (op in verifiedOperations.sorted()) {
+                    if (patternFallback.containsMatchIn(op) && !knownQueryIds[op].isNullOrBlank()) {
+                        ordered.add(op)
+                    }
+                }
+            }
+            // 3. Remaining unverified candidates that still have a bundled/cached queryId
+            for (op in candidates) {
+                if (!knownQueryIds[op].isNullOrBlank()) {
+                    ordered.add(op)
+                }
+            }
+            return ordered.toList()
+        }
+
+        /**
+         * Builds the exact-scoped JSON `features` map for an operation matching X's real web client:
+         * - When [requiredSwitches] is non-empty (extracted from Webpack `metadata.featureSwitches`),
+         *   emits ONLY those declared switches (avoiding HTTP 400/414 bloat from unrelated global flags),
+         *   resolved in order: X's live `featureSwitch.defaultConfig` -> curated fallback -> `false`.
+         * - When [requiredSwitches] is empty, falls back to [fallbackBaseJson].
          */
         internal fun buildFeaturesJson(
             requiredSwitches: List<String>,
             liveDefaults: Map<String, Boolean>,
             fallbackBaseJson: String = XConstants.DEFAULT_FEATURES_JSON,
         ): String {
-            val obj = runCatching { JSONObject(fallbackBaseJson) }.getOrElse { JSONObject() }
+            val fallbackObj = runCatching { JSONObject(fallbackBaseJson) }.getOrElse { JSONObject() }
+            if (requiredSwitches.isEmpty()) return fallbackObj.toString()
+            val scoped = JSONObject()
             for (flag in requiredSwitches) {
                 if (flag.isBlank()) continue
-                when {
-                    liveDefaults.containsKey(flag) -> obj.put(flag, liveDefaults[flag] == true)
-                    !obj.has(flag) -> obj.put(flag, false)
+                val value = when {
+                    liveDefaults.containsKey(flag) -> liveDefaults[flag] == true
+                    fallbackObj.has(flag) -> fallbackObj.optBoolean(flag, false)
+                    else -> false
                 }
+                scoped.put(flag, value)
             }
-            return obj.toString()
+            return scoped.toString()
         }
 
         /**
@@ -855,14 +937,16 @@ class XEndpointRegistry(
             existingJson: String? = null,
         ): String? {
             if (requiredToggles.isEmpty()) return existingJson
-            val obj = existingJson?.let { runCatching { JSONObject(it) }.getOrNull() } ?: JSONObject()
+            val existingObj = existingJson?.let { runCatching { JSONObject(it) }.getOrNull() }
+            val obj = JSONObject()
             for (toggle in requiredToggles) {
-                if (toggle.isBlank() || obj.has(toggle)) continue
-                val defaultVal = when (toggle) {
-                    "withArticleRichContentState", "withAuxiliaryUserLabels" -> true
+                if (toggle.isBlank()) continue
+                val value = when {
+                    existingObj != null && existingObj.has(toggle) -> existingObj.optBoolean(toggle, false)
+                    toggle == "withArticleRichContentState" || toggle == "withAuxiliaryUserLabels" -> true
                     else -> false
                 }
-                obj.put(toggle, defaultVal)
+                obj.put(toggle, value)
             }
             return if (obj.length() > 0) obj.toString() else null
         }

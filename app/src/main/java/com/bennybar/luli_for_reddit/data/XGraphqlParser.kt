@@ -2,6 +2,7 @@ package com.bennybar.luli_for_reddit.data
 
 import com.bennybar.luli_for_reddit.core.net.AdaptiveImageQualitySelector
 import com.bennybar.luli_for_reddit.model.ArticleBlock
+import com.bennybar.luli_for_reddit.model.CommunitiesHubData
 import com.bennybar.luli_for_reddit.model.CommunityNote
 import com.bennybar.luli_for_reddit.model.DmConversation
 import com.bennybar.luli_for_reddit.model.DmMessage
@@ -958,28 +959,99 @@ object XGraphqlParser {
         }
     }
 
-    fun parseCommunities(rawJson: String): List<XCommunity> {
+    fun parseCommunities(rawJson: String, forceJoined: Boolean = false): List<XCommunity> {
         val root = runCatching { JSONObject(rawJson) }.getOrNull() ?: return emptyList()
-        val out = mutableListOf<XCommunity>()
-        val seen = HashSet<String>()
-        collectCommunityObjects(root, out, seen)
-        return out
+        val out = LinkedHashMap<String, XCommunity>()
+        collectCommunityObjects(root, out, forceJoined = forceJoined)
+        return out.values.toList()
     }
 
     fun parseCommunityDetail(rawJson: String): XCommunity? = parseCommunities(rawJson).firstOrNull()
 
-    private fun collectCommunityObjects(node: Any?, out: MutableList<XCommunity>, seen: MutableSet<String>) {
+    /**
+     * Merges one or more X Communities GraphQL payloads (e.g., `CommunitiesMembershipsSlice`,
+     * `UserCommunities`, `CommunitiesExploreTimeline`, `CommunitiesRankedTimeline`,
+     * `CommunitiesMainPageTimeline`) into a unified [CommunitiesHubData] containing
+     * Joined communities, Discover communities, and Discover feed tweets.
+     */
+    fun parseCommunitiesHub(payloads: Map<String, String>): CommunitiesHubData {
+        if (payloads.isEmpty()) return CommunitiesHubData()
+        val mergedCommunities = LinkedHashMap<String, XCommunity>()
+        val mergedTweets = mutableListOf<Tweet>()
+        val seenTweetIds = HashSet<String>()
+        var bottomCursor: String? = null
+
+        for ((opName, rawJson) in payloads) {
+            if (rawJson.isBlank()) continue
+            val isMembershipOp = opName.contains("Membership", ignoreCase = true) ||
+                opName.equals("UserCommunities", ignoreCase = true) ||
+                opName.contains("TabBar", ignoreCase = true)
+
+            val parsedCommunities = parseCommunities(rawJson, forceJoined = isMembershipOp)
+            for (c in parsedCommunities) {
+                val prev = mergedCommunities[c.id]
+                mergedCommunities[c.id] = if (prev == null) {
+                    c
+                } else {
+                    prev.copy(
+                        name = prev.name.ifBlank { c.name },
+                        description = if (prev.description.length >= c.description.length) prev.description else c.description,
+                        bannerUrl = prev.bannerUrl.ifBlank { c.bannerUrl },
+                        memberCount = maxOf(prev.memberCount, c.memberCount),
+                        isJoined = prev.isJoined || c.isJoined,
+                        role = prev.role.ifBlank { c.role },
+                        rules = if (prev.rules.isNotEmpty()) prev.rules else c.rules,
+                    )
+                }
+            }
+
+            val page = parseTimelinePage(rawJson)
+            for (tweet in page.tweets) {
+                if (seenTweetIds.add(tweet.id)) {
+                    mergedTweets.add(tweet)
+                }
+            }
+            if (bottomCursor.isNullOrBlank() && !page.bottomCursor.isNullOrBlank()) {
+                bottomCursor = page.bottomCursor
+            }
+        }
+
+        val all = mergedCommunities.values.toList()
+        val joined = all.filter { it.isJoined }
+        val discovered = all.filterNot { it.isJoined }
+        return CommunitiesHubData(
+            joined = joined,
+            discovered = discovered,
+            feedTweets = mergedTweets,
+            bottomCursor = bottomCursor,
+        )
+    }
+
+    private fun collectCommunityObjects(
+        node: Any?,
+        out: LinkedHashMap<String, XCommunity>,
+        forceJoined: Boolean,
+    ) {
         when (node) {
             is JSONObject -> {
                 val isCommunity = node.optString("__typename").equals("Community", ignoreCase = true) ||
                     (node.has("member_count") && node.has("name") && (node.has("id_str") || node.has("rest_id")))
                 if (isCommunity) {
                     val id = node.optString("id_str").ifBlank { node.optString("rest_id") }
-                    val name = node.optString("name")
-                    if (id.isNotBlank() && name.isNotBlank() && seen.add(id)) {
+                    val name = node.optString("name").trim()
+                    if (id.isNotBlank() && name.isNotBlank()) {
                         val banner = node.optJSONObject("custom_banner_media")?.optJSONObject("media_info")?.optString("original_img_url").orEmpty()
                             .ifBlank { node.optJSONObject("default_banner_media")?.optJSONObject("media_info")?.optString("original_img_url").orEmpty() }
+                            .ifBlank { node.optJSONObject("banner_media")?.optJSONObject("media_info")?.optString("original_img_url").orEmpty() }
                         val role = node.optString("role")
+                        val canLeave = node.optJSONObject("actions")
+                            ?.optJSONObject("leave_action_result")
+                            ?.optString("__typename")
+                            ?.equals("CommunityLeaveAction", ignoreCase = true) == true
+                        val isJoined = forceJoined ||
+                            (role.isNotBlank() && !role.equals("NonMember", ignoreCase = true)) ||
+                            node.optBoolean("is_member", false) ||
+                            canLeave
                         val rules = mutableListOf<String>()
                         val rulesArr = node.optJSONArray("rules")
                         if (rulesArr != null) {
@@ -988,25 +1060,36 @@ object XGraphqlParser {
                                 if (rName.isNotBlank()) rules.add(rName)
                             }
                         }
-                        out.add(
-                            XCommunity(
-                                id = id,
-                                name = name,
-                                description = node.optString("description"),
-                                bannerUrl = banner,
-                                memberCount = node.optLong("member_count"),
-                                isJoined = role.isNotBlank() && !role.equals("NonMember", ignoreCase = true),
-                                role = role,
-                                rules = rules,
-                            ),
+                        val candidate = XCommunity(
+                            id = id,
+                            name = name,
+                            description = node.optString("description"),
+                            bannerUrl = banner,
+                            memberCount = node.optLong("member_count"),
+                            isJoined = isJoined,
+                            role = role,
+                            rules = rules,
                         )
+                        val prev = out[id]
+                        out[id] = if (prev == null) {
+                            candidate
+                        } else {
+                            prev.copy(
+                                description = if (prev.description.length >= candidate.description.length) prev.description else candidate.description,
+                                bannerUrl = prev.bannerUrl.ifBlank { candidate.bannerUrl },
+                                memberCount = maxOf(prev.memberCount, candidate.memberCount),
+                                isJoined = prev.isJoined || candidate.isJoined,
+                                role = prev.role.ifBlank { candidate.role },
+                                rules = if (prev.rules.isNotEmpty()) prev.rules else candidate.rules,
+                            )
+                        }
                     }
                 }
                 val keys = node.keys()
-                while (keys.hasNext()) collectCommunityObjects(node.opt(keys.next()), out, seen)
+                while (keys.hasNext()) collectCommunityObjects(node.opt(keys.next()), out, forceJoined)
             }
             is JSONArray -> {
-                for (i in 0 until node.length()) collectCommunityObjects(node.opt(i), out, seen)
+                for (i in 0 until node.length()) collectCommunityObjects(node.opt(i), out, forceJoined)
             }
         }
     }
@@ -1502,12 +1585,20 @@ object XGraphqlParser {
         return all.firstOrNull { it.length() > 0 } ?: all.firstOrNull()
     }
 
-    private fun findAllInstructionsArrays(node: JSONObject, out: MutableList<JSONArray> = mutableListOf()): List<JSONArray> {
-        node.optJSONArray("instructions")?.let { if (it.length() > 0) out.add(it) }
-        val keys = node.keys()
-        while (keys.hasNext()) {
-            val child = node.optJSONObject(keys.next())
-            if (child != null) findAllInstructionsArrays(child, out)
+    private fun findAllInstructionsArrays(node: Any?, out: MutableList<JSONArray> = mutableListOf()): List<JSONArray> {
+        when (node) {
+            is JSONObject -> {
+                node.optJSONArray("instructions")?.let { if (it.length() > 0) out.add(it) }
+                val keys = node.keys()
+                while (keys.hasNext()) {
+                    findAllInstructionsArrays(node.opt(keys.next()), out)
+                }
+            }
+            is JSONArray -> {
+                for (i in 0 until node.length()) {
+                    findAllInstructionsArrays(node.opt(i), out)
+                }
+            }
         }
         return out
     }

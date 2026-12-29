@@ -244,7 +244,11 @@ class XClient(
                 vars.put("withQuickPromoteEligibilityTweetFields", true)
             }
             "UserTweetsAndReplies" -> {
+                // X's live web Replies query passes includePromotedContent=true alongside withCommunity & withVoice.
+                // Promoted items are filtered cleanly during timeline parsing.
+                vars.put("includePromotedContent", true)
                 vars.put("withCommunity", true)
+                vars.put("withVoice", true)
             }
             "UserMedia" -> {
                 vars.put("withClientEventToken", false)
@@ -450,25 +454,45 @@ class XClient(
         )
     }
 
-    suspend fun fetchCommunitiesExplore(account: XAccountSession, cursor: String? = null): Result<String> {
-        val vars = JSONObject().put("count", 20)
+    suspend fun fetchCommunitiesJoined(account: XAccountSession, cursor: String? = null): Result<Pair<String, String>> {
+        val vars = JSONObject().put("count", 25)
         if (!cursor.isNullOrBlank()) vars.put("cursor", cursor)
-        return executeGraphqlGet(
-            operationName = "CommunitiesMainPageTimeline",
+        return executeGraphqlCandidates(
+            candidates = XConstants.COMMUNITIES_JOINED_CANDIDATES,
             variables = vars,
             account = account,
             refererOverride = "${XConstants.BASE_URL}/i/communities",
+            useFastClient = true,
+            patternFallback = Regex("""Communit.*(Membership|User|Tab)""", RegexOption.IGNORE_CASE),
+        )
+    }
+
+    suspend fun fetchCommunitiesExplore(account: XAccountSession, cursor: String? = null): Result<Pair<String, String>> {
+        val vars = JSONObject().put("count", 20)
+        if (!cursor.isNullOrBlank()) vars.put("cursor", cursor)
+        return executeGraphqlCandidates(
+            candidates = XConstants.COMMUNITIES_EXPLORE_CANDIDATES,
+            variables = vars,
+            account = account,
+            refererOverride = "${XConstants.BASE_URL}/i/communities/explore",
+            useFastClient = true,
+            patternFallback = Regex("""Communit.*(Explore|Ranked|MainPage|Timeline)""", RegexOption.IGNORE_CASE),
         )
     }
 
     suspend fun fetchCommunityDetail(account: XAccountSession, communityId: String): Result<String> {
-        val vars = JSONObject().put("communityId", communityId)
-        return executeGraphqlGet(
-            operationName = "CommunityQuery",
+        val vars = JSONObject()
+            .put("communityId", communityId)
+            .put("withDmMuting", false)
+            .put("withSafetyModeUserFields", true)
+        return executeGraphqlCandidates(
+            candidates = XConstants.COMMUNITY_DETAIL_CANDIDATES,
             variables = vars,
             account = account,
             refererOverride = "${XConstants.BASE_URL}/i/communities/$communityId",
-        )
+            useFastClient = true,
+            patternFallback = Regex("""Communit.*(FetchOne|Query|Detail)""", RegexOption.IGNORE_CASE),
+        ).map { it.second }
     }
 
     suspend fun fetchCommunityTweets(
@@ -485,12 +509,14 @@ class XClient(
             .put("rankingMode", rankingMode)
             .put("withCommunity", true)
         if (!cursor.isNullOrBlank()) vars.put("cursor", cursor)
-        return executeGraphqlGet(
-            operationName = "CommunityTweetsTimeline",
+        return executeGraphqlCandidates(
+            candidates = XConstants.COMMUNITY_TWEETS_CANDIDATES,
             variables = vars,
             account = account,
             refererOverride = "${XConstants.BASE_URL}/i/communities/$communityId",
-        )
+            useFastClient = true,
+            patternFallback = Regex("""Community(Tweets|Ranked)Timeline""", RegexOption.IGNORE_CASE),
+        ).map { it.second }
     }
 
     suspend fun setCommunityMembership(account: XAccountSession, communityId: String, join: Boolean): Result<String> {
@@ -1044,6 +1070,38 @@ class XClient(
     }
 
     /**
+     * Tries ranked live GraphQL candidate operations without triggering a 12-second single-op
+     * browser wait per miss; callers can escalate cleanly to multi-op live capture once if all fail.
+     */
+    private suspend fun executeGraphqlCandidates(
+        candidates: List<String>,
+        variables: JSONObject,
+        account: XAccountSession,
+        refererOverride: String? = null,
+        useFastClient: Boolean = true,
+        patternFallback: Regex? = null,
+    ): Result<Pair<String, String>> {
+        val resolvedOps = registry.resolveCandidateOperations(candidates, patternFallback)
+            .ifEmpty { candidates }
+        var lastFailure: Throwable? = null
+        for (op in resolvedOps.take(4)) {
+            val res = executeGraphqlGet(
+                operationName = op,
+                variables = variables,
+                account = account,
+                refererOverride = refererOverride,
+                useFastClient = useFastClient,
+                allowBrowserHeal = false,
+            )
+            if (res.isSuccess) {
+                return Result.success(op to res.getOrThrow())
+            }
+            lastFailure = res.exceptionOrNull()
+        }
+        return Result.failure(lastFailure ?: XApiException.NotFoundOrInvalidTxId(candidates.firstOrNull() ?: "GraphQL", 404))
+    }
+
+    /**
      * Last-resort first-party fallback: loads [pageUrl] inside the authenticated headless WebView,
      * captures the live GraphQL JSON response that `x.com` receives for [operationName], and also
      * persists any newly sniffed endpoint hashes/features/fieldToggles/method.
@@ -1061,6 +1119,28 @@ class XClient(
         )
         if (!raw.isNullOrBlank()) Result.success(raw)
         else Result.failure(XApiException.NotFoundOrInvalidTxId(operationName, 404))
+    }
+
+    /**
+     * Single-pass multi-operation live capture: loads [pageUrl] once inside the authenticated
+     * headless WebView and returns EVERY GraphQL response matching [matchPredicate] while
+     * recording all sniffed live hashes, features, fieldToggles, variable flags, and XPFF header.
+     */
+    suspend fun fetchMatchingOperationsViaBrowserFallback(
+        account: XAccountSession,
+        pageUrl: String,
+        matchPredicate: (String) -> Boolean,
+        settleAfterFirstMs: Long = 1_600L,
+        timeoutMs: Long = 12_500L,
+    ): Map<String, String> = withContext(Dispatchers.IO) {
+        val activeAcct = latestAccountSnapshot(account)
+        registry.captureMatchingGraphqlResponsesViaBrowser(
+            pageUrl = pageUrl,
+            cookieHeader = activeAcct.cookieHeader,
+            matchPredicate = matchPredicate,
+            settleAfterFirstMs = settleAfterFirstMs,
+            timeoutMs = timeoutMs,
+        )
     }
 
     private suspend fun executeRestGet(
@@ -1217,26 +1297,32 @@ class XClient(
         account: XAccountSession,
         txId: String,
         refererOverride: String? = null,
-    ): Request.Builder = Request.Builder()
-        .url(url)
-        .header("Authorization", "Bearer ${XConstants.WEB_BEARER_TOKEN}")
-        .header("Cookie", account.cookieHeader)
-        .header("x-csrf-token", account.ct0)
-        .header("x-twitter-auth-type", "OAuth2Session")
-        .header("x-twitter-active-user", "yes")
-        .header("x-twitter-client-language", "en")
-        .header("x-client-transaction-id", txId)
-        .header("User-Agent", XConstants.WEB_USER_AGENT)
-        .header("Accept-Language", "en-US,en;q=0.9")
-        .header("sec-ch-ua", """"Chromium";v="135", "Not-A.Brand";v="8", "Google Chrome";v="135"""")
-        .header("sec-ch-ua-mobile", "?0")
-        .header("sec-ch-ua-platform", """"Windows"""")
-        .header("sec-fetch-dest", "empty")
-        .header("sec-fetch-mode", "cors")
-        .header("sec-fetch-site", "same-origin")
-        .header("Referer", refererOverride ?: "${XConstants.BASE_URL}/home")
-        .header("Origin", XConstants.BASE_URL)
-        .header("Accept", "*/*")
+    ): Request.Builder {
+        val builder = Request.Builder()
+            .url(url)
+            .header("Authorization", "Bearer ${XConstants.WEB_BEARER_TOKEN}")
+            .header("Cookie", account.cookieHeader)
+            .header("x-csrf-token", account.ct0)
+            .header("x-twitter-auth-type", "OAuth2Session")
+            .header("x-twitter-active-user", "yes")
+            .header("x-twitter-client-language", "en")
+            .header("x-client-transaction-id", txId)
+            .header("User-Agent", XConstants.WEB_USER_AGENT)
+            .header("Accept-Language", "en-US,en;q=0.9")
+            .header("sec-ch-ua", """"Chromium";v="135", "Not-A.Brand";v="8", "Google Chrome";v="135"""")
+            .header("sec-ch-ua-mobile", "?0")
+            .header("sec-ch-ua-platform", """"Windows"""")
+            .header("sec-fetch-dest", "empty")
+            .header("sec-fetch-mode", "cors")
+            .header("sec-fetch-site", "same-origin")
+            .header("Referer", refererOverride ?: "${XConstants.BASE_URL}/home")
+            .header("Origin", XConstants.BASE_URL)
+            .header("Accept", "*/*")
+        registry.currentXpForwardedFor()?.let { xpff ->
+            builder.header("x-xp-forwarded-for", xpff)
+        }
+        return builder
+    }
 
     companion object {
         private const val GUEST_TOKEN_TTL_MS = 30 * 60 * 1000L

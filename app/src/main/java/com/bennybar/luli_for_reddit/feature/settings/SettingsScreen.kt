@@ -6,6 +6,16 @@ import android.os.Build
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -17,17 +27,21 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Code
 import androidx.compose.material.icons.rounded.ColorLens
 import androidx.compose.material.icons.rounded.DeleteSweep
@@ -71,6 +85,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -80,18 +95,23 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil3.SingletonImageLoader
 import com.bennybar.luli_for_reddit.app
 import com.bennybar.luli_for_reddit.feature.media.clearVideoCache
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import java.io.File
 import com.bennybar.luli_for_reddit.core.AppIcon
@@ -102,8 +122,11 @@ import com.bennybar.luli_for_reddit.core.relativeTime
 import com.bennybar.luli_for_reddit.feature.about.UpdateUiState
 import com.bennybar.luli_for_reddit.feature.about.showWhatsNewSheet
 import com.bennybar.luli_for_reddit.feature.feed.BloomTopBar
+import com.bennybar.luli_for_reddit.feature.feed.ExpressiveEmptyState
+import com.bennybar.luli_for_reddit.feature.feed.Haptics
 import com.bennybar.luli_for_reddit.feature.feed.collapsingHeader
 import com.bennybar.luli_for_reddit.feature.feed.rememberPageHeader
+import com.bennybar.luli_for_reddit.feature.feed.rememberView
 import com.bennybar.luli_for_reddit.feature.inbox.InboxNotifications
 import com.bennybar.luli_for_reddit.feature.media.MediaFolderSettingRow
 import com.bennybar.luli_for_reddit.feature.post.validateAiBaseUrl
@@ -123,23 +146,14 @@ import com.bennybar.luli_for_reddit.settings.ThemeMode
 import com.bennybar.luli_for_reddit.settings.ThreadFabPosition
 import com.bennybar.luli_for_reddit.settings.autoplayMode
 import com.bennybar.luli_for_reddit.settings.readDim
-import com.bennybar.luli_for_reddit.ui.AppIconPreview
 import com.bennybar.luli_for_reddit.ui.groupRowClip
+import com.bennybar.luli_for_reddit.ui.switchThumb
 import kotlinx.coroutines.launch
 
-private enum class SettingsCategory(val title: String, val subtitle: String, val icon: ImageVector) {
-    APPEARANCE("Appearance", "Live preview, Calm / Cards / Compact, colors & fonts", Icons.Rounded.Palette),
-    FEED_MEDIA("Feed & Media", "Gallery carousel, autoplay, Data Saver & timelines", Icons.Rounded.DynamicFeed),
-    GESTURES("Gestures & Controls", "Swipe actions & floating action button", Icons.Rounded.TouchApp),
-    MIX_FILTERS("Ilay Mix & Filters", "On-device For You ranking & muted words/tags", Icons.Rounded.Tune),
-    NOTIF_AI("Notifications & AI", "Background alerts, AI summaries & translation", Icons.Rounded.AutoAwesome),
-    DATA_HEALTH("Data, Backup & X Health", "Endpoint diagnostics, backup & cache", Icons.Rounded.HealthAndSafety),
-    PRIVACY_ABOUT("Privacy & About", "App lock, updates & version info", Icons.Rounded.Info),
-}
-
 /**
- * Organized Bloom Settings Hub modeled on original Ilay for Reddit:
- * a clean category list with tinted circular icons opening focused sub-pages.
+ * Organized Bloom Settings Hub modeled on Ilay for Reddit:
+ * expressive stacked category cards with live summary pills, instant deep search across
+ * every individual setting, spring directional transitions, and a live Appearance preview stage.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -149,14 +163,21 @@ fun SettingsScreen() {
     val settings by app.settings.state.collectAsStateWithLifecycle()
     val diagnostics by app.endpointRegistry.diagnostics.collectAsStateWithLifecycle()
     val rateLimit by app.rateLimit.collectAsStateWithLifecycle()
+    val updateState by app.updater.state.collectAsStateWithLifecycle()
+    val view = rememberView()
 
     var activeCategoryName by rememberSaveable { mutableStateOf<String?>(null) }
     val activeCategory = activeCategoryName?.let { n -> SettingsCategory.entries.firstOrNull { it.name == n } }
     var searchQuery by rememberSaveable { mutableStateOf("") }
+    var highlightedSettingTitle by remember { mutableStateOf<String?>(null) }
+    var pendingScrollSection by remember { mutableIntStateOf(-1) }
     var showAiDialog by remember { mutableStateOf(false) }
     var refreshingEndpoints by remember { mutableStateOf(false) }
 
-    BackHandler(enabled = activeCategory != null) { activeCategoryName = null }
+    BackHandler(enabled = activeCategory != null) {
+        Haptics.selection(view)
+        activeCategoryName = null
+    }
 
     val exportBackupLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.CreateDocument("application/json"),
@@ -196,7 +217,10 @@ fun SettingsScreen() {
 
     val hubListState = rememberLazyListState()
     val hubCollapsing = rememberPageHeader(hubListState)
-    val subListState = rememberLazyListState()
+
+    val hasUpdateBadge = updateState is UpdateUiState.Available ||
+        updateState is UpdateUiState.Downloading ||
+        updateState is UpdateUiState.ReadyToInstall
 
     Scaffold(
         topBar = {
@@ -206,7 +230,13 @@ fun SettingsScreen() {
                 BloomTopBar(
                     title = activeCategory.title,
                     navigation = {
-                        IconButton(onClick = { activeCategoryName = null }) {
+                        IconButton(
+                            onClick = {
+                                Haptics.selection(view)
+                                activeCategoryName = null
+                            },
+                            modifier = Modifier.testTag("settings_subpage_back"),
+                        ) {
                             Icon(Icons.AutoMirrored.Rounded.ArrowBack, "Back to Settings")
                         }
                     },
@@ -215,81 +245,206 @@ fun SettingsScreen() {
         },
         modifier = if (activeCategory == null) Modifier.collapsingHeader(hubCollapsing) else Modifier,
     ) { pad ->
-        if (activeCategory == null) {
-            val cs = MaterialTheme.colorScheme
-            val iconTints = listOf(
-                cs.primaryContainer to cs.onPrimaryContainer,
-                cs.secondaryContainer to cs.onSecondaryContainer,
-                cs.tertiaryContainer to cs.onTertiaryContainer,
-                cs.primaryContainer to cs.onPrimaryContainer,
-                cs.secondaryContainer to cs.onSecondaryContainer,
-                cs.tertiaryContainer to cs.onTertiaryContainer,
-                cs.surfaceContainerHighest to cs.onSurfaceVariant,
-            )
-            LazyColumn(
-                state = hubListState,
-                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
-                verticalArrangement = Arrangement.spacedBy(2.dp),
-                modifier = Modifier.fillMaxSize().padding(pad),
-            ) {
-                item(key = "settings_search") {
-                    OutlinedTextField(
-                        value = searchQuery,
-                        onValueChange = { searchQuery = it },
-                        placeholder = { Text("Search settings") },
-                        leadingIcon = { Icon(Icons.Rounded.Search, null) },
-                        singleLine = true,
-                        shape = RoundedCornerShape(24.dp),
-                        modifier = Modifier.fillMaxWidth().padding(bottom = 10.dp),
-                    )
+        AnimatedContent(
+            targetState = activeCategory,
+            transitionSpec = {
+                val springSlide = spring<androidx.compose.ui.unit.IntOffset>(
+                    stiffness = Spring.StiffnessMediumLow,
+                    dampingRatio = Spring.DampingRatioNoBouncy,
+                )
+                val enteringSub = targetState != null && initialState == null
+                if (enteringSub) {
+                    (slideInHorizontally(springSlide) { it / 4 } + fadeIn()) togetherWith
+                        (slideOutHorizontally(springSlide) { -it / 6 } + fadeOut())
+                } else {
+                    (slideInHorizontally(springSlide) { -it / 5 } + fadeIn()) togetherWith
+                        (slideOutHorizontally(springSlide) { it / 4 } + fadeOut())
                 }
-                item(key = "categories") {
-                    val q = searchQuery.trim().lowercase()
-                    val filtered = SettingsCategory.entries.filter {
-                        q.isBlank() || it.title.lowercase().contains(q) || it.subtitle.lowercase().contains(q)
+            },
+            label = "settings_hub_nav",
+            modifier = Modifier.fillMaxSize().padding(pad),
+        ) { targetCategory ->
+            if (targetCategory == null) {
+                val cs = MaterialTheme.colorScheme
+                val borderAlpha = if (cs.surface.luminance() < 0.5f) 0.24f else 0.14f
+                val iconTints = listOf(
+                    cs.primaryContainer to cs.onPrimaryContainer,
+                    cs.secondaryContainer to cs.onSecondaryContainer,
+                    cs.tertiaryContainer to cs.onTertiaryContainer,
+                    cs.primaryContainer to cs.onPrimaryContainer,
+                    cs.secondaryContainer to cs.onSecondaryContainer,
+                    cs.tertiaryContainer to cs.onTertiaryContainer,
+                    cs.surfaceContainerHighest to cs.onSurfaceVariant,
+                )
+                val searchMatches = remember(searchQuery) { SettingsSearchIndex.search(searchQuery) }
+                val isSearching = searchQuery.trim().isNotEmpty()
+
+                LazyColumn(
+                    state = hubListState,
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier.fillMaxSize().testTag("settings_hub_list"),
+                ) {
+                    item(key = "settings_search") {
+                        SettingsBloomSearchBar(
+                            query = searchQuery,
+                            onQueryChange = { searchQuery = it },
+                            borderAlpha = borderAlpha,
+                        )
                     }
-                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        filtered.forEachIndexed { idx, cat ->
-                            val (bg, fg) = iconTints[SettingsCategory.entries.indexOf(cat) % iconTints.size]
-                            val first = idx == 0
-                            val last = idx == filtered.lastIndex
-                            val subtitle = if (cat == SettingsCategory.PRIVACY_ABOUT) {
-                                "App lock, updates & v${XConstants.APP_VERSION}"
-                            } else {
-                                cat.subtitle
+
+                    if (isSearching) {
+                        if (searchMatches.isEmpty()) {
+                            item(key = "search_empty") {
+                                ExpressiveEmptyState(
+                                    icon = Icons.Rounded.Search,
+                                    title = "No settings match \"$searchQuery\"",
+                                    subtitle = "Try searching for theme, AMOLED, autoplay, swipe, cache, or updates.",
+                                    actionLabel = "Clear search",
+                                    onAction = { searchQuery = "" },
+                                    actionTestTag = "settings_search_clear_empty",
+                                )
                             }
-                            CategoryRow(
-                                title = cat.title,
-                                subtitle = subtitle,
-                                icon = cat.icon,
-                                badgeBg = bg,
-                                badgeFg = fg,
-                                first = first,
-                                last = last,
-                                tag = "settings_cat_${cat.name.lowercase()}",
-                                onClick = { activeCategoryName = cat.name },
-                            )
+                        } else {
+                            item(key = "search_results_header") {
+                                Text(
+                                    text = "${searchMatches.size} matching ${if (searchMatches.size == 1) "setting" else "settings"}",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = cs.primary,
+                                    fontWeight = FontWeight.SemiBold,
+                                    modifier = Modifier.padding(horizontal = 6.dp),
+                                )
+                            }
+                            item(key = "search_results_list") {
+                                Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                    searchMatches.forEachIndexed { idx, entry ->
+                                        val (bg, fg) = iconTints[SettingsCategory.entries.indexOf(entry.category) % iconTints.size]
+                                        SettingsSearchResultRow(
+                                            entry = entry,
+                                            badgeBg = bg,
+                                            badgeFg = fg,
+                                            borderAlpha = borderAlpha,
+                                            first = idx == 0,
+                                            last = idx == searchMatches.lastIndex,
+                                            onClick = {
+                                                Haptics.selection(view)
+                                                highlightedSettingTitle = entry.title
+                                                pendingScrollSection = entry.sectionIndex
+                                                activeCategoryName = entry.category.name
+                                            },
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    } else {
+                        item(key = "categories") {
+                            Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                SettingsCategory.entries.forEachIndexed { idx, cat ->
+                                    val (bg, fg) = iconTints[idx % iconTints.size]
+                                    val first = idx == 0
+                                    val last = idx == SettingsCategory.entries.lastIndex
+                                    val summaryPill = when (cat) {
+                                        SettingsCategory.APPEARANCE ->
+                                            "${settings.postDisplay.label} · ${if (settings.amoled) "AMOLED" else settings.themeMode.label}"
+                                        SettingsCategory.FEED_MEDIA ->
+                                            if (settings.dataSaver) "Data Saver" else autoplayMode(settings.autoplayMedia, settings.autoplayWifiOnly).label
+                                        SettingsCategory.GESTURES ->
+                                            if (settings.swipeActions) "Swipes On" else "Swipes Off"
+                                        SettingsCategory.MIX_FILTERS -> "On-device"
+                                        SettingsCategory.NOTIF_AI ->
+                                            if (settings.notifyInbox) "Alerts On" else "Alerts Off"
+                                        SettingsCategory.DATA_HEALTH ->
+                                            "${diagnostics.syncedEndpointCount} ops"
+                                        SettingsCategory.PRIVACY_ABOUT ->
+                                            if (hasUpdateBadge) "Update" else "v${XConstants.APP_VERSION}"
+                                    }
+                                    val highlightPill = cat == SettingsCategory.PRIVACY_ABOUT && hasUpdateBadge
+                                    CategoryRow(
+                                        title = cat.title,
+                                        subtitle = cat.subtitle,
+                                        summaryPill = summaryPill,
+                                        highlightPill = highlightPill,
+                                        icon = cat.icon,
+                                        badgeBg = bg,
+                                        badgeFg = fg,
+                                        borderAlpha = borderAlpha,
+                                        first = first,
+                                        last = last,
+                                        tag = "settings_cat_${cat.name.lowercase()}",
+                                        onClick = {
+                                            Haptics.selection(view)
+                                            highlightedSettingTitle = null
+                                            pendingScrollSection = -1
+                                            activeCategoryName = cat.name
+                                        },
+                                    )
+                                }
+                            }
                         }
                     }
                 }
-            }
-        } else {
-            Column(Modifier.fillMaxSize().padding(pad)) {
-                if (activeCategory == SettingsCategory.APPEARANCE) {
-                    Box(Modifier.padding(start = 14.dp, end = 14.dp, top = 8.dp, bottom = 6.dp)) {
-                        AppearancePreview()
+            } else {
+                val subListState = rememberLazyListState()
+                LaunchedEffect(targetCategory, pendingScrollSection) {
+                    if (pendingScrollSection >= 0) {
+                        runCatching { subListState.animateScrollToItem(pendingScrollSection) }
+                        pendingScrollSection = -1
                     }
                 }
-                LazyColumn(
-                    state = subListState,
-                    contentPadding = PaddingValues(14.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
-                    modifier = Modifier.weight(1f).fillMaxWidth(),
-                ) {
-                    when (activeCategory) {
-                        SettingsCategory.APPEARANCE -> {
-                            item {
-                                SettingsGroup("Layout & Typography") {
+                LaunchedEffect(highlightedSettingTitle) {
+                    if (highlightedSettingTitle != null) {
+                        delay(2_600L)
+                        highlightedSettingTitle = null
+                    }
+                }
+                Column(Modifier.fillMaxSize()) {
+                    AnimatedVisibility(visible = highlightedSettingTitle != null) {
+                        Surface(
+                            shape = CircleShape,
+                            color = MaterialTheme.colorScheme.primaryContainer,
+                            modifier = Modifier
+                                .padding(horizontal = 16.dp, vertical = 6.dp)
+                                .fillMaxWidth()
+                                .testTag("settings_deep_link_banner"),
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Icon(
+                                    Icons.Rounded.AutoAwesome,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                                Text(
+                                    text = "Jumped to ${highlightedSettingTitle.orEmpty()}",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
+                    }
+                    if (targetCategory == SettingsCategory.APPEARANCE) {
+                        Box(Modifier.padding(start = 14.dp, end = 14.dp, top = 8.dp, bottom = 6.dp)) {
+                            AppearancePreview()
+                        }
+                    }
+                    LazyColumn(
+                        state = subListState,
+                        contentPadding = PaddingValues(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                        modifier = Modifier.weight(1f).fillMaxWidth(),
+                    ) {
+                        when (targetCategory) {
+                            SettingsCategory.APPEARANCE -> {
+                                item {
+                                    SettingsGroup("Layout & Typography") {
                                     InlineChoice(
                                         title = "Post layout (7 styles)",
                                         icon = Icons.Rounded.Palette,
@@ -873,7 +1028,6 @@ fun SettingsScreen() {
 
                     SettingsCategory.PRIVACY_ABOUT -> {
                         item {
-                            val updateState by app.updater.state.collectAsStateWithLifecycle()
                             val updateTitle = when (val u = updateState) {
                                 is UpdateUiState.Checking -> "Checking GitHub Releases…"
                                 is UpdateUiState.Available -> "Update Available (${u.release.tagName})"
@@ -945,6 +1099,7 @@ fun SettingsScreen() {
                     }
                 }
             }
+        }
             }
         }
     }
@@ -955,19 +1110,152 @@ fun SettingsScreen() {
 }
 
 @Composable
+private fun SettingsBloomSearchBar(
+    query: String,
+    onQueryChange: (String) -> Unit,
+    borderAlpha: Float,
+) {
+    val cs = MaterialTheme.colorScheme
+    Surface(
+        shape = CircleShape,
+        color = cs.surfaceContainerHigh,
+        border = BorderStroke(0.75.dp, cs.outlineVariant.copy(alpha = borderAlpha)),
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 52.dp)
+            .testTag("settings_search_field"),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 16.dp, end = 6.dp, top = 4.dp, bottom = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.Search,
+                contentDescription = null,
+                tint = cs.onSurfaceVariant,
+                modifier = Modifier.size(20.dp),
+            )
+            Spacer(Modifier.width(10.dp))
+            Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
+                if (query.isEmpty()) {
+                    Text(
+                        text = "Search any setting (AMOLED, swipe, cache…)",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = cs.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                BasicTextField(
+                    value = query,
+                    onValueChange = onQueryChange,
+                    singleLine = true,
+                    textStyle = MaterialTheme.typography.bodyMedium.copy(color = cs.onSurface),
+                    cursorBrush = SolidColor(cs.primary),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+            if (query.isNotEmpty()) {
+                IconButton(
+                    onClick = { onQueryChange("") },
+                    modifier = Modifier.testTag("settings_search_clear"),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Close,
+                        contentDescription = "Clear search",
+                        tint = cs.onSurfaceVariant,
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SettingsSearchResultRow(
+    entry: SettingSearchEntry,
+    badgeBg: Color,
+    badgeFg: Color,
+    borderAlpha: Float,
+    first: Boolean,
+    last: Boolean,
+    onClick: () -> Unit,
+) {
+    val cs = MaterialTheme.colorScheme
+    Surface(
+        color = cs.surfaceContainerLow,
+        border = BorderStroke(0.75.dp, cs.outlineVariant.copy(alpha = borderAlpha)),
+        modifier = Modifier
+            .fillMaxWidth()
+            .groupRowClip(first = first, last = last)
+            .clickable(onClick = onClick)
+            .testTag("settings_search_result_${entry.id}"),
+    ) {
+        Row(
+            Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Box(
+                Modifier.size(36.dp).clip(CircleShape).background(badgeBg),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(entry.category.icon, null, tint = badgeFg, modifier = Modifier.size(18.dp))
+            }
+            Spacer(Modifier.width(12.dp))
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    entry.title,
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    entry.subtitle,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = cs.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            Spacer(Modifier.width(8.dp))
+            Surface(
+                shape = CircleShape,
+                color = cs.surfaceContainerHighest,
+            ) {
+                Text(
+                    text = entry.category.title.substringBefore(" "),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = cs.onSurfaceVariant,
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                )
+            }
+        }
+    }
+}
+
+@Composable
 private fun CategoryRow(
     title: String,
     subtitle: String,
+    summaryPill: String,
+    highlightPill: Boolean,
     icon: ImageVector,
     badgeBg: Color,
     badgeFg: Color,
+    borderAlpha: Float,
     first: Boolean,
     last: Boolean,
     tag: String,
     onClick: () -> Unit,
 ) {
+    val cs = MaterialTheme.colorScheme
     Surface(
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        color = cs.surfaceContainerLow,
+        border = BorderStroke(0.75.dp, cs.outlineVariant.copy(alpha = borderAlpha)),
         modifier = Modifier
             .fillMaxWidth()
             .groupRowClip(first = first, last = last)
@@ -979,20 +1267,50 @@ private fun CategoryRow(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Box(
-                Modifier.size(40.dp).clip(CircleShape).background(badgeBg),
+                Modifier.size(42.dp).clip(CircleShape).background(badgeBg),
                 contentAlignment = Alignment.Center,
             ) {
                 Icon(icon, null, tint = badgeFg, modifier = Modifier.size(21.dp))
             }
             Spacer(Modifier.width(14.dp))
-            Column(Modifier.weight(1f)) {
-                Text(title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
-                Text(subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    title,
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    subtitle,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = cs.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
             }
+            if (summaryPill.isNotBlank()) {
+                Spacer(Modifier.width(8.dp))
+                Surface(
+                    shape = CircleShape,
+                    color = if (highlightPill) cs.primaryContainer else cs.surfaceContainerHigh,
+                ) {
+                    Text(
+                        text = summaryPill,
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = if (highlightPill) FontWeight.Bold else FontWeight.Medium,
+                        color = if (highlightPill) cs.onPrimaryContainer else cs.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
+                    )
+                }
+            }
+            Spacer(Modifier.width(4.dp))
             Icon(
                 Icons.AutoMirrored.Rounded.KeyboardArrowRight,
                 null,
-                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                tint = cs.onSurfaceVariant,
             )
         }
     }
@@ -1000,19 +1318,33 @@ private fun CategoryRow(
 
 @Composable
 private fun SettingsGroup(title: String, content: @Composable () -> Unit) {
+    val cs = MaterialTheme.colorScheme
+    val borderAlpha = if (cs.surface.luminance() < 0.5f) 0.24f else 0.14f
     Surface(
         shape = RoundedCornerShape(24.dp),
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        color = cs.surfaceContainerLow,
+        border = BorderStroke(0.75.dp, cs.outlineVariant.copy(alpha = borderAlpha)),
         modifier = Modifier.fillMaxWidth(),
     ) {
         Column(Modifier.padding(vertical = 8.dp)) {
-            Text(
-                title,
-                style = MaterialTheme.typography.labelLarge,
-                color = MaterialTheme.colorScheme.primary,
-                fontWeight = FontWeight.SemiBold,
+            Row(
                 modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
-            )
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Box(
+                    Modifier
+                        .size(width = 4.dp, height = 14.dp)
+                        .clip(CircleShape)
+                        .background(cs.primary),
+                )
+                Text(
+                    title,
+                    style = MaterialTheme.typography.labelLarge,
+                    color = cs.primary,
+                    fontWeight = FontWeight.SemiBold,
+                )
+            }
             content()
         }
     }
@@ -1026,6 +1358,7 @@ private fun SegmentedSetting(
     selectedIndex: Int,
     onSelect: (Int) -> Unit,
 ) {
+    val view = rememberView()
     Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)) {
         Text(title, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
         Spacer(Modifier.height(8.dp))
@@ -1033,9 +1366,12 @@ private fun SegmentedSetting(
             options.forEachIndexed { idx, label ->
                 SegmentedButton(
                     selected = idx == selectedIndex,
-                    onClick = { onSelect(idx) },
+                    onClick = {
+                        Haptics.selection(view)
+                        onSelect(idx)
+                    },
                     shape = SegmentedButtonDefaults.itemShape(index = idx, count = options.size),
-                    label = { Text(label, maxLines = 1) },
+                    label = { Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis) },
                 )
             }
         }
@@ -1049,10 +1385,23 @@ private fun SliderSetting(
     range: ClosedFloatingPointRange<Float>,
     onValueChange: (Float) -> Unit,
 ) {
-    Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp)) {
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+    val cs = MaterialTheme.colorScheme
+    Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp)) {
+        Row(
+            Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
             Text(title, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
-            Text("${(value * 100).toInt()}%", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Surface(shape = CircleShape, color = cs.secondaryContainer) {
+                Text(
+                    text = "${(value * 100).toInt()}%",
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = cs.onSecondaryContainer,
+                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp),
+                )
+            }
         }
         Slider(value = value, onValueChange = onValueChange, valueRange = range)
     }
@@ -1066,41 +1415,77 @@ private fun PickerDialogRow(
     selectedIndex: Int,
     onSelect: (Int) -> Unit,
 ) {
+    val cs = MaterialTheme.colorScheme
+    val view = rememberView()
     var open by remember { mutableStateOf(false) }
+    val showAsPill = valueLabel.length <= 22
     ListItem(
         headlineContent = { Text(title, fontWeight = FontWeight.Medium) },
-        supportingContent = { Text(valueLabel) },
-        trailingContent = { Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, null) },
+        supportingContent = if (!showAsPill) {
+            { Text(valueLabel, color = cs.onSurfaceVariant) }
+        } else {
+            null
+        },
+        trailingContent = {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                if (showAsPill) {
+                    Surface(shape = CircleShape, color = cs.secondaryContainer) {
+                        Text(
+                            text = valueLabel,
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = cs.onSecondaryContainer,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                        )
+                    }
+                }
+                Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, null, tint = cs.onSurfaceVariant)
+            }
+        },
         colors = ListItemDefaults.colors(containerColor = Color.Transparent),
-        modifier = Modifier.clickable { open = true },
+        modifier = Modifier.clickable {
+            Haptics.selection(view)
+            open = true
+        },
     )
     if (open) {
         AlertDialog(
             onDismissRequest = { open = false },
-            title = { Text(title) },
+            shape = RoundedCornerShape(28.dp),
+            title = { Text(title, fontWeight = FontWeight.SemiBold) },
             text = {
-                Column {
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     options.forEachIndexed { idx, (label, desc) ->
+                        val selected = idx == selectedIndex
                         Row(
                             Modifier
                                 .fillMaxWidth()
-                                .clip(RoundedCornerShape(12.dp))
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(if (selected) cs.secondaryContainer.copy(alpha = 0.55f) else Color.Transparent)
                                 .clickable {
+                                    Haptics.selection(view)
                                     onSelect(idx)
                                     open = false
                                 }
-                                .padding(horizontal = 4.dp, vertical = 8.dp),
+                                .padding(horizontal = 6.dp, vertical = 8.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            RadioButton(selected = idx == selectedIndex, onClick = {
+                            RadioButton(selected = selected, onClick = {
+                                Haptics.selection(view)
                                 onSelect(idx)
                                 open = false
                             })
                             Spacer(Modifier.width(8.dp))
                             Column {
-                                Text(label, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                                Text(
+                                    label,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                                )
                                 if (desc.isNotBlank()) {
-                                    Text(desc, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    Text(desc, style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
                                 }
                             }
                         }
@@ -1122,12 +1507,29 @@ private fun SettingsActionRow(
     tag: String,
     onClick: () -> Unit,
 ) {
+    val cs = MaterialTheme.colorScheme
+    val view = rememberView()
     ListItem(
         headlineContent = { Text(title, fontWeight = FontWeight.Medium) },
-        supportingContent = { Text(subtitle) },
-        leadingContent = { Icon(icon, null, tint = MaterialTheme.colorScheme.primary) },
+        supportingContent = { Text(subtitle, color = cs.onSurfaceVariant) },
+        leadingContent = {
+            Box(
+                Modifier.size(36.dp).clip(CircleShape).background(cs.primaryContainer.copy(alpha = 0.6f)),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(icon, null, tint = cs.primary, modifier = Modifier.size(19.dp))
+            }
+        },
+        trailingContent = {
+            Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, null, tint = cs.onSurfaceVariant)
+        },
         colors = ListItemDefaults.colors(containerColor = Color.Transparent),
-        modifier = Modifier.clickable(onClick = onClick).testTag(tag),
+        modifier = Modifier
+            .clickable {
+                Haptics.selection(view)
+                onClick()
+            }
+            .testTag(tag),
     )
 }
 
@@ -1138,12 +1540,27 @@ private fun SettingsSwitchRow(
     checked: Boolean,
     onCheckedChange: (Boolean) -> Unit,
 ) {
+    val cs = MaterialTheme.colorScheme
+    val view = rememberView()
     ListItem(
         headlineContent = { Text(title, fontWeight = FontWeight.Medium) },
-        supportingContent = { Text(subtitle) },
-        trailingContent = { Switch(checked = checked, onCheckedChange = onCheckedChange) },
+        supportingContent = { Text(subtitle, color = cs.onSurfaceVariant) },
+        trailingContent = {
+            Switch(
+                checked = checked,
+                onCheckedChange = null,
+                thumbContent = switchThumb(checked),
+            )
+        },
         colors = ListItemDefaults.colors(containerColor = Color.Transparent),
-        modifier = Modifier.clickable { onCheckedChange(!checked) },
+        modifier = Modifier.toggleable(
+            value = checked,
+            role = Role.Switch,
+            onValueChange = {
+                Haptics.selection(view)
+                onCheckedChange(it)
+            },
+        ),
     )
 }
 

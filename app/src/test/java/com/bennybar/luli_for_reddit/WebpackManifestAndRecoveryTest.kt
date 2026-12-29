@@ -75,15 +75,23 @@ class WebpackManifestAndRecoveryTest {
         assertEquals(false, defaults["disabled_experiment"])
 
         val featuresJson = XEndpointRegistry.buildFeaturesJson(
-            requiredSwitches = listOf("responsive_web_new_flag", "disabled_experiment", "unknown_flag"),
+            requiredSwitches = listOf("responsive_web_new_flag", "disabled_experiment", "unknown_flag", "fallback_only_flag"),
             liveDefaults = defaults,
-            fallbackBaseJson = """{"existing_flag":true}""",
+            fallbackBaseJson = """{"fallback_only_flag":true,"unrelated_flag":true}""",
         )
         val featObj = JSONObject(featuresJson)
-        assertTrue(featObj.getBoolean("existing_flag"))
+        assertFalse(featObj.has("unrelated_flag"))
+        assertTrue(featObj.getBoolean("fallback_only_flag"))
         assertTrue(featObj.getBoolean("responsive_web_new_flag"))
         assertFalse(featObj.getBoolean("disabled_experiment"))
         assertFalse(featObj.getBoolean("unknown_flag"))
+
+        val fallbackOnlyJson = XEndpointRegistry.buildFeaturesJson(
+            requiredSwitches = emptyList(),
+            liveDefaults = defaults,
+            fallbackBaseJson = """{"existing_flag":true}""",
+        )
+        assertTrue(JSONObject(fallbackOnlyJson).getBoolean("existing_flag"))
 
         val togglesJson = XEndpointRegistry.buildFieldTogglesJson(
             requiredToggles = listOf("withArticleRichContentState", "withArticlePlainText", "withAuxiliaryUserLabels"),

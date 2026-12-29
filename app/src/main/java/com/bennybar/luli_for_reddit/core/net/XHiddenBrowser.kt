@@ -64,6 +64,8 @@ class XHiddenBrowser(private val appContext: Context) {
 
     @Volatile private var webView: WebView? = null
     @Volatile private var paused = false
+    @Volatile private var lastXpffToken: String? = null
+    @Volatile private var lastXpffCapturedMs: Long = 0L
     private val activeConsumers = AtomicInteger(0)
     private val initialized = AtomicBoolean(false)
 
@@ -71,6 +73,23 @@ class XHiddenBrowser(private val appContext: Context) {
 
     /** Returns any live GraphQL operations sniffed so far during WebView activity. */
     fun capturedOperationsSnapshot(): Map<String, CapturedXOperation> = capturedOps.toMap()
+
+    /**
+     * Returns the most recently observed live `x-xp-forwarded-for` (XPFF) integrity header
+     * from Chromium's `x.com` traffic if still within X's 5-minute TTL window.
+     */
+    fun latestXpForwardedFor(nowMs: Long = System.currentTimeMillis()): String? {
+        val token = lastXpffToken?.takeIf { it.isNotBlank() } ?: return null
+        return if (nowMs - lastXpffCapturedMs < XPFF_TTL_MS) token else null
+    }
+
+    internal fun recordXpForwardedFor(token: String?, nowMs: Long = System.currentTimeMillis()) {
+        val clean = token?.trim().orEmpty()
+        if (clean.length >= 16) {
+            lastXpffToken = clean
+            lastXpffCapturedMs = nowMs
+        }
+    }
 
     /**
      * Loads `https://x.com/home` (or `https://x.com` when logged out) inside the headless WebView,
@@ -216,10 +235,12 @@ class XHiddenBrowser(private val appContext: Context) {
                 while (System.currentTimeMillis() < deadline) {
                     val captured = readCapturedResponse(view, operationName)
                     if (!captured.isNullOrBlank() && captured.length > 40) {
+                        readCapturedXpff(view)?.let { recordXpForwardedFor(it) }
                         return@withTimeoutOrNull captured
                     }
                     delay(350L)
                 }
+                readCapturedXpff(view)?.let { recordXpForwardedFor(it) }
                 null
             }
         } catch (t: Throwable) {
@@ -232,11 +253,88 @@ class XHiddenBrowser(private val appContext: Context) {
         }
     }
 
+    /**
+     * Loads [pageUrl] once inside the authenticated headless WebView and collects EVERY live
+     * GraphQL JSON response whose operation name matches [matchPredicate]. Once at least one
+     * matching response arrives, waits [settleAfterFirstMs] to let companion parallel queries
+     * (e.g., joined communities slice + discover timeline on `/i/communities`) finish before
+     * returning all matched `(operationName -> rawJson)` pairs.
+     */
+    suspend fun captureMatchingGraphqlResponses(
+        pageUrl: String,
+        cookieHeader: String?,
+        matchPredicate: (String) -> Boolean,
+        settleAfterFirstMs: Long = 1_600L,
+        timeoutMs: Long = 12_500L,
+    ): Map<String, String> = mutex.withLock {
+        if (!cookieHeader.isNullOrBlank()) {
+            WebSessionCookies.loadIntoWebView(cookieHeader)
+        }
+        activeConsumers.incrementAndGet()
+        try {
+            waitForMainIdle()
+            withTimeoutOrNull(timeoutMs) {
+                val view = ensureWebView()
+                val loaded = CompletableDeferred<Unit>()
+                val clearAllJs = "(function(){try{window.__ilayCaptured={};}catch(e){}})();"
+                withContext(Dispatchers.Main) {
+                    if (paused) {
+                        view.onResume()
+                        paused = false
+                    }
+                    runCatching { view.evaluateJavascript(clearAllJs, null) }
+                    view.webViewClient = buildClient(
+                        onStarted = { v ->
+                            runCatching { v?.evaluateJavascript(clearAllJs, null) }
+                            injectResponseHook(v)
+                        },
+                        onLoadResource = { v -> injectResponseHook(v) },
+                        onFinished = {
+                            injectResponseHook(view)
+                            if (!loaded.isCompleted) loaded.complete(Unit)
+                        },
+                    )
+                    view.loadUrl(pageUrl)
+                }
+                val deadline = System.currentTimeMillis() + (timeoutMs - 500L).coerceAtLeast(3_000L)
+                var firstMatchAt = 0L
+                val collected = LinkedHashMap<String, String>()
+                while (System.currentTimeMillis() < deadline) {
+                    val snapshot = readAllCapturedResponses(view)
+                    for ((op, body) in snapshot) {
+                        if (body.length > 40 && matchPredicate(op)) {
+                            collected[op] = body
+                        }
+                    }
+                    if (collected.isNotEmpty()) {
+                        if (firstMatchAt == 0L) {
+                            firstMatchAt = System.currentTimeMillis()
+                        } else if (System.currentTimeMillis() - firstMatchAt >= settleAfterFirstMs) {
+                            break
+                        }
+                    }
+                    delay(320L)
+                }
+                readCapturedXpff(view)?.let { recordXpForwardedFor(it) }
+                collected.toMap()
+            } ?: emptyMap()
+        } catch (t: Throwable) {
+            Log.w(TAG, "Hidden browser multi-op capture failed for $pageUrl: ${t.message}")
+            emptyMap()
+        } finally {
+            if (activeConsumers.decrementAndGet() <= 0) {
+                pauseIdleWebView()
+            }
+        }
+    }
+
     /** Tears down the offscreen WebView (e.g., on sign-out). */
     suspend fun destroy() = withContext(Dispatchers.Main) {
         val current = webView
         webView = null
         paused = false
+        lastXpffToken = null
+        lastXpffCapturedMs = 0L
         capturedOps.clear()
         XWebViewSupport.destroyWebViewSafely(current)
     }
@@ -285,6 +383,11 @@ class XHiddenBrowser(private val appContext: Context) {
 
         override fun shouldInterceptRequest(view: WebView?, request: WebResourceRequest?): WebResourceResponse? {
             val url = request?.url?.toString() ?: return null
+            // Capture live x-xp-forwarded-for (XPFF) anti-bot integrity header whenever Chromium sends it
+            request.requestHeaders?.entries?.firstOrNull {
+                it.key.equals("x-xp-forwarded-for", ignoreCase = true)
+            }?.value?.let { xpff -> recordXpForwardedFor(xpff) }
+
             // Sniff live GraphQL operation hashes + features + fieldToggles from real X web traffic
             val match = gqlPathRegex.find(url)
             if (match != null) {
@@ -360,6 +463,45 @@ class XHiddenBrowser(private val appContext: Context) {
             runCatching {
                 if (raw.startsWith("\"")) JSONObject("""{"v":$raw}""").getString("v")
                 else raw
+            }.getOrNull()
+        }
+    }
+
+    private suspend fun readAllCapturedResponses(view: WebView): Map<String, String> = withTimeoutOrNull(1_800L) {
+        withContext(Dispatchers.Main) {
+            val deferred = CompletableDeferred<String?>()
+            val js = "(function(){try{return JSON.stringify(window.__ilayCaptured||{});}catch(e){return '{}';}})();"
+            view.evaluateJavascript(js) { result ->
+                if (!deferred.isCompleted) deferred.complete(result)
+            }
+            val raw = deferred.await() ?: return@withContext emptyMap()
+            if (raw.isBlank() || raw == "null") return@withContext emptyMap()
+            val unwrapped = runCatching {
+                if (raw.startsWith("\"")) JSONObject("""{"v":$raw}""").getString("v") else raw
+            }.getOrDefault(raw)
+            val obj = runCatching { JSONObject(unwrapped) }.getOrNull() ?: return@withContext emptyMap()
+            val out = LinkedHashMap<String, String>()
+            val keys = obj.keys()
+            while (keys.hasNext()) {
+                val k = keys.next()
+                val v = obj.optString(k)
+                if (k.isNotBlank() && v.isNotBlank()) out[k] = v
+            }
+            out
+        }
+    } ?: emptyMap()
+
+    private suspend fun readCapturedXpff(view: WebView): String? = withTimeoutOrNull(800L) {
+        withContext(Dispatchers.Main) {
+            val deferred = CompletableDeferred<String?>()
+            val js = "(function(){try{return window.__ilayLastXpff||null;}catch(e){return null;}})();"
+            view.evaluateJavascript(js) { result ->
+                if (!deferred.isCompleted) deferred.complete(result)
+            }
+            val raw = deferred.await() ?: return@withContext null
+            if (raw.isBlank() || raw == "null") return@withContext null
+            runCatching {
+                if (raw.startsWith("\"")) JSONObject("""{"v":$raw}""").getString("v") else raw
             }.getOrNull()
         }
     }
@@ -497,6 +639,8 @@ class XHiddenBrowser(private val appContext: Context) {
 
     companion object {
         private const val TAG = "XHiddenBrowser"
+        /** X's WASM XPFF integrity token expires at 300s; use 270s (4.5 min) TTL to stay safely fresh. */
+        internal const val XPFF_TTL_MS = 270_000L
 
         private val RESPONSE_HOOK_JS = """
             (function() {
@@ -505,10 +649,28 @@ class XHiddenBrowser(private val appContext: Context) {
                 window.__ilayHooked = true;
                 window.__ilayCaptured = window.__ilayCaptured || {};
                 var re = /\/i\/api\/graphql\/[A-Za-z0-9_-]+\/([A-Za-z0-9_]+)/;
+                function recordHeader(k, v) {
+                  try {
+                    if (k && String(k).toLowerCase() === 'x-xp-forwarded-for' && v && String(v).length >= 16) {
+                      window.__ilayLastXpff = String(v);
+                    }
+                  } catch (e) {}
+                }
                 if (window.fetch) {
                   var origFetch = window.fetch;
                   window.fetch = function() {
                     var arg = arguments[0];
+                    var init = arguments[1];
+                    try {
+                      var hdrs = (init && init.headers) || (arg && arg.headers);
+                      if (hdrs) {
+                        if (typeof hdrs.forEach === 'function') {
+                          hdrs.forEach(function(v, k) { recordHeader(k, v); });
+                        } else if (typeof hdrs === 'object') {
+                          Object.keys(hdrs).forEach(function(k) { recordHeader(k, hdrs[k]); });
+                        }
+                      }
+                    } catch (e) {}
                     var url = (typeof arg === 'string') ? arg : (arg && arg.url ? arg.url : '');
                     var p = origFetch.apply(this, arguments);
                     var m = url ? url.match(re) : null;
@@ -528,6 +690,11 @@ class XHiddenBrowser(private val appContext: Context) {
                 if (window.XMLHttpRequest) {
                   var origOpen = XMLHttpRequest.prototype.open;
                   var origSend = XMLHttpRequest.prototype.send;
+                  var origSetHeader = XMLHttpRequest.prototype.setRequestHeader;
+                  XMLHttpRequest.prototype.setRequestHeader = function(name, value) {
+                    recordHeader(name, value);
+                    return origSetHeader.apply(this, arguments);
+                  };
                   XMLHttpRequest.prototype.open = function(method, url) {
                     this.__ilayUrl = (typeof url === 'string') ? url : '';
                     return origOpen.apply(this, arguments);
