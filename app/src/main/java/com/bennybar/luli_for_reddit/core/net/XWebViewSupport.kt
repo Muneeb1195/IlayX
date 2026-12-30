@@ -243,6 +243,30 @@ object XWebViewSupport {
     }
 
     /**
+     * Strict HTTPS origin allowlist for [XHiddenBrowser] where the native JS bridge is bound.
+     */
+    fun isTrustedHeadlessOrigin(url: String?): Boolean {
+        val raw = url?.trim().orEmpty()
+        if (!raw.startsWith("https://", ignoreCase = true)) return false
+        val host = runCatching { java.net.URI(raw).host?.lowercase() }.getOrNull() ?: return false
+        return host == "x.com" || host.endsWith(".x.com") ||
+            host == "twitter.com" || host.endsWith(".twitter.com")
+    }
+
+    /**
+     * Origin allowlist for interactive signed-in [XWebScreen] (X/Twitter plus first-party OAuth
+     * and anti-bot challenge providers used during Code 326 verification).
+     */
+    fun isTrustedInteractiveXUrl(url: String?): Boolean {
+        val raw = url?.trim().orEmpty()
+        if (raw.equals("about:blank", ignoreCase = true)) return true
+        if (!raw.startsWith("https://", ignoreCase = true)) return false
+        val host = runCatching { java.net.URI(raw).host?.lowercase() }.getOrNull() ?: return false
+        return isTrustedHeadlessOrigin(raw) ||
+            TRUSTED_CHALLENGE_SUFFIXES.any { host == it || host.endsWith(".$it") }
+    }
+
+    /**
      * Configures the offscreen self-healing [WebView] in [XHiddenBrowser] with real-Chromium UA,
      * suppressed `X-Requested-With`, and emulator-safe software layer.
      */
@@ -260,7 +284,7 @@ object XWebViewSupport {
             blockNetworkImage = true
             loadsImagesAutomatically = false
             mediaPlaybackRequiresUserGesture = true
-            mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
+            mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
             cacheMode = WebSettings.LOAD_DEFAULT
             userAgentString = resolveUserAgent(webView.context, desktopMode = true)
         }
@@ -368,6 +392,14 @@ object XWebViewSupport {
     }
 
     private val ALLOWED_WEB_SCHEMES = setOf("https", "http", "about", "data", "blob", "javascript")
+    private val TRUSTED_CHALLENGE_SUFFIXES = setOf(
+        "twimg.com",
+        "arkoselabs.com",
+        "funcaptcha.com",
+        "accounts.google.com",
+        "appleid.apple.com",
+        "challenges.cloudflare.com",
+    )
 
     /**
      * Lightweight DOM probe run after `onPageFinished` to detect whether X's React login bundle

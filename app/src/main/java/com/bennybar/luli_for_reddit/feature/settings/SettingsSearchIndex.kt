@@ -354,8 +354,10 @@ internal object SettingsSearchIndex {
         ),
     )
 
+    private val WHITESPACE_REGEX = Regex("\\s+")
+
     fun search(query: String): List<SettingSearchEntry> {
-        val tokens = query.trim().lowercase().split(Regex("\\s+")).filter { it.isNotBlank() }
+        val tokens = query.trim().lowercase().split(WHITESPACE_REGEX).filter { it.isNotBlank() }
         if (tokens.isEmpty()) return emptyList()
         return entries.mapNotNull { entry ->
             val titleLow = entry.title.lowercase()

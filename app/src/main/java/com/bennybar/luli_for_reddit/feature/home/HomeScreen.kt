@@ -2,22 +2,18 @@ package com.bennybar.luli_for_reddit.feature.home
 
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.PredictiveBackHandler
-import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideInVertically
-import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.slideOutVertically
-import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -30,14 +26,16 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.List
@@ -73,15 +71,15 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalDrawerSheet
 import androidx.compose.material3.ModalNavigationDrawer
-import androidx.compose.material3.MotionScheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material3.rememberDrawerState
+import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
@@ -89,6 +87,7 @@ import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
@@ -96,7 +95,10 @@ import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -104,13 +106,16 @@ import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.zIndex
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.bennybar.luli_for_reddit.app
 import com.bennybar.luli_for_reddit.auth.SessionState
@@ -137,6 +142,9 @@ val LocalSideBar = staticCompositionLocalOf<(() -> Unit)?> { null }
 /** Fires when the active bottom tab is re-tapped so the screen can scroll to top. */
 val LocalScrollToTop = staticCompositionLocalOf<MutableSharedFlow<Int>?> { null }
 
+/** Whether the enclosing Home tab is currently the active foreground tab. */
+val LocalTabActive = compositionLocalOf { true }
+
 @Composable
 fun SideBarButton(open: (() -> Unit)? = null) {
     val handler = open ?: LocalSideBar.current ?: return
@@ -156,62 +164,55 @@ fun SideBarPage(
     val drawer = rememberDrawerState(DrawerValue.Closed)
     val scope = rememberCoroutineScope()
     val nav = LocalNavigator.current
-    val motion = MaterialTheme.motionScheme
     val backSwipe = remember { Animatable(0f) }
 
     LaunchedEffect(drawer.currentValue) {
         if (drawer.currentValue == DrawerValue.Closed) backSwipe.snapTo(0f)
     }
 
-    MaterialTheme(motionScheme = MotionScheme.standard()) {
-        ModalNavigationDrawer(
-            drawerState = drawer,
-            gesturesEnabled = enabled,
-            drawerContent = {
-                if (enabled) {
-                    PredictiveBackHandler(drawer.isOpen) { events ->
-                        try {
-                            events.collect { backSwipe.snapTo(it.progress) }
-                            scope.launch { drawer.close() }
-                        } catch (e: CancellationException) {
-                            scope.launch { backSwipe.animateTo(0f) }
-                            throw e
-                        }
-                    }
-                    MaterialTheme(motionScheme = motion) {
-                        BloomSideBar(
-                            current = route,
-                            selectedTab = selectedTab,
-                            onSelectTab = { idx ->
-                                scope.launch {
-                                    drawer.close()
-                                    if (onTab != null) onTab(idx) else nav.openTabFromSideBar(idx)
-                                }
-                            },
-                            onOpenRoute = { target ->
-                                scope.launch {
-                                    drawer.close()
-                                    if (target != route) nav.openFromSideBar(target)
-                                }
-                            },
-                            onPushRoute = { target ->
-                                scope.launch {
-                                    drawer.close()
-                                    nav.push(target)
-                                }
-                            },
-                        )
+    ModalNavigationDrawer(
+        drawerState = drawer,
+        gesturesEnabled = enabled,
+        drawerContent = {
+            if (enabled) {
+                PredictiveBackHandler(drawer.isOpen) { events ->
+                    try {
+                        events.collect { backSwipe.snapTo(it.progress) }
+                        scope.launch { drawer.close() }
+                    } catch (e: CancellationException) {
+                        scope.launch { backSwipe.animateTo(0f) }
+                        throw e
                     }
                 }
-            },
-        ) {
-            MaterialTheme(motionScheme = motion) {
-                CompositionLocalProvider(
-                    LocalSideBar provides if (enabled) ({ scope.launch { drawer.open() } }) else null,
-                    content = content,
+                BloomSideBar(
+                    current = route,
+                    selectedTab = selectedTab,
+                    onSelectTab = { idx ->
+                        scope.launch {
+                            drawer.close()
+                            if (onTab != null) onTab(idx) else nav.openTabFromSideBar(idx)
+                        }
+                    },
+                    onOpenRoute = { target ->
+                        scope.launch {
+                            drawer.close()
+                            if (target != route) nav.openFromSideBar(target)
+                        }
+                    },
+                    onPushRoute = { target ->
+                        scope.launch {
+                            drawer.close()
+                            nav.push(target)
+                        }
+                    },
                 )
             }
-        }
+        },
+    ) {
+        CompositionLocalProvider(
+            LocalSideBar provides if (enabled) ({ scope.launch { drawer.open() } }) else null,
+            content = content,
+        )
     }
 }
 
@@ -241,9 +242,13 @@ private fun BloomSideBar(
                 Row(
                     Modifier
                         .fillMaxWidth()
+                        .heightIn(min = 64.dp)
                         .clip(press.shape)
                         .background(if (selectedTab == 3) cs.secondaryContainer else cs.surfaceContainerLow)
-                        .clickable(interactionSource = press.source, indication = null) { onSelectTab(3) }
+                        .clickable(
+                            interactionSource = press.source,
+                            indication = ripple(),
+                        ) { onSelectTab(3) }
                         .padding(horizontal = 14.dp, vertical = 14.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
@@ -379,9 +384,14 @@ private fun SideBarNavRow(
         modifier = Modifier
             .fillMaxWidth()
             .padding(vertical = 2.dp)
+            .heightIn(min = 48.dp)
             .clip(press.shape)
             .background(if (selected) cs.secondaryContainer else cs.surfaceContainerLow.copy(alpha = 0f))
-            .clickable(interactionSource = press.source, indication = null, onClick = onClick)
+            .clickable(
+                interactionSource = press.source,
+                indication = ripple(),
+                onClick = onClick,
+            )
             .padding(horizontal = 16.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -420,8 +430,9 @@ private val HOME_TABS = listOf(
 )
 
 /**
- * Bloom Material 3 Expressive Home Shell with spring-animated "Pop" pill bottom navigation,
- * horizontal drag-to-switch tabs with haptics, scroll-hide animation, and optional side drawer.
+ * Bloom Material 3 Expressive Home Shell with warm tab caching, zero-hitch GPU-accelerated
+ * sliding pill navigation bar, continuous drag-to-switch gestures, scroll-hide animation,
+ * and optional side drawer.
  */
 @Composable
 fun HomeScreen() {
@@ -451,6 +462,14 @@ fun HomeScreen() {
     LaunchedEffect(tabIndex) {
         val clamped = tabIndex.coerceIn(0, 3)
         if (savedTab != clamped) savedTab = clamped
+    }
+
+    val safeTab = tabIndex.coerceIn(0, 3)
+
+    // Lazily mount each tab on first visit and keep it warmly composed to prevent frame hitches on switch.
+    val mountedTabs = remember { mutableStateListOf(safeTab) }
+    LaunchedEffect(safeTab) {
+        if (safeTab !in mountedTabs) mountedTabs.add(safeTab)
     }
 
     val showBottomBar = settings.navStyle != 1 // 0 = bottom bar, 1 = drawer only, 2 = both
@@ -494,12 +513,13 @@ fun HomeScreen() {
                 savedHistoryCsv = tabHistory.joinToString(",")
             }
             savedTab = idx
+            if (idx !in mountedTabs) mountedTabs.add(idx)
             app.feed.openTab.value = idx
         }
+        scrollAccum = 0f
         barVisible = true
     }
 
-    val safeTab = tabIndex.coerceIn(0, 3)
     // Back on Explore / Inbox / Profile steps back through tabHistory to Home unless backLeavesApp is enabled.
     BackHandler(enabled = !settings.backLeavesApp && safeTab != 0) {
         val prev = if (tabHistory.isNotEmpty()) tabHistory.removeAt(tabHistory.lastIndex) else 0
@@ -508,7 +528,7 @@ fun HomeScreen() {
     }
 
     DisposableEffect(nav, showBottomBar) {
-        nav.snackbarBottomPadding = if (showBottomBar) 82.dp else 12.dp
+        nav.snackbarBottomPadding = if (showBottomBar) 84.dp else 12.dp
         onDispose { nav.snackbarBottomPadding = 0.dp }
     }
 
@@ -522,21 +542,42 @@ fun HomeScreen() {
     ) {
         CompositionLocalProvider(LocalScrollToTop provides scrollToTop) {
             Box(Modifier.fillMaxSize().nestedScroll(barScrollConnection)) {
-                AnimatedContent(
-                    targetState = safeTab,
-                    transitionSpec = {
-                        val dir = if (targetState > initialState) 1 else -1
-                        (fadeIn(tween(180)) + slideInHorizontally(spring(dampingRatio = 0.88f, stiffness = 560f)) { dir * (it / 16) }) togetherWith
-                            (fadeOut(tween(130)) + slideOutHorizontally(tween(150)) { -dir * (it / 20) })
-                    },
-                    label = "homeTab",
-                ) { current ->
-                    saveableStateHolder.SaveableStateProvider(key = "home_tab_$current") {
-                        when (current) {
-                            0 -> FrontpageTab(bottomBarSpace = bottomSpace)
-                            1 -> ExploreTab(bottomBarSpace = bottomSpace)
-                            2 -> InboxScreen(pushed = false, bottomBarSpace = bottomSpace)
-                            else -> AccountTab(bottomBarSpace = bottomSpace)
+                for (tabId in 0..3) {
+                    if (tabId !in mountedTabs) continue
+                    val isSelected = tabId == safeTab
+                    val tabAlpha by animateFloatAsState(
+                        targetValue = if (isSelected) 1f else 0f,
+                        animationSpec = tween(durationMillis = if (isSelected) 150 else 100),
+                        label = "homeTabAlpha_$tabId",
+                    )
+                    val isVisibleInLayout = isSelected || tabAlpha > 0.01f
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .zIndex(if (isSelected) 1f else 0f)
+                            .layout { measurable, constraints ->
+                                if (!isVisibleInLayout) {
+                                    // Keep tab warmly composed with zero draw/touch/accessibility footprint.
+                                    layout(0, 0) {}
+                                } else {
+                                    val placeable = measurable.measure(constraints)
+                                    layout(placeable.width, placeable.height) {
+                                        placeable.placeRelative(0, 0)
+                                    }
+                                }
+                            }
+                            .graphicsLayer { alpha = tabAlpha }
+                            .background(MaterialTheme.colorScheme.surface),
+                    ) {
+                        CompositionLocalProvider(LocalTabActive provides isSelected) {
+                            saveableStateHolder.SaveableStateProvider(key = "home_tab_$tabId") {
+                                when (tabId) {
+                                    0 -> FrontpageTab(bottomBarSpace = bottomSpace)
+                                    1 -> ExploreTab(bottomBarSpace = bottomSpace)
+                                    2 -> InboxScreen(pushed = false, bottomBarSpace = bottomSpace)
+                                    else -> AccountTab(bottomBarSpace = bottomSpace)
+                                }
+                            }
                         }
                     }
                 }
@@ -550,11 +591,13 @@ fun HomeScreen() {
                     )
                 }
 
-                // Floating Bloom "Pop" pill navigation bar with spring transitions & drag-switch
+                // Floating Bloom pill navigation bar with zero-layout-thrash sliding indicator & drag-switch
                 AnimatedVisibility(
                     visible = showBottomBar && barVisible,
-                    enter = slideInVertically(spring(dampingRatio = 0.78f, stiffness = 420f)) { it } + fadeIn(),
-                    exit = slideOutVertically(tween(200)) { it } + fadeOut(),
+                    enter = slideInVertically(
+                        spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = 460f),
+                    ) { it } + fadeIn(tween(150)),
+                    exit = slideOutVertically(tween(180)) { it } + fadeOut(tween(140)),
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
                         .navigationBarsPadding()
@@ -585,102 +628,162 @@ private fun BloomPillNavBar(
     val haptic = LocalHapticFeedback.current
     val view = rememberView()
     val density = LocalDensity.current
-    var dragAccum by remember { mutableFloatStateOf(0f) }
-    var lastHapticTab by remember { mutableIntStateOf(selectedIndex) }
+    val currentSelected by rememberUpdatedState(selectedIndex)
+    val currentOnSelect by rememberUpdatedState(onSelect)
     val stepPx = with(density) { 56.dp.toPx() }
+
+    // GPU-driven sliding pill indicator — zero layout re-measurement on tab switches.
+    val indicatorPos by animateFloatAsState(
+        targetValue = selectedIndex.toFloat(),
+        animationSpec = spring(dampingRatio = 0.84f, stiffness = 540f),
+        label = "navPillIndicator",
+    )
+    val indicatorColor = cs.primaryContainer
 
     Surface(
         shape = CircleShape,
-        color = cs.surfaceContainerHigh.copy(alpha = 0.96f),
+        color = cs.surfaceContainerHigh.copy(alpha = 0.97f),
         border = BorderStroke(
             width = if (outlined) 1.dp else 0.75.dp,
             color = cs.outlineVariant.copy(alpha = if (outlined) 0.50f else 0.22f),
         ),
         tonalElevation = 6.dp,
         shadowElevation = 8.dp,
-        modifier = Modifier.pointerInput(selectedIndex) {
-            detectHorizontalDragGestures(
-                onDragStart = {
-                    dragAccum = 0f
-                    lastHapticTab = selectedIndex
-                },
-                onHorizontalDrag = { _, dragAmount ->
-                    dragAccum += dragAmount
-                    val delta = (dragAccum / stepPx).toInt()
-                    val target = (selectedIndex + delta).coerceIn(0, HOME_TABS.lastIndex)
-                    if (target != lastHapticTab) {
-                        lastHapticTab = target
-                        haptic.performHapticFeedback(HapticFeedbackType.SegmentTick)
-                        onSelect(target)
-                    }
-                },
-            )
-        },
+        modifier = Modifier
+            .widthIn(min = if (showLabels) 288.dp else 232.dp, max = 360.dp)
+            .pointerInput(Unit) {
+                var dragAccum = 0f
+                var dragStartTab = 0
+                var lastHapticTab = 0
+                detectHorizontalDragGestures(
+                    onDragStart = {
+                        dragAccum = 0f
+                        dragStartTab = currentSelected
+                        lastHapticTab = currentSelected
+                    },
+                    onHorizontalDrag = { _, dragAmount ->
+                        dragAccum += dragAmount
+                        val delta = (dragAccum / stepPx).toInt()
+                        val target = (dragStartTab + delta).coerceIn(0, HOME_TABS.lastIndex)
+                        if (target != lastHapticTab) {
+                            lastHapticTab = target
+                            haptic.performHapticFeedback(HapticFeedbackType.SegmentTick)
+                            currentOnSelect(target)
+                        }
+                    },
+                )
+            },
     ) {
+        val tabCount = HOME_TABS.size
+        val slotHeight = if (showLabels) 54.dp else 48.dp
         Row(
-            Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 6.dp, vertical = 5.dp)
+                .drawBehind {
+                    if (size.width <= 0f || size.height <= 0f) return@drawBehind
+                    val slotW = size.width / tabCount
+                    val insetX = 2.dp.toPx()
+                    val pillW = (slotW - insetX * 2f).coerceAtLeast(0f)
+                    val left = indicatorPos * slotW + insetX
+                    val radius = size.height / 2f
+                    drawRoundRect(
+                        color = indicatorColor,
+                        topLeft = Offset(left, 0f),
+                        size = Size(pillW, size.height),
+                        cornerRadius = CornerRadius(radius, radius),
+                    )
+                },
             verticalAlignment = Alignment.CenterVertically,
         ) {
             HOME_TABS.forEachIndexed { idx, tab ->
                 val selected = selectedIndex == idx
-                val bg by animateColorAsState(
-                    if (selected) cs.primaryContainer else cs.surfaceContainerHigh.copy(alpha = 0f),
-                    animationSpec = spring(dampingRatio = 0.72f, stiffness = 500f),
-                    label = "pillBg_$idx",
-                )
                 val fg by animateColorAsState(
-                    if (selected) cs.onPrimaryContainer else cs.onSurfaceVariant,
-                    animationSpec = spring(dampingRatio = 0.8f, stiffness = 500f),
+                    targetValue = if (selected) cs.onPrimaryContainer else cs.onSurfaceVariant,
+                    animationSpec = tween(160),
                     label = "pillFg_$idx",
                 )
-                val padH by animateDpAsState(
-                    if (selected && showLabels) 16.dp else 14.dp,
-                    animationSpec = spring(dampingRatio = 0.72f, stiffness = 500f),
-                    label = "pillPad_$idx",
-                )
-                val scale by androidx.compose.animation.core.animateFloatAsState(
-                    if (selected) 1.04f else 1f,
-                    animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = 600f),
+                val iconScale by animateFloatAsState(
+                    targetValue = if (selected) 1.06f else 1f,
+                    animationSpec = spring(dampingRatio = 0.78f, stiffness = 540f),
                     label = "pillScale_$idx",
                 )
 
-                Row(
+                Box(
                     modifier = Modifier
-                        .minimumInteractiveComponentSize()
-                        .height(48.dp)
+                        .weight(1f)
+                        .height(slotHeight)
                         .clip(CircleShape)
-                        .background(bg)
-                        .clickable {
-                            Haptics.selection(view)
-                            onSelect(idx)
-                        }
-                        .padding(horizontal = padH)
+                        .selectable(
+                            selected = selected,
+                            role = Role.Tab,
+                            onClick = {
+                                Haptics.selection(view)
+                                onSelect(idx)
+                            },
+                        )
                         .testTag(tab.tag),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    contentAlignment = Alignment.Center,
                 ) {
                     val iconMod = Modifier
-                        .size(22.dp)
-                        .graphicsLayer { scaleX = scale; scaleY = scale }
-                    if (idx == 2 && unread > 0) {
-                        BadgedBox(badge = { Badge { Text(if (unread > 99) "99+" else "$unread") } }) {
-                            Icon(if (selected) tab.selectedIcon else tab.icon, tab.label, tint = fg, modifier = iconMod)
+                        .size(if (showLabels) 21.dp else 22.dp)
+                        .graphicsLayer {
+                            scaleX = iconScale
+                            scaleY = iconScale
+                        }
+                    if (showLabels) {
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(2.dp),
+                        ) {
+                            NavTabIcon(
+                                tab = tab,
+                                selected = selected,
+                                showBadge = idx == 2 && unread > 0,
+                                unread = unread,
+                                tint = fg,
+                                iconMod = iconMod,
+                            )
+                            Text(
+                                text = tab.label,
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                color = fg,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
                         }
                     } else {
-                        Icon(if (selected) tab.selectedIcon else tab.icon, tab.label, tint = fg, modifier = iconMod)
-                    }
-                    AnimatedVisibility(visible = selected && showLabels) {
-                        Text(
-                            tab.label,
-                            style = MaterialTheme.typography.labelLarge,
-                            fontWeight = FontWeight.SemiBold,
-                            color = fg,
-                            maxLines = 1,
+                        NavTabIcon(
+                            tab = tab,
+                            selected = selected,
+                            showBadge = idx == 2 && unread > 0,
+                            unread = unread,
+                            tint = fg,
+                            iconMod = iconMod,
                         )
                     }
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun NavTabIcon(
+    tab: HomeNavTab,
+    selected: Boolean,
+    showBadge: Boolean,
+    unread: Int,
+    tint: androidx.compose.ui.graphics.Color,
+    iconMod: Modifier,
+) {
+    val icon = if (selected) tab.selectedIcon else tab.icon
+    if (showBadge) {
+        BadgedBox(badge = { Badge { Text(if (unread > 99) "99+" else "$unread") } }) {
+            Icon(icon, tab.label, tint = tint, modifier = iconMod)
+        }
+    } else {
+        Icon(icon, tab.label, tint = tint, modifier = iconMod)
     }
 }

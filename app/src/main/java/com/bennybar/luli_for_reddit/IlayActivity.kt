@@ -191,7 +191,7 @@ class IlayActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
-        app.session.reload()
+        app.session.reloadIfNeeded()
         app.updater.onResumeRecheckPermission()
         val now = System.currentTimeMillis()
         if (now - lastInboxSync > 2 * 60_000) {

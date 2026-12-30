@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -305,13 +306,18 @@ fun ExploreTab(bottomBarSpace: Dp) {
                                                     modifier = Modifier.animateItem(),
                                                 ) {
                                                     Row(verticalAlignment = Alignment.CenterVertically) {
-                                                        Text(
-                                                            "@$handle",
-                                                            style = MaterialTheme.typography.labelLarge,
+                                                        Box(
                                                             modifier = Modifier
+                                                                .heightIn(min = 48.dp)
                                                                 .clickable { nav.openUser(handle) }
-                                                                .padding(start = 12.dp, end = 2.dp, top = 12.dp, bottom = 12.dp),
-                                                        )
+                                                                .padding(start = 12.dp, end = 4.dp),
+                                                            contentAlignment = Alignment.Center,
+                                                        ) {
+                                                            Text(
+                                                                "@$handle",
+                                                                style = MaterialTheme.typography.labelLarge,
+                                                            )
+                                                        }
                                                         IconButton(
                                                             onClick = { app.recentProfiles.removeRecent(handle) },
                                                             modifier = Modifier.testTag("explore_remove_recent_${handle.lowercase()}"),

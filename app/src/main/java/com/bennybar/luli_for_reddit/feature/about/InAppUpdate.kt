@@ -200,6 +200,10 @@ class InAppUpdateManager(
             _state.value = UpdateUiState.Error("No release APK asset attached to ${release.tagName}.", release)
             return
         }
+        if (!isTrustedUpdateDownloadUrl(apkUrl)) {
+            _state.value = UpdateUiState.Error("Blocked untrusted update download host.", release)
+            return
+        }
         cancelDownloadInternal()
         _sheetVisible.value = true
         val initialTotal = release.apkSizeBytes ?: -1L
@@ -207,7 +211,7 @@ class InAppUpdateManager(
 
         downloadJob = scope.launch {
             val outDir = File(context.cacheDir, "updates").apply { mkdirs() }
-            val safeTag = release.tagName.replace(Regex("[^a-zA-Z0-9._-]"), "_")
+            val safeTag = SAFE_TAG_REGEX.replace(release.tagName, "_")
             val finalFile = File(outDir, "ilay-for-x-$safeTag.apk")
             val partFile = File(outDir, "ilay-for-x-$safeTag.apk.part")
 
@@ -257,7 +261,7 @@ class InAppUpdateManager(
                 }
 
                 _state.value = UpdateUiState.Verifying(release)
-                val verificationError = withContext(Dispatchers.IO) { verifyDownloadedApk(finalFile) }
+                val verificationError = withContext(Dispatchers.IO) { verifyDownloadedApk(finalFile, release) }
                 if (verificationError != null) {
                     runCatching { finalFile.delete() }
                     _state.value = UpdateUiState.Error(verificationError, release)
@@ -335,7 +339,7 @@ class InAppUpdateManager(
         }.getOrDefault(false)
     }
 
-    private fun verifyDownloadedApk(apkFile: File): String? {
+    private fun verifyDownloadedApk(apkFile: File, release: ReleaseInfo): String? {
         if (!apkFile.exists() || apkFile.length() < 1024L) {
             return "Downloaded APK file is incomplete."
         }
@@ -350,6 +354,34 @@ class InAppUpdateManager(
         }.getOrNull() ?: return "Android could not verify the downloaded APK."
         if (!archiveInfo.packageName.isNullOrBlank() && archiveInfo.packageName != context.packageName) {
             return "APK package ID mismatch (${archiveInfo.packageName})."
+        }
+        val installedCode = runCatching {
+            @Suppress("DEPRECATION")
+            context.packageManager.getPackageInfo(context.packageName, 0).longVersionCode
+        }.getOrNull()
+        if (installedCode != null && !isAllowedUpdateVersionCode(installedCode, archiveInfo.longVersionCode)) {
+            return "Downloaded APK version (${archiveInfo.longVersionCode}) is older than the installed build."
+        }
+        // Optional SHA-256 verification when the release publishes SHA256SUMS.txt
+        val sumsUrl = release.sha256SumsUrl?.takeIf(::isTrustedUpdateDownloadUrl)
+        val assetName = release.apkFileName?.takeIf { it.isNotBlank() }
+        if (sumsUrl != null && assetName != null) {
+            val sumsText = runCatching {
+                val req = Request.Builder()
+                    .url(sumsUrl)
+                    .header("User-Agent", "Ilay-for-X/${XConstants.APP_VERSION}")
+                    .build()
+                Http.client.newCall(req).execute().use { r ->
+                    if (r.isSuccessful) r.body.string() else null
+                }
+            }.getOrNull()
+            val expectedHash = sumsText?.let { parseExpectedSha256(it, assetName) }
+            if (expectedHash != null) {
+                val actualHash = runCatching { computeFileSha256Hex(apkFile) }.getOrNull()
+                if (actualHash == null || !actualHash.equals(expectedHash, ignoreCase = true)) {
+                    return "Downloaded APK failed SHA-256 integrity verification."
+                }
+            }
         }
         return null
     }
@@ -393,6 +425,55 @@ class InAppUpdateManager(
                 headerBytes[2] == 0x03.toByte() &&
                 headerBytes[3] == 0x04.toByte()
 
+        private val SAFE_TAG_REGEX = Regex("[^a-zA-Z0-9._-]")
+        private val DOWNLOADS_HEADING_REGEX = Regex("^#{1,6}\\s+downloads\\b.*", RegexOption.IGNORE_CASE)
+        private val HEADING_REGEX = Regex("^#{1,6}\\s+(.+)$")
+        private val COMMIT_LINK_REGEX = Regex("\\s*\\(\\[`?[0-9a-fA-F]{7,40}`?]\\([^)]+\\)\\)\\s*$")
+        private val COMMIT_HASH_REGEX = Regex("\\s*\\(`?[0-9a-fA-F]{7,40}`?\\)\\s*$")
+        private val MARKDOWN_LINK_REGEX = Regex("\\[([^\\]]+)]\\([^)]+\\)")
+        private val SHA256_LINE_REGEX = Regex("^([0-9a-fA-F]{64})\\s+\\*?(.+)$")
+        private val TRUSTED_UPDATE_HOSTS = setOf(
+            "github.com",
+            "objects.githubusercontent.com",
+            "release-assets.githubusercontent.com",
+            "github-releases.githubusercontent.com",
+        )
+
+        internal fun isTrustedUpdateDownloadUrl(url: String?): Boolean {
+            val raw = url?.trim().orEmpty()
+            if (!raw.startsWith("https://", ignoreCase = true)) return false
+            val host = runCatching { java.net.URI(raw).host?.lowercase() }.getOrNull() ?: return false
+            return host in TRUSTED_UPDATE_HOSTS
+        }
+
+        internal fun isAllowedUpdateVersionCode(installedVersionCode: Long, candidateVersionCode: Long): Boolean =
+            candidateVersionCode >= installedVersionCode
+
+        internal fun parseExpectedSha256(sumsText: String, apkFileName: String): String? {
+            val targetName = apkFileName.trim().substringAfterLast('/')
+            if (targetName.isBlank()) return null
+            for (rawLine in sumsText.lineSequence()) {
+                val match = SHA256_LINE_REGEX.matchEntire(rawLine.trim()) ?: continue
+                val hash = match.groupValues[1].lowercase()
+                val file = match.groupValues[2].trim().substringAfterLast('/')
+                if (file.equals(targetName, ignoreCase = true)) return hash
+            }
+            return null
+        }
+
+        internal fun computeFileSha256Hex(file: File): String {
+            val digest = java.security.MessageDigest.getInstance("SHA-256")
+            val buf = ByteArray(16 * 1024)
+            FileInputStream(file).use { input ->
+                while (true) {
+                    val read = input.read(buf)
+                    if (read <= 0) break
+                    digest.update(buf, 0, read)
+                }
+            }
+            return digest.digest().joinToString("") { "%02x".format(it) }
+        }
+
         internal fun formatPublishDate(isoDate: String?): String? {
             val raw = isoDate?.trim().orEmpty()
             if (raw.length < 10) return null
@@ -422,7 +503,7 @@ class InAppUpdateManager(
             for (rawLine in trimmed.lines()) {
                 val line = rawLine.trim()
                 if (line.equals("<!-- ilay-downloads -->", ignoreCase = true) ||
-                    line.matches(Regex("^#{1,6}\\s+downloads\\b.*", RegexOption.IGNORE_CASE)) ||
+                    DOWNLOADS_HEADING_REGEX.matches(line) ||
                     line.startsWith("**Full Changelog**", ignoreCase = true) ||
                     line.startsWith("<details", ignoreCase = true)
                 ) {
@@ -430,7 +511,7 @@ class InAppUpdateManager(
                 }
                 if (line.isBlank() || line == "---" || line == "***") continue
 
-                val headingMatch = Regex("^#{1,6}\\s+(.+)$").matchEntire(line)
+                val headingMatch = HEADING_REGEX.matchEntire(line)
                 if (headingMatch != null) {
                     flush()
                     currentHeading = cleanInlineMarkdown(headingMatch.groupValues[1])
@@ -453,10 +534,10 @@ class InAppUpdateManager(
         internal fun cleanInlineMarkdown(text: String): String {
             var s = text.trim()
             // Remove trailing commit links like "([`abc1234`](https://github.com/.../commit/abc1234))" or "(`abc1234`)"
-            s = s.replace(Regex("\\s*\\(\\[`?[0-9a-fA-F]{7,40}`?]\\([^)]+\\)\\)\\s*$"), "")
-            s = s.replace(Regex("\\s*\\(`?[0-9a-fA-F]{7,40}`?\\)\\s*$"), "")
+            s = COMMIT_LINK_REGEX.replace(s, "")
+            s = COMMIT_HASH_REGEX.replace(s, "")
             // Convert remaining Markdown links [label](url) -> label
-            s = s.replace(Regex("\\[([^\\]]+)]\\([^)]+\\)"), "$1")
+            s = MARKDOWN_LINK_REGEX.replace(s, "$1")
             // Strip emphasis and inline code delimiters
             s = s.replace("**", "").replace("__", "").replace("`", "")
             return s.trim()

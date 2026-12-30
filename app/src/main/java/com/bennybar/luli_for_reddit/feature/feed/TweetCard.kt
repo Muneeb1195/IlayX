@@ -1294,11 +1294,15 @@ private fun FocalMetric(label: String, count: Long) {
     }
 }
 
+private val FOCAL_TIMESTAMP_FORMATTER: java.time.format.DateTimeFormatter =
+    java.time.format.DateTimeFormatter.ofPattern("h:mm a · MMM d, yyyy", java.util.Locale.getDefault())
+
 private fun formatFocalTimestamp(epochMs: Long): String {
     if (epochMs <= 0L) return ""
     return runCatching {
-        java.text.SimpleDateFormat("h:mm a · MMM d, yyyy", java.util.Locale.getDefault())
-            .format(java.util.Date(epochMs))
+        java.time.Instant.ofEpochMilli(epochMs)
+            .atZone(java.time.ZoneId.systemDefault())
+            .format(FOCAL_TIMESTAMP_FORMATTER)
     }.getOrDefault(relativeTime(epochMs / 1000.0))
 }
 

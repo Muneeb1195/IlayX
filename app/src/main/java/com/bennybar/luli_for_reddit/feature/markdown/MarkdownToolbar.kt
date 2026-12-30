@@ -111,14 +111,14 @@ fun MarkdownToolbar(value: TextFieldValue, onValueChange: (TextFieldValue) -> Un
     @Composable
     fun btn(icon: ImageVector, tip: String, onClick: () -> Unit) {
         IconTooltip(tip) {
-            val press = rememberPressShape(20.dp)
-            IconButton(onClick = onClick, modifier = Modifier.size(40.dp), interactionSource = press.source, shape = press.shape) {
+            val press = rememberPressShape(24.dp)
+            IconButton(onClick = onClick, interactionSource = press.source, shape = press.shape) {
                 Icon(icon, contentDescription = tip, tint = tint, modifier = Modifier.size(20.dp))
             }
         }
     }
 
-    Row(modifier.height(40.dp).horizontalScroll(rememberScrollState())) {
+    Row(modifier.height(48.dp).horizontalScroll(rememberScrollState())) {
         btn(Icons.Rounded.FormatBold, "Bold") { wrap("**", "**", "bold") }
         btn(Icons.Rounded.FormatItalic, "Italic") { wrap("*", "*", "italic") }
         btn(Icons.Rounded.FormatStrikethrough, "Strikethrough") { wrap("~~", "~~", "text") }

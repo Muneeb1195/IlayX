@@ -242,12 +242,11 @@ fun clearVideoCache(context: Context) {
     cache.keys.toList().forEach(cache::removeResource)
 }
 
-/** v.redd.it HLS (HLSPlaylist.m3u8) or a progressive mp4 (DASH_720.mp4, imgur, RedGifs…). */
+/** HLS (`.m3u8`) or progressive MP4 video stream. */
 internal fun mediaItemFor(url: String): MediaItem =
     MediaItem.Builder().setUri(url).apply {
         val path = url.substringBefore('?').lowercase()
         if (path.endsWith(".m3u8")) setMimeType(MimeTypes.APPLICATION_M3U8)
-        if (path.endsWith(".mpd")) setMimeType(MimeTypes.APPLICATION_MPD)
     }.build()
 
 /** A clip's time, m:ss or h:mm:ss: the viewer's and Browse media's seek bars. */
@@ -336,10 +335,8 @@ internal fun VideoViewer(route: MediaViewer.Video, progress: () -> Float = { 1f 
     var speed by remember { mutableFloatStateOf(1f) }
     var speedMenu by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
-    // The address playing now: Reddit's other ones are tried in turn when it fails (#371).
+    // The address playing now: fallback stream variants are tried in turn when it fails.
     var playingSrc by remember { mutableStateOf(route.url) }
-    // A RedGifs clip's address was asked for again after it failed: once (and once more per Retry).
-    var reresolved by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     val nav = LocalNavigator.current
     // Swipe up or down to close, as the image and gallery viewers (not while zoomed in).
@@ -487,10 +484,8 @@ internal fun VideoViewer(route: MediaViewer.Video, progress: () -> Float = { 1f 
                     fontSize = 15.sp,
                 )
                 Spacer(Modifier.height(20.dp))
-                // From its first address again (a RedGifs one is asked for again if it still fails).
                 Button(onClick = {
                     error = null
-                    reresolved = false
                     playingSrc = route.url
                     player.setMediaItem(mediaItemFor(route.url), player.currentPosition.coerceAtLeast(0L))
                     player.prepare()

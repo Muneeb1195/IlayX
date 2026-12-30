@@ -40,7 +40,7 @@ object AppLock {
     }
 
     /** A phone without a screen lock has nothing to ask for: Ilay stays open. */
-    val available: Boolean get() = app.context.getSystemService(KeyguardManager::class.java).isDeviceSecure
+    val available: Boolean get() = app.context.getSystemService(KeyguardManager::class.java)?.isDeviceSecure == true
 
     val locked: Boolean
         get() {

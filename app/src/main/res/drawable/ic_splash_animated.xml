@@ -11,7 +11,7 @@
                 android:interpolator="@android:interpolator/fast_out_slow_in"
                 android:propertyXName="translateX"
                 android:propertyYName="translateY"
-                android:pathData="M27.15,61 A31,10 0 0,0 85,56" />
+                android:pathData="M26.72,54.80 A31.5,8.6 0 0,0 85.42,49.90" />
         </aapt:attr>
     </target>
 </animated-vector>

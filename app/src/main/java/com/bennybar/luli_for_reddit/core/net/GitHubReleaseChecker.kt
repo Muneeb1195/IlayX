@@ -22,6 +22,7 @@ data class ReleaseInfo(
     val apkSizeBytes: Long? = null,
     val apkFileName: String? = null,
     val matchedAbi: String? = null,
+    val sha256SumsUrl: String? = null,
 )
 
 /**
@@ -68,9 +69,14 @@ object GitHubReleaseChecker {
         val htmlUrl = obj["html_url"].str()?.trim().orEmpty()
             .takeIf { it.startsWith("$REPO_URL/") }
             ?: RELEASES_URL
-        val apkAssets = (obj["assets"] as? JsonArray)
+        val allAssets = (obj["assets"] as? JsonArray)
             ?.mapNotNull { it as? JsonObject }
-            ?.mapNotNull { asset ->
+            .orEmpty()
+        val sha256SumsUrl = allAssets.firstOrNull { asset ->
+            asset["name"].str()?.trim().equals("SHA256SUMS.txt", ignoreCase = true)
+        }?.get("browser_download_url")?.str()?.takeIf { it.startsWith("$REPO_URL/") }
+        val apkAssets = allAssets
+            .mapNotNull { asset ->
                 val rawName = asset["name"].str()?.trim().orEmpty()
                 val lowerName = rawName.lowercase()
                 val downloadUrl = asset["browser_download_url"].str()
@@ -80,7 +86,6 @@ object GitHubReleaseChecker {
                 val sizeBytes = asset["size"].long()?.takeIf { it > 0L }
                 ApkAssetInfo(name = rawName, downloadUrl = downloadUrl, sizeBytes = sizeBytes)
             }
-            .orEmpty()
 
         val (bestAsset, abiLabel) = selectBestApkAsset(apkAssets, supportedAbis)
         return ReleaseInfo(
@@ -93,6 +98,7 @@ object GitHubReleaseChecker {
             apkSizeBytes = bestAsset?.sizeBytes,
             apkFileName = bestAsset?.name,
             matchedAbi = abiLabel,
+            sha256SumsUrl = sha256SumsUrl,
         )
     }
 

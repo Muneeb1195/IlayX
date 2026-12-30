@@ -6,6 +6,7 @@ import androidx.compose.animation.core.spring
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -15,6 +16,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -155,7 +157,8 @@ fun FrontpageTab(bottomBarSpace: Dp) {
         }
     }
 
-    BackHandler(enabled = settings.backScrollsToTop && !settings.backLeavesApp && listState.firstVisibleItemIndex > 0) {
+    val tabActive = LocalTabActive.current
+    BackHandler(enabled = tabActive && settings.backScrollsToTop && !settings.backLeavesApp && listState.firstVisibleItemIndex > 0) {
         scope.launch { listState.animateScrollToItem(0) }
     }
 
@@ -325,6 +328,7 @@ private fun showHomeQuickMenu(nav: com.bennybar.luli_for_reddit.nav.AppNavigator
                                     Column(
                                         Modifier
                                             .weight(1f)
+                                            .heightIn(min = 56.dp)
                                             .clip(RoundedCornerShape(16.dp))
                                             .background(if (selected) cs.secondaryContainer else cs.surfaceContainerHigh)
                                             .selectable(selected = selected, role = Role.RadioButton) {
@@ -359,6 +363,12 @@ private fun showHomeQuickMenu(nav: com.bennybar.luli_for_reddit.nav.AppNavigator
                     }
                     Spacer(Modifier.height(10.dp))
                     MenuLabel("Quick actions")
+                    val systemDark = isSystemInDarkTheme()
+                    val effectiveDark = when (s.themeMode) {
+                        ThemeMode.DARK -> true
+                        ThemeMode.LIGHT -> false
+                        ThemeMode.SYSTEM -> systemDark
+                    }
                     MenuGroup {
                         item("Browse media", Icons.Outlined.VideoLibrary) {
                             close()
@@ -368,8 +378,8 @@ private fun showHomeQuickMenu(nav: com.bennybar.luli_for_reddit.nav.AppNavigator
                             Switch(checked = s.autoplayMedia, onCheckedChange = null)
                         }) { app.settings.setAutoplayMedia(!s.autoplayMedia) }
                         item("Dark mode", Icons.Rounded.DarkMode, trailing = {
-                            Switch(checked = s.themeMode == ThemeMode.DARK, onCheckedChange = null)
-                        }) { app.settings.setThemeMode(if (s.themeMode == ThemeMode.DARK) ThemeMode.SYSTEM else ThemeMode.DARK) }
+                            Switch(checked = effectiveDark, onCheckedChange = null)
+                        }) { app.settings.setThemeMode(if (effectiveDark) ThemeMode.LIGHT else ThemeMode.DARK) }
                         item("Hide read posts", Icons.Rounded.VisibilityOff, trailing = {
                             Switch(checked = s.hideReadPosts, onCheckedChange = null)
                         }) { app.settings.setHideReadPosts(!s.hideReadPosts) }

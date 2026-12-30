@@ -30,6 +30,23 @@ object XDeepLinks {
         "search", "i", "compose", "login", "signup", "hashtag", "intent",
     )
 
+    private val SAFE_EXTERNAL_SCHEMES = setOf("https", "http", "mailto")
+    private val URL_IN_TEXT_REGEX = Regex("""https?://[^\s<>"]+""")
+    private val HANDLE_REGEX = Regex("""^[A-Za-z0-9_]{1,15}$""")
+
+    /** Returns true only for safe user-facing external schemes (`https`, `http`, `mailto`). */
+    fun isSafeExternalUrl(rawUrl: String?): Boolean {
+        val trimmed = rawUrl?.trim() ?: return false
+        if (trimmed.isEmpty()) return false
+        val colon = trimmed.indexOf(':')
+        if (colon <= 0) return false
+        val scheme = trimmed.substring(0, colon).lowercase()
+        if (scheme !in SAFE_EXTERNAL_SCHEMES) return false
+        if (scheme == "mailto") return trimmed.length > "mailto:".length
+        val uri = runCatching { URI(trimmed) }.getOrNull() ?: return false
+        return !uri.host.isNullOrBlank()
+    }
+
     fun isXHost(host: String?): Boolean {
         val h = host?.lowercase()?.trim() ?: return false
         return h in X_HOSTS || h.endsWith(".x.com") || h.endsWith(".twitter.com")
@@ -42,7 +59,7 @@ object XDeepLinks {
 
     /** Extracts the first X/Twitter URL from shared plain text. */
     fun xUrlInText(text: String?): String? =
-        Regex("""https?://[^\s<>"]+""").findAll(text ?: return null)
+        URL_IN_TEXT_REGEX.findAll(text ?: return null)
             .map { it.value.trimEnd('.', ',', ')', '!', '?') }
             .firstOrNull { isXHost(runCatching { URI(it).host }.getOrNull()) }
 
@@ -95,7 +112,7 @@ object XDeepLinks {
 
         // Profile: /{handle}
         val first = segs[0]
-        if (first.lowercase() !in RESERVED_PATHS && first.matches(Regex("""^[A-Za-z0-9_]{1,15}$"""))) {
+        if (first.lowercase() !in RESERVED_PATHS && HANDLE_REGEX.matches(first)) {
             return Route.User(handle = first)
         }
         return null
@@ -115,6 +132,8 @@ object XDeepLinks {
 }
 
 fun isXHost(host: String?): Boolean = XDeepLinks.isXHost(host)
+
+fun isSafeExternalUri(uri: Uri?): Boolean = XDeepLinks.isSafeExternalUrl(uri?.toString())
 
 fun isTcoLink(uri: Uri): Boolean = XDeepLinks.isTcoShortLink(uri.toString())
 

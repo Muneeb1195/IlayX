@@ -33,14 +33,18 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Code
 import androidx.compose.material.icons.rounded.ColorLens
@@ -104,11 +108,13 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil3.SingletonImageLoader
 import com.bennybar.luli_for_reddit.app
+import com.bennybar.luli_for_reddit.ui.AppIconPreview
 import com.bennybar.luli_for_reddit.feature.media.clearVideoCache
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -432,13 +438,13 @@ fun SettingsScreen() {
                         }
                     }
                     if (targetCategory == SettingsCategory.APPEARANCE) {
-                        Box(Modifier.padding(start = 14.dp, end = 14.dp, top = 8.dp, bottom = 6.dp)) {
+                        Box(Modifier.padding(start = 14.dp, end = 14.dp, top = 6.dp, bottom = 4.dp)) {
                             AppearancePreview()
                         }
                     }
                     LazyColumn(
                         state = subListState,
-                        contentPadding = PaddingValues(14.dp),
+                        contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 10.dp, bottom = 24.dp),
                         verticalArrangement = Arrangement.spacedBy(12.dp),
                         modifier = Modifier.weight(1f).fillMaxWidth(),
                     ) {
@@ -517,12 +523,12 @@ fun SettingsScreen() {
                                         icon = Icons.Rounded.ColorLens,
                                         tag = "settings_theme_colors",
                                     ) { nav.push(Route.ThemeColors) }
-                                    SettingsSwitchRow(
-                                        title = "Dark theme",
-                                        subtitle = "Currently: ${settings.themeMode.label}",
-                                        checked = settings.themeMode == ThemeMode.DARK,
-                                    ) { dark ->
-                                        app.settings.update { copy(themeMode = if (dark) ThemeMode.DARK else ThemeMode.SYSTEM) }
+                                    SegmentedSetting(
+                                        title = "Theme mode",
+                                        options = ThemeMode.entries.map { it.label },
+                                        selectedIndex = ThemeMode.entries.indexOf(settings.themeMode).coerceAtLeast(0),
+                                    ) { idx ->
+                                        app.settings.setThemeMode(ThemeMode.entries[idx])
                                     }
                                     SettingsSwitchRow(
                                         title = "AMOLED pure black",
@@ -534,16 +540,20 @@ fun SettingsScreen() {
                                         subtitle = "Choose a distinct palette and seed color in dark mode",
                                         checked = settings.separateDarkColors,
                                     ) { v -> app.settings.setSeparateDarkColors(v) }
-                                    PickerDialogRow(
-                                        title = "App icon",
-                                        valueLabel = AppIcon.parse(settings.appIcon).label,
-                                        options = AppIcon.entries.map { it.label to "" },
-                                        selectedIndex = AppIcon.entries.indexOf(AppIcon.parse(settings.appIcon)),
-                                    ) { idx ->
-                                        val chosen = AppIcon.entries[idx]
-                                        app.settings.setAppIcon(chosen.key)
-                                        AppIcon.apply(app.context, chosen)
-                                    }
+                                    AppIconPickerRow(
+                                        selected = AppIcon.parse(settings.appIcon),
+                                        onSelect = { chosen ->
+                                            app.settings.setAppIcon(chosen.key)
+                                            val applied = AppIcon.apply(app.context, chosen)
+                                            nav.showSnackbar(
+                                                if (applied) {
+                                                    "Launcher icon updated to ${chosen.label}"
+                                                } else {
+                                                    "Saved ${chosen.label} icon preference"
+                                                },
+                                            )
+                                        },
+                                    )
                                 }
                             }
                         item {
@@ -1459,28 +1469,28 @@ private fun PickerDialogRow(
             shape = RoundedCornerShape(28.dp),
             title = { Text(title, fontWeight = FontWeight.SemiBold) },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Column(
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
                     options.forEachIndexed { idx, (label, desc) ->
                         val selected = idx == selectedIndex
                         Row(
                             Modifier
                                 .fillMaxWidth()
+                                .heightIn(min = 48.dp)
                                 .clip(RoundedCornerShape(14.dp))
                                 .background(if (selected) cs.secondaryContainer.copy(alpha = 0.55f) else Color.Transparent)
-                                .clickable {
+                                .selectable(selected = selected, role = Role.RadioButton) {
                                     Haptics.selection(view)
                                     onSelect(idx)
                                     open = false
                                 }
-                                .padding(horizontal = 6.dp, vertical = 8.dp),
+                                .padding(horizontal = 10.dp, vertical = 10.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            RadioButton(selected = selected, onClick = {
-                                Haptics.selection(view)
-                                onSelect(idx)
-                                open = false
-                            })
-                            Spacer(Modifier.width(8.dp))
+                            RadioButton(selected = selected, onClick = null)
+                            Spacer(Modifier.width(12.dp))
                             Column {
                                 Text(
                                     label,
@@ -1491,6 +1501,124 @@ private fun PickerDialogRow(
                                     Text(desc, style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
                                 }
                             }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { open = false }) { Text("Close") }
+            },
+        )
+    }
+}
+
+@Composable
+private fun AppIconPickerRow(
+    selected: AppIcon,
+    onSelect: (AppIcon) -> Unit,
+) {
+    val cs = MaterialTheme.colorScheme
+    val view = rememberView()
+    var open by remember { mutableStateOf(false) }
+
+    ListItem(
+        headlineContent = { Text("App icon", fontWeight = FontWeight.Medium) },
+        supportingContent = { Text("${selected.label} launcher icon", color = cs.onSurfaceVariant) },
+        leadingContent = { AppIconPreview(selected, 38.dp) },
+        trailingContent = {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                Surface(shape = CircleShape, color = cs.secondaryContainer) {
+                    Text(
+                        text = selected.label,
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = cs.onSecondaryContainer,
+                        maxLines = 1,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                    )
+                }
+                Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, null, tint = cs.onSurfaceVariant)
+            }
+        },
+        colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+        modifier = Modifier
+            .clickable {
+                Haptics.selection(view)
+                open = true
+            }
+            .testTag("settings_app_icon_row"),
+    )
+
+    if (open) {
+        AlertDialog(
+            onDismissRequest = { open = false },
+            shape = RoundedCornerShape(28.dp),
+            title = { Text("Choose app icon", fontWeight = FontWeight.SemiBold) },
+            text = {
+                Column(
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Text(
+                        "Updates the launcher icon on your home screen. Some launchers take a moment to refresh.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = cs.onSurfaceVariant,
+                    )
+                    AppIcon.entries.chunked(3).forEach { row ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            row.forEach { option ->
+                                val isCurrent = option == selected
+                                Surface(
+                                    shape = RoundedCornerShape(20.dp),
+                                    color = if (isCurrent) cs.primaryContainer else cs.surfaceContainerHigh,
+                                    border = BorderStroke(
+                                        width = if (isCurrent) 1.5.dp else 0.75.dp,
+                                        color = if (isCurrent) cs.primary else cs.outlineVariant.copy(alpha = 0.35f),
+                                    ),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .clip(RoundedCornerShape(20.dp))
+                                        .selectable(selected = isCurrent, role = Role.RadioButton) {
+                                            Haptics.selection(view)
+                                            if (option != selected) onSelect(option)
+                                            open = false
+                                        }
+                                        .testTag("app_icon_option_${option.key}"),
+                                ) {
+                                    Column(
+                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 10.dp),
+                                        horizontalAlignment = Alignment.CenterHorizontally,
+                                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                                    ) {
+                                        Box(contentAlignment = Alignment.BottomEnd) {
+                                            AppIconPreview(option, 52.dp)
+                                            if (isCurrent) {
+                                                Icon(
+                                                    imageVector = Icons.Rounded.CheckCircle,
+                                                    contentDescription = "Selected",
+                                                    tint = cs.primary,
+                                                    modifier = Modifier
+                                                        .size(18.dp)
+                                                        .clip(CircleShape)
+                                                        .background(cs.surface),
+                                                )
+                                            }
+                                        }
+                                        Text(
+                                            text = option.label,
+                                            style = MaterialTheme.typography.labelMedium,
+                                            fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.Medium,
+                                            color = if (isCurrent) cs.onPrimaryContainer else cs.onSurface,
+                                            maxLines = 1,
+                                            textAlign = TextAlign.Center,
+                                        )
+                                    }
+                                }
+                            }
+                            repeat(3 - row.size) { Spacer(Modifier.weight(1f)) }
                         }
                     }
                 }

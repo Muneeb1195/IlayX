@@ -115,6 +115,7 @@ class AppContainer(val context: Context) {
 
     private val userScoped: List<UserScoped>
         get() = listOf(
+            repository,
             tweetOverrides,
             recentProfiles,
             contentFilters,
@@ -152,11 +153,10 @@ class AppContainer(val context: Context) {
         }
         updater.checkOnStartup()
 
-        // Reload per-account stores & bump XClient generation on account switches
+        // Reload per-account stores & bump XClient generation strictly on account switches / sign-out
         scope.launch {
             var previous: String? = null
             session.state.collect { s ->
-                client.invalidateSession()
                 val identity = when (s) {
                     is SessionState.LoggedIn -> s.session.identity
                     SessionState.LoggedOut -> if (session.hasAccount) return@collect else ""
@@ -165,8 +165,14 @@ class AppContainer(val context: Context) {
                 if (identity != previous) {
                     val first = previous == null
                     previous = identity
+                    client.invalidateSession()
                     val handle = (s as? SessionState.LoggedIn)?.session?.handle ?: ""
-                    if (!(first && identity.isEmpty())) userScoped.forEach { it.onUserChanged(handle) }
+                    if (!(first && identity.isEmpty())) {
+                        userScoped.forEach { it.onUserChanged(handle) }
+                        if (identity.isEmpty()) {
+                            scope.launch(Dispatchers.IO) { repository.clearAllDiskCaches() }
+                        }
+                    }
                 }
                 loadedIdentity.value = identity
             }

@@ -42,6 +42,7 @@ import com.bennybar.luli_for_reddit.core.XConstants
 import com.bennybar.luli_for_reddit.core.XDeepLinks
 import com.bennybar.luli_for_reddit.core.externalViewIntent
 import com.bennybar.luli_for_reddit.core.isImageUrl
+import com.bennybar.luli_for_reddit.core.isSafeExternalUri
 import com.bennybar.luli_for_reddit.core.isTcoLink
 import com.bennybar.luli_for_reddit.core.isVideoUrl
 import com.bennybar.luli_for_reddit.core.resolveTcoLink
@@ -327,8 +328,13 @@ class AppNavigator(
     }
 
     fun openInBrowser(uri: Uri) {
+        if (!isSafeExternalUri(uri)) {
+            showSnackbar("Unsupported or unsafe link.")
+            return
+        }
+        val scheme = uri.scheme?.lowercase()
         try {
-            if (app.settings.value.inAppBrowser) {
+            if (app.settings.value.inAppBrowser && (scheme == "https" || scheme == "http")) {
                 val tab = CustomTabsIntent.Builder().setShowTitle(true).build()
                 externalViewIntent(context, uri).`package`?.let(tab.intent::setPackage)
                 tab.launchUrl(context, uri)
@@ -337,17 +343,28 @@ class AppNavigator(
             }
         } catch (_: ActivityNotFoundException) {
             showSnackbar("No app can open this link.")
+        } catch (_: SecurityException) {
+            showSnackbar("Couldn't open this link.")
+        } catch (_: IllegalArgumentException) {
+            showSnackbar("Unsupported or unsafe link.")
         }
     }
 
     fun openInBrowser(url: String) = openInBrowser(Uri.parse(url))
 
     fun openExternal(url: String) {
-        val uri = Uri.parse(url)
+        val uri = runCatching { Uri.parse(url) }.getOrNull()
+        if (!isSafeExternalUri(uri)) {
+            showSnackbar("Unsupported or unsafe link.")
+            return
+        }
+        val safeUri = uri ?: return
         try {
-            context.startActivity(externalViewIntent(context, uri))
+            context.startActivity(externalViewIntent(context, safeUri))
         } catch (_: ActivityNotFoundException) {
-            openInBrowser(uri)
+            openInBrowser(safeUri)
+        } catch (_: SecurityException) {
+            showSnackbar("Couldn't open this link.")
         }
     }
 
@@ -357,7 +374,11 @@ class AppNavigator(
             putExtra(Intent.EXTRA_TEXT, text)
             if (subject != null) putExtra(Intent.EXTRA_SUBJECT, subject)
         }
-        context.startActivity(Intent.createChooser(send, null).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        try {
+            context.startActivity(Intent.createChooser(send, null).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        } catch (_: ActivityNotFoundException) {
+            showSnackbar("No app available to share.")
+        }
     }
 
     fun shareWithTitle(url: String, title: String) =

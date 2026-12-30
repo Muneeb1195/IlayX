@@ -126,6 +126,9 @@ class XHiddenBrowser(private val appContext: Context) {
         timeoutMs: Long = 12_000L,
         waitForOperation: String? = null,
     ): Pair<XDomSnapshot?, Map<String, CapturedXOperation>> = mutex.withLock {
+        if (!XWebViewSupport.isTrustedHeadlessOrigin(targetUrl)) {
+            return@withLock null to capturedOps.toMap()
+        }
         if (!cookieHeader.isNullOrBlank()) {
             WebSessionCookies.loadIntoWebView(cookieHeader)
         }
@@ -175,6 +178,8 @@ class XHiddenBrowser(private val appContext: Context) {
                 dom
             }
             snapshot to capturedOps.toMap()
+        } catch (ce: kotlinx.coroutines.CancellationException) {
+            throw ce
         } catch (t: Throwable) {
             Log.w(TAG, "Hidden browser capture failed: ${t.message}")
             null to capturedOps.toMap()
@@ -221,6 +226,7 @@ class XHiddenBrowser(private val appContext: Context) {
         cookieHeader: String?,
         timeoutMs: Long = 11_000L,
     ): String? = mutex.withLock {
+        if (!XWebViewSupport.isTrustedHeadlessOrigin(pageUrl)) return@withLock null
         if (!cookieHeader.isNullOrBlank()) {
             WebSessionCookies.loadIntoWebView(cookieHeader)
         }
@@ -276,6 +282,8 @@ class XHiddenBrowser(private val appContext: Context) {
                 bridgeResponses[operationName]?.takeIf { it.length > 40 }
                     ?: readCapturedResponse(view, operationName)?.takeIf { it.length > 40 }
             }
+        } catch (ce: kotlinx.coroutines.CancellationException) {
+            throw ce
         } catch (t: Throwable) {
             Log.w(TAG, "Hidden browser response capture failed for $operationName: ${t.message}")
             null
@@ -300,6 +308,7 @@ class XHiddenBrowser(private val appContext: Context) {
         timeoutMs: Long = 10_500L,
         isComplete: (Map<String, String>) -> Boolean = { false },
     ): Map<String, String> = mutex.withLock {
+        if (!XWebViewSupport.isTrustedHeadlessOrigin(pageUrl)) return@withLock emptyMap()
         if (!cookieHeader.isNullOrBlank()) {
             WebSessionCookies.loadIntoWebView(cookieHeader)
         }
@@ -369,6 +378,8 @@ class XHiddenBrowser(private val appContext: Context) {
                 readCapturedXpff(view)?.let { recordXpForwardedFor(it) }
                 collected.toMap()
             } ?: emptyMap()
+        } catch (ce: kotlinx.coroutines.CancellationException) {
+            throw ce
         } catch (t: Throwable) {
             Log.w(TAG, "Hidden browser multi-op capture failed for $pageUrl: ${t.message}")
             emptyMap()
@@ -425,6 +436,11 @@ class XHiddenBrowser(private val appContext: Context) {
         onLoadResource: ((WebView?) -> Unit)? = null,
         onFinished: () -> Unit,
     ): WebViewClient = object : WebViewClient() {
+        override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
+            val target = request?.url?.toString()
+            return !XWebViewSupport.isTrustedHeadlessOrigin(target)
+        }
+
         override fun onPageStarted(view: WebView?, url: String?, favicon: android.graphics.Bitmap?) {
             onStarted?.invoke(view)
         }

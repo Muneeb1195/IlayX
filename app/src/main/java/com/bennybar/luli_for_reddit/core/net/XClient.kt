@@ -63,6 +63,14 @@ class XClient(
         currentAccount = account
     }
 
+    /** Updates refreshed cookies for the already-active account without invalidating in-flight requests. */
+    fun refreshActiveCookies(account: XAccountSession) {
+        val cur = currentAccount
+        if (cur == null || cur.handle.equals(account.handle, ignoreCase = true)) {
+            currentAccount = account
+        }
+    }
+
     fun invalidateSession() {
         generation.incrementAndGet()
         guestToken = null

@@ -4,11 +4,13 @@
 <data-extraction-rules>
     <cloud-backup>
         <exclude domain="sharedpref" path="ilay_x_secure_storage.xml" />
+        <exclude domain="sharedpref" path="ilay_x_secure_storage_v2.xml" />
         <exclude domain="root" path="app_webview" />
         <exclude domain="root" path="no_backup" />
     </cloud-backup>
     <device-transfer>
         <exclude domain="sharedpref" path="ilay_x_secure_storage.xml" />
+        <exclude domain="sharedpref" path="ilay_x_secure_storage_v2.xml" />
         <exclude domain="root" path="app_webview" />
         <exclude domain="root" path="no_backup" />
     </device-transfer>

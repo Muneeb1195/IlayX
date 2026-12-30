@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
     android:width="108dp"
     android:height="108dp"
     android:viewportWidth="108"
@@ -11,43 +12,57 @@
         android:scaleY="0.9">
         <group
             android:pivotX="54"
-            android:pivotY="56"
-            android:rotation="-20">
-            <clip-path android:pathData="M0,0h108v56h-108z" />
+            android:pivotY="50.5"
+            android:rotation="-16">
+            <clip-path android:pathData="M0,0h108v50.5h-108z" />
             <path
-                android:pathData="M23,56 a31,10 0 1,0 62,0 a31,10 0 1,0 -62,0"
+                android:pathData="M22.5,50.5 a31.5,8.6 0 1,0 63,0 a31.5,8.6 0 1,0 -63,0"
                 android:fillColor="#00000000"
-                android:strokeColor="#804F37AE"
+                android:strokeColor="#80654EC9"
                 android:strokeWidth="3.2" />
         </group>
         <path
-            android:pathData="M40,39 L68,69 M68,39 L40,69"
-            android:fillColor="#00000000"
-            android:strokeColor="#5842D3"
-            android:strokeWidth="9"
-            android:strokeLineCap="round"
-            android:strokeLineJoin="round" />
+            android:pathData="M36.12,40.47 L50.42,56.74 L52.34,56.25 L54.26,55.73 L56.19,55.18 L58.10,54.60 L60.00,54.01 L42.88,34.53 A4.50,4.50 0 0,0 36.12,40.47 Z"
+            android:fillColor="#FF5842D3" />
+        <path
+            android:pathData="M64.93,59.62 L71.88,67.53 A4.50,4.50 0 0,1 65.12,73.47 L55.58,62.62 L57.49,62.09 L59.38,61.52 L61.25,60.92 L63.11,60.29 Z"
+            android:fillColor="#FF5842D3" />
+        <path
+            android:pathData="M65.12,34.53 L44.40,58.10 L47.42,57.46 L50.53,56.71 L53.69,55.88 L56.86,54.98 L59.98,54.01 L71.88,40.47 A4.50,4.50 0 0,0 65.12,34.53 Z"
+            android:fillColor="#FF5842D3" />
+        <path
+            android:pathData="M51.55,63.61 L42.88,73.47 A4.50,4.50 0 0,1 36.12,67.53 L37.87,65.54 L40.45,65.36 L43.12,65.08 L45.88,64.69 L48.70,64.20 Z"
+            android:fillColor="#FF5842D3" />
         <group
             android:pivotX="54"
-            android:pivotY="56"
-            android:rotation="-20">
-            <clip-path android:pathData="M0,56h108v52h-108z" />
+            android:pivotY="50.5"
+            android:rotation="-16">
+            <clip-path android:pathData="M0,50.5h108v57.5h-108z" />
             <path
-                android:pathData="M23,56 a31,10 0 1,0 62,0 a31,10 0 1,0 -62,0"
+                android:pathData="M22.5,50.5 a31.5,8.6 0 1,0 63,0 a31.5,8.6 0 1,0 -63,0"
                 android:fillColor="#00000000"
-                android:strokeColor="#8B70EA"
-                android:strokeWidth="3.2" />
+                android:strokeColor="#FF7A5EE8"
+                android:strokeWidth="3.6" />
         </group>
         <group
             android:pivotX="54"
-            android:pivotY="56"
-            android:rotation="-20">
+            android:pivotY="50.5"
+            android:rotation="-16">
             <group
-                android:translateX="85"
-                android:translateY="56">
-                <path
-                    android:pathData="M-5.5,0 a5.5,5.5 0 1,0 11,0 a5.5,5.5 0 1,0 -11,0"
-                    android:fillColor="#9D86F2" />
+                android:translateX="85.42"
+                android:translateY="49.90">
+                <path android:pathData="M-5.6,0 a5.6,5.6 0 1,0 11.2,0 a5.6,5.6 0 1,0 -11.2,0">
+                    <aapt:attr name="android:fillColor">
+                        <gradient
+                            android:type="radial"
+                            android:centerX="-1.6"
+                            android:centerY="-1.6"
+                            android:gradientRadius="7.6"
+                            android:startColor="#FFA497"
+                            android:centerColor="#E54642"
+                            android:endColor="#B71C1C" />
+                    </aapt:attr>
+                </path>
             </group>
         </group>
     </group>

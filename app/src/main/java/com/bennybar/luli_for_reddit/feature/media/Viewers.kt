@@ -146,12 +146,19 @@ private fun WindowInsetsCompat.withStatusBarShown(): WindowInsetsCompat {
     return WindowInsetsCompat.Builder(this).setInsets(bar, full).setVisible(bar, true).build()
 }
 
-/** Opens [url] in another app (browser / Reddit / player), not a Custom Tab. */
+/** Opens [url] in another app (browser / player), not a Custom Tab. */
 internal fun openExternally(context: Context, url: String) {
+    val uri = runCatching { Uri.parse(url) }.getOrNull()
+    if (!com.bennybar.luli_for_reddit.core.isSafeExternalUri(uri)) {
+        com.bennybar.luli_for_reddit.app.navigatorOrNull?.showSnackbar("Unsupported or unsafe link.")
+        return
+    }
     try {
-        context.startActivity(com.bennybar.luli_for_reddit.core.externalViewIntent(context, Uri.parse(url)))
+        context.startActivity(com.bennybar.luli_for_reddit.core.externalViewIntent(context, uri!!))
     } catch (_: ActivityNotFoundException) {
         com.bennybar.luli_for_reddit.app.navigatorOrNull?.showSnackbar("No app can open this link.")
+    } catch (_: SecurityException) {
+        com.bennybar.luli_for_reddit.app.navigatorOrNull?.showSnackbar("Couldn't open this link.")
     }
 }
 

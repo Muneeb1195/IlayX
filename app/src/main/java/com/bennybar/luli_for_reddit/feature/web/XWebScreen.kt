@@ -66,6 +66,9 @@ fun XWebScreen(
     val nav = LocalNavigator.current
     val scope = rememberCoroutineScope()
     val surfaceArgb = MaterialTheme.colorScheme.surface.toArgb()
+    val safeInitialUrl = remember(url) {
+        if (XWebViewSupport.isTrustedInteractiveXUrl(url)) url else XConstants.ACCOUNT_SETTINGS_URL
+    }
 
     var ready by remember { mutableStateOf(false) }
     var page by remember { mutableIntStateOf(0) }
@@ -120,7 +123,7 @@ fun XWebScreen(
                                     desktopMode = next,
                                     useSoftwareLayer = useSoftwareLayer,
                                 )
-                                view.loadUrl(view.url ?: url)
+                                view.loadUrl(view.url?.takeIf(XWebViewSupport::isTrustedInteractiveXUrl) ?: safeInitialUrl)
                             } else {
                                 page++
                             }
@@ -205,12 +208,21 @@ fun XWebScreen(
                                             view: WebView?,
                                             request: WebResourceRequest?,
                                         ): Boolean {
-                                            return XWebViewSupport.shouldBlockExternalScheme(request?.url?.scheme)
+                                            val target = request?.url ?: return true
+                                            if (XWebViewSupport.shouldBlockExternalScheme(target.scheme)) return true
+                                            val targetStr = target.toString()
+                                            if (!XWebViewSupport.isTrustedInteractiveXUrl(targetStr)) {
+                                                nav.openInBrowser(target)
+                                                return true
+                                            }
+                                            return false
                                         }
 
                                         override fun onPageFinished(view: WebView?, url: String?) {
                                             loadProgress = 100
-                                            scope.launch { app.session.updateCurrentCookiesFromWebView() }
+                                            if (XWebViewSupport.isTrustedHeadlessOrigin(url)) {
+                                                scope.launch { app.session.updateCurrentCookiesFromWebView() }
+                                            }
                                         }
 
                                         override fun onRenderProcessGone(
@@ -225,7 +237,7 @@ fun XWebScreen(
                                             return true
                                         }
                                     }
-                                    loadUrl(url)
+                                    loadUrl(safeInitialUrl)
                                 }
                                 web = view
                                 view

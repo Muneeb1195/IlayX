@@ -31,6 +31,7 @@ import kotlinx.serialization.encodeToString
 
 import com.bennybar.luli_for_reddit.core.net.XEndpointRegistry
 import com.bennybar.luli_for_reddit.core.net.XRequestPriority
+import com.bennybar.luli_for_reddit.state.UserScoped
 import kotlinx.serialization.builtins.ListSerializer
 
 /**
@@ -46,7 +47,7 @@ class XRepository(
     val client: XClient,
     private val session: SessionManager,
     private val diskCache: ResponseCache,
-) {
+) : UserScoped {
     private val timelineCache = BoundedTtlCache<String, TimelinePage>(maxEntries = 48, ttlMs = 3 * 60 * 1000L)
     private val searchCache = BoundedTtlCache<String, TimelinePage>(maxEntries = 20, ttlMs = 90 * 1000L)
     private val threadCache = BoundedTtlCache<String, ThreadConversation>(maxEntries = 36, ttlMs = 3 * 60 * 1000L)
@@ -85,6 +86,10 @@ class XRepository(
         listsCache.clear()
         communitiesHubCache.clear()
         tweetSnapshotCache.clear()
+    }
+
+    override fun onUserChanged(username: String) {
+        clearCaches()
     }
 
     suspend fun clearAllDiskCaches() {

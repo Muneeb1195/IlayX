@@ -3,12 +3,14 @@ package com.bennybar.luli_for_reddit
 import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
+import android.view.View
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.runtime.getValue
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.bennybar.luli_for_reddit.core.AppLock
 import com.bennybar.luli_for_reddit.core.xUrlInText
 import com.bennybar.luli_for_reddit.feature.post.SharedSummarySheet
 import com.bennybar.luli_for_reddit.ui.theme.IlayTheme
@@ -36,6 +38,15 @@ class SummarizeActivity : ComponentActivity() {
                     done = ::finish,
                 )
             }
+        }
+    }
+
+    override fun onStart() {
+        super.onStart()
+        val locked = AppLock.locked
+        findViewById<View>(android.R.id.content).visibility = if (locked) View.INVISIBLE else View.VISIBLE
+        if (locked) {
+            startActivity(Intent(this, LockActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NO_ANIMATION))
         }
     }
 }

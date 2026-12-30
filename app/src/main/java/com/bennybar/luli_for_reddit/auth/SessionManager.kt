@@ -71,15 +71,29 @@ class SessionManager(
 
     fun savedAccounts(): List<XAccountSession> = cachedAccounts
 
+    /**
+     * Lightweight resume check: skips redundant Keystore decryption and endpoint sync when a valid
+     * session is already active, while still retrying if cold start saw a transient Keystore failure.
+     */
+    fun reloadIfNeeded() {
+        if (_state.value is SessionState.LoggedIn) return
+        reload()
+    }
+
     fun reload() {
         scope.launch {
             lock.withLock {
+                val prev = (_state.value as? SessionState.LoggedIn)?.session?.account
                 val next = load()
                 refreshSavedAccountsCache()
                 _state.value = next
                 val acct = (next as? SessionState.LoggedIn)?.session?.account
-                xClient.setActiveAccount(acct)
-                if (acct != null) {
+                if (acct == null || !acct.handle.equals(prev?.handle, ignoreCase = true)) {
+                    xClient.setActiveAccount(acct)
+                } else if (acct.cookieHeader != prev?.cookieHeader) {
+                    xClient.refreshActiveCookies(acct)
+                }
+                if (acct != null && prev == null) {
                     xClient.registry.scheduleLaunchSync(acct.cookieHeader)
                     scope.launch(Dispatchers.IO) {
                         runCatching { xClient.txIdProvider.ensureInitialized(acct.cookieHeader, allowBrowserFallback = true) }
@@ -139,15 +153,17 @@ class SessionManager(
     suspend fun updateCurrentCookiesFromWebView() {
         val current = account ?: return
         val jarCookies = WebSessionCookies.readWebViewCookies()
-        if (jarCookies.isBlank()) return
+        if (jarCookies.isBlank() || jarCookies == current.cookieHeader) return
         val jarAuth = WebSessionCookies.cookieValue(jarCookies, "auth_token")
         val jarCt0 = WebSessionCookies.cookieValue(jarCookies, "ct0")
         if (jarAuth.isNullOrBlank() || jarCt0.isNullOrBlank()) return
         lock.withLock {
-            val updated = current.copy(cookieHeader = jarCookies, authToken = jarAuth, ct0 = jarCt0)
-            store.updateAccountCookie(current.handle, jarCookies)
+            val latest = account ?: return
+            if (jarCookies == latest.cookieHeader) return
+            val updated = latest.copy(cookieHeader = jarCookies, authToken = jarAuth, ct0 = jarCt0)
+            store.updateAccountCookie(latest.handle, jarCookies)
             refreshSavedAccountsCache()
-            xClient.setActiveAccount(updated)
+            xClient.refreshActiveCookies(updated)
             _state.value = SessionState.LoggedIn(AuthSession(updated))
         }
     }

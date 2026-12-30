@@ -152,8 +152,6 @@ class InlineVideoPool(private val context: Context) {
 
     /** The active non-looping clip finished playing and is paused on its final frame. */
     val ended: StateFlow<Boolean> = _ended
-    // The clip whose RedGifs address was asked for again after it failed: once each time it gets the player.
-    private var reresolved: String? = null
 
     init {
         // Pause with the app; resume the active clip on return.
@@ -297,9 +295,12 @@ class InlineVideoPool(private val context: Context) {
             _firstFrame.value = false
             _ended.value = false
             _failed.value = false
-            // Nothing on screen: free the decoder, keep the player for the next card.
-            p?.stop()
-            p?.clearMediaItems()
+            // Nothing on screen: release audio focus & free the decoder, keep the player for the next card.
+            if (p != null) {
+                sound(p, muted = true)
+                p.stop()
+                p.clearMediaItems()
+            }
             return
         }
         val c = best.value
@@ -308,7 +309,6 @@ class InlineVideoPool(private val context: Context) {
         _firstFrame.value = false
         _ended.value = false
         _failed.value = false
-        reresolved = null
         _videoSize.value = VideoSize.UNKNOWN
         activeUrl = c.url
         activeSilent = c.silent
@@ -341,11 +341,14 @@ internal fun InlineVideoImpl(url: String, height: Dp, onTap: () -> Unit, modifie
     val canPlay = autoplayNow(settings) && !covered
     val pool = remember { app.media.inlinePlayer }
     val key = remember { Any() }
-    // Muted unless Settings › Autoplay with sound.
-    var muted by remember { mutableStateOf(!settings.autoplaySound) }
+    // Muted unless Settings › Autoplay with sound (re-syncs if user toggles the setting).
+    var muted by remember(settings.autoplaySound) { mutableStateOf(!settings.autoplaySound) }
     val currentUrl by rememberUpdatedState(url)
     val active by pool.active.collectAsStateWithLifecycle()
     val isActive = active === key
+    LaunchedEffect(muted, isActive) {
+        if (isActive) pool.setMuted(key, muted)
+    }
     val poolFailed by pool.failed.collectAsStateWithLifecycle()
     // It can't be played here: the poster and a play button, as with autoplay off (a tap opens the viewer).
     val failed = isActive && poolFailed

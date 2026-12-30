@@ -77,7 +77,7 @@ import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
@@ -198,9 +198,8 @@ fun TapGuard(durationMs: Long = 300, content: @Composable () -> Unit) {
  */
 @Composable
 fun feedDecodeWidth(): Int {
-    val density = LocalDensity.current
-    val widthDp = LocalConfiguration.current.screenWidthDp
-    return remember(density, widthDp) { (widthDp * density.density).toInt().coerceAtLeast(1) }
+    val containerWidthPx = LocalWindowInfo.current.containerSize.width
+    return containerWidthPx.coerceAtLeast(1)
 }
 
 /** A Coil request for [url] decoded at most [widthPx] wide (never upscaled). */
