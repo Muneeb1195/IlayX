@@ -31,10 +31,34 @@ class IlayApp : Application(), SingletonImageLoader.Factory {
         app.inbox.onAppStart()
     }
 
-    override fun newImageLoader(context: Context): ImageLoader =
-        ImageLoader.Builder(context)
+    override fun newImageLoader(context: Context): ImageLoader {
+        // Reuse Http.client's shared HTTP/2 ConnectionPool & Dispatcher while sending real browser
+        // image headers so pbs.twimg.com and link-preview CDNs never throttle bare okhttp User-Agents.
+        val imageHttpClient = Http.client.newBuilder()
+            .addInterceptor { chain ->
+                val orig = chain.request()
+                val host = orig.url.host.lowercase()
+                val ua = runCatching { app.browserIdentity.userAgent }
+                    .getOrDefault(com.bennybar.luli_for_reddit.core.XConstants.DESKTOP_USER_AGENT)
+                val builder = orig.newBuilder()
+                if (orig.header("User-Agent").isNullOrBlank()) {
+                    builder.header("User-Agent", ua)
+                }
+                if (orig.header("Accept").isNullOrBlank()) {
+                    builder.header("Accept", "image/avif,image/webp,image/apng,image/*,*/*;q=0.8")
+                }
+                if (orig.header("Referer").isNullOrBlank() &&
+                    (host.endsWith("twimg.com") || host.endsWith("x.com") || host.endsWith("twitter.com"))
+                ) {
+                    builder.header("Referer", "https://x.com/")
+                }
+                chain.proceed(builder.build())
+            }
+            .build()
+
+        return ImageLoader.Builder(context)
             .components {
-                add(OkHttpNetworkFetcherFactory(callFactory = { Http.client }))
+                add(OkHttpNetworkFetcherFactory(callFactory = { imageHttpClient }))
                 add(AnimatedImageDecoder.Factory())
                 add(VideoFrameDecoder.Factory())
             }
@@ -45,7 +69,7 @@ class IlayApp : Application(), SingletonImageLoader.Factory {
                     .maxSizeBytes(app.settings.value.imageCacheMb.toLong() shl 20)
                     .build()
             }
-            .crossfade(true)
+            .crossfade(120)
             .eventListener(object : EventListener() {
                 override fun onError(request: ImageRequest, result: ErrorResult) {
                     val url = request.data as? String ?: return
@@ -54,4 +78,5 @@ class IlayApp : Application(), SingletonImageLoader.Factory {
                 }
             })
             .build()
+    }
 }

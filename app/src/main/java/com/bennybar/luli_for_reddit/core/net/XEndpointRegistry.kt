@@ -66,6 +66,7 @@ class XEndpointRegistry(
     private val httpClient: OkHttpClient,
     private val hiddenBrowser: XHiddenBrowser,
     private val scope: CoroutineScope,
+    private val browserIdentity: XBrowserIdentity = XBrowserIdentity.fromDefaultUserAgent(""),
 ) {
     private val queryIds = ConcurrentHashMap<String, String>()
     private val perOpFeatures = ConcurrentHashMap<String, String>()
@@ -75,6 +76,7 @@ class XEndpointRegistry(
     private val globalPatchedFlags = ConcurrentHashMap<String, Boolean>()
     private val liveFeatureDefaults = ConcurrentHashMap<String, Boolean>()
     private val verifiedOps = ConcurrentHashMap<String, Boolean>()
+    private val preferredOpBySlot = ConcurrentHashMap<String, String>()
     private val refreshMutex = Mutex()
     @Volatile private var lastRefreshAttemptMs = 0L
     @Volatile private var onDomSnapshotCaptured: (suspend (XDomSnapshot) -> Unit)? = null
@@ -129,19 +131,30 @@ class XEndpointRegistry(
         )
     }
 
+    fun preferredOperationForSlot(slotKey: String): String? = preferredOpBySlot[slotKey]
+
+    fun recordPreferredOperation(slotKey: String?, operationName: String) {
+        if (slotKey.isNullOrBlank() || operationName.isBlank()) return
+        if (preferredOpBySlot.put(slotKey, operationName) != operationName) {
+            persistPreferredSlotOps()
+        }
+    }
+
     /**
      * Resolves an ordered candidate list of operation names against the live synced manifest,
-     * preferring live-verified operations first, then known queryIds, then any synced operations
-     * matching [patternFallback] (so rotated X operation names are picked up automatically).
+     * putting any persisted winner for [preferredSlot] FIRST, then live-verified operations,
+     * then any synced operations matching [patternFallback], then bundled/cached candidates.
      */
     fun resolveCandidateOperations(
         candidates: List<String>,
         patternFallback: Regex? = null,
+        preferredSlot: String? = null,
     ): List<String> = selectCandidateOperations(
         candidates = candidates,
         knownQueryIds = queryIds,
         verifiedOperations = verifiedOps.keys,
         patternFallback = patternFallback,
+        preferredWinner = preferredSlot?.let { preferredOpBySlot[it] },
     )
 
     /** Patches missing GraphQL feature flags reported by X Code 336 in <1ms. */
@@ -253,8 +266,9 @@ class XEndpointRegistry(
         pageUrl: String,
         cookieHeader: String?,
         matchPredicate: (String) -> Boolean,
-        settleAfterFirstMs: Long = 1_600L,
-        timeoutMs: Long = 12_500L,
+        settleAfterFirstMs: Long = 950L,
+        timeoutMs: Long = 10_500L,
+        isComplete: (Map<String, String>) -> Boolean = { false },
     ): Map<String, String> {
         val responses = hiddenBrowser.captureMatchingGraphqlResponses(
             pageUrl = pageUrl,
@@ -262,6 +276,7 @@ class XEndpointRegistry(
             matchPredicate = matchPredicate,
             settleAfterFirstMs = settleAfterFirstMs,
             timeoutMs = timeoutMs,
+            isComplete = isComplete,
         )
         recordCapturedOperations(hiddenBrowser.capturedOperationsSnapshot(), source = "Headless WebView (multi-op)")
         return responses
@@ -443,7 +458,8 @@ class XEndpointRegistry(
         runCatching {
             val reqBuilder = Request.Builder()
                 .url("${XConstants.BASE_URL}/")
-                .header("User-Agent", XConstants.WEB_USER_AGENT)
+                .header("User-Agent", browserIdentity.userAgent)
+                .header("Accept-Language", browserIdentity.acceptLanguage)
                 .header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
             if (!cookieHeader.isNullOrBlank()) reqBuilder.header("Cookie", cookieHeader)
 
@@ -477,7 +493,7 @@ class XEndpointRegistry(
                     async(Dispatchers.IO) {
                         runCatching {
                             httpClient.await(
-                                Request.Builder().url(url).header("User-Agent", XConstants.WEB_USER_AGENT).build(),
+                                Request.Builder().url(url).header("User-Agent", browserIdentity.userAgent).build(),
                             ).use { resp -> if (resp.isSuccessful) resp.body.string() else "" }
                         }.getOrDefault("")
                     }
@@ -595,6 +611,15 @@ class XEndpointRegistry(
                     if (op.isNotBlank()) verifiedOps[op] = true
                 }
             }
+            prefs.getString(PREF_PREFERRED_SLOT_OPS)?.let { raw ->
+                val obj = JSONObject(raw)
+                val keys = obj.keys()
+                while (keys.hasNext()) {
+                    val k = keys.next()
+                    val v = obj.optString(k)
+                    if (k.isNotBlank() && v.isNotBlank()) preferredOpBySlot[k] = v
+                }
+            }
             val lastSync = prefs.getLong(PREF_LAST_SYNC) ?: 0L
             val source = prefs.getString(PREF_LAST_SOURCE) ?: "Bundled 2026 defaults"
             _diagnostics.value = XEndpointDiagnostics(
@@ -604,6 +629,14 @@ class XEndpointRegistry(
                 lastSyncSource = source,
                 patchedFlagsCount = globalPatchedFlags.size,
             )
+        }
+    }
+
+    private fun persistPreferredSlotOps() {
+        runCatching {
+            val obj = JSONObject()
+            preferredOpBySlot.forEach { (k, v) -> obj.put(k, v) }
+            prefs.setString(PREF_PREFERRED_SLOT_OPS, obj.toString())
         }
     }
 
@@ -668,8 +701,14 @@ class XEndpointRegistry(
         private const val PREF_PER_OP_FIELD_TOGGLES = "x_endpoint_per_op_field_toggles"
         private const val PREF_PER_OP_VAR_FLAGS = "x_endpoint_per_op_var_flags"
         private const val PREF_VERIFIED_OPS = "x_endpoint_verified_ops"
+        private const val PREF_PREFERRED_SLOT_OPS = "x_endpoint_preferred_slots"
         private const val PREF_LAST_SYNC = "x_endpoint_last_sync_ms"
         private const val PREF_LAST_SOURCE = "x_endpoint_last_source"
+
+        const val SLOT_COMMUNITIES_JOINED = "communities_joined"
+        const val SLOT_COMMUNITIES_EXPLORE = "communities_explore"
+        const val SLOT_COMMUNITY_DETAIL = "community_detail"
+        const val SLOT_COMMUNITY_TWEETS = "community_tweets"
 
         internal val CRITICAL_OPERATIONS = listOf(
             "HomeTimeline",
@@ -876,8 +915,13 @@ class XEndpointRegistry(
             knownQueryIds: Map<String, String>,
             verifiedOperations: Set<String>,
             patternFallback: Regex? = null,
+            preferredWinner: String? = null,
         ): List<String> {
             val ordered = LinkedHashSet<String>()
+            // 0. Persisted proven winner for this capability goes FIRST (zero wasted candidate hops)
+            if (!preferredWinner.isNullOrBlank() && !knownQueryIds[preferredWinner].isNullOrBlank()) {
+                ordered.add(preferredWinner)
+            }
             // 1. Live-verified candidates in preference order
             for (op in candidates) {
                 if (op in verifiedOperations && !knownQueryIds[op].isNullOrBlank()) {

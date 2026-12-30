@@ -221,7 +221,6 @@ fun GalleryM3Carousel(
             flingBehavior = CarouselDefaults.multiBrowseFlingBehavior(state),
             modifier = Modifier.fillMaxWidth().height(height).mediaSource(revealKey, RoundedCornerShape(corner(24.dp))),
         ) { i ->
-            var failed by remember { mutableStateOf(false) }
             Box(
                 Modifier
                     .fillMaxSize()
@@ -231,14 +230,16 @@ fun GalleryM3Carousel(
                     .clickable { nav.openGallery(images.map { it.copy(url = it.fullUrl) }, title, i, source = revealKey) },
                 contentAlignment = Alignment.Center,
             ) {
-                AsyncImage(
-                    model = rememberSizedRequest(images[i].url, decodeWidth, if (i == 0) standIn else null),
+                ReliableThumbnail(
+                    primaryUrl = images[i].url,
+                    fallbackUrl = images[i].fullUrl,
+                    usage = AdaptiveImageQualitySelector.Usage.FEED_CARD,
                     contentDescription = images[i].caption ?: "Image ${i + 1} of ${images.size}",
                     contentScale = ContentScale.Crop,
+                    decodeWidthPx = decodeWidth,
+                    standInKey = if (i == 0) standIn else null,
                     modifier = Modifier.fillMaxSize().then(if (covered) Modifier.blur(24.dp) else Modifier),
-                    onError = { failed = true },
                 )
-                if (failed) Icon(Icons.Outlined.BrokenImage, null, tint = cs.onSurfaceVariant)
                 if (covered) MediaCover(
                     cover!!,
                     Modifier.graphicsLayer {
@@ -281,19 +282,20 @@ fun GalleryCarousel(
     val sized = if (height != null) modifier.fillMaxWidth().height(height) else modifier.fillMaxWidth().aspectRatio(aspect)
     Box(sized.mediaSource(revealKey, shape).clip(shape)) {
         HorizontalPager(pager, Modifier.fillMaxSize(), key = { it }) { i ->
-            var failed by remember { mutableStateOf(false) }
             Box(
                 Modifier.fillMaxSize().background(cs.surfaceContainerHighest).clickable { nav.openGallery(images.map { it.copy(url = it.fullUrl) }, title, i, source = revealKey) },
                 contentAlignment = Alignment.Center,
             ) {
-                AsyncImage(
-                    model = rememberSizedRequest(images[i].url, decodeWidth, if (i == 0) standIn else null),
+                ReliableThumbnail(
+                    primaryUrl = images[i].url,
+                    fallbackUrl = images[i].fullUrl,
+                    usage = AdaptiveImageQualitySelector.Usage.FEED_CARD,
                     contentDescription = images[i].caption ?: "Image ${i + 1} of ${images.size}",
                     contentScale = ContentScale.Crop,
+                    decodeWidthPx = decodeWidth,
+                    standInKey = if (i == 0) standIn else null,
                     modifier = Modifier.fillMaxSize().then(if (covered) Modifier.blur(24.dp) else Modifier),
-                    onError = { failed = true },
                 )
-                if (failed) Icon(Icons.Outlined.BrokenImage, null, tint = cs.onSurfaceVariant)
                 if (covered) MediaCover(cover!!) { if (revealKey != null) RevealedMedia.ids.add(revealKey) else shown = true }
             }
         }

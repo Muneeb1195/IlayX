@@ -253,6 +253,7 @@ class XClientTransactionIdProvider(
     private val httpClient: OkHttpClient,
     private val hiddenBrowser: XHiddenBrowser? = null,
     private val prefs: Prefs? = null,
+    private val browserIdentity: XBrowserIdentity = XBrowserIdentity.fromDefaultUserAgent(""),
 ) {
     private data class Material(
         val keyBytes: IntArray,
@@ -410,9 +411,9 @@ class XClientTransactionIdProvider(
         runCatching {
             val reqBuilder = Request.Builder()
                 .url("${XConstants.BASE_URL}/")
-                .header("User-Agent", XConstants.WEB_USER_AGENT)
+                .header("User-Agent", browserIdentity.userAgent)
                 .header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
-                .header("Accept-Language", "en-US,en;q=0.9")
+                .header("Accept-Language", browserIdentity.acceptLanguage)
             if (!cookieHeader.isNullOrBlank()) reqBuilder.header("Cookie", cookieHeader)
 
             val html = httpClient.await(reqBuilder.build()).use { resp ->
@@ -446,7 +447,7 @@ class XClientTransactionIdProvider(
             val keyBytes = XClientTransactionMath.parseVerificationKeyBytes(verificationKey)
             val indices = if (ondemandUrl.isNotBlank()) {
                 val js = httpClient.await(
-                    Request.Builder().url(ondemandUrl).header("User-Agent", XConstants.WEB_USER_AGENT).build(),
+                    Request.Builder().url(ondemandUrl).header("User-Agent", browserIdentity.userAgent).build(),
                 ).use { resp -> if (resp.isSuccessful) resp.body.string() else "" }
                 XClientTransactionMath.parseIndicesFromOndemandJs(js)
             } else {

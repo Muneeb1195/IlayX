@@ -52,6 +52,7 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
@@ -163,7 +164,9 @@ fun ThreadDetailScreen(tweetId: String, authorHandle: String = "") {
     val nav = LocalNavigator.current
     val scope = rememberCoroutineScope()
     val listState = rememberLazyListState()
-    val cached = remember(tweetId) { NavCache.getTweet(tweetId) }
+    val cached = remember(tweetId) {
+        NavCache.getTweet(tweetId) ?: app.repository.cachedTweetSnapshot(tweetId)
+    }
 
     var thread by remember(tweetId) {
         mutableStateOf(cached?.let { ThreadConversation(focalTweet = it) })
@@ -173,6 +176,7 @@ fun ThreadDetailScreen(tweetId: String, authorHandle: String = "") {
     var replySort by remember(tweetId) { mutableStateOf(ReplySort.RELEVANCE) }
     var collapsedIds by remember(tweetId) { mutableStateOf<Set<String>>(emptySet()) }
     var loading by remember(tweetId) { mutableStateOf(true) }
+    var syncingReplies by remember(tweetId) { mutableStateOf(false) }
     var refreshing by remember(tweetId) { mutableStateOf(false) }
     var loadingMore by remember(tweetId) { mutableStateOf(false) }
     var expandingBranchIdx by remember(tweetId) { mutableStateOf<Int?>(null) }
@@ -197,7 +201,13 @@ fun ThreadDetailScreen(tweetId: String, authorHandle: String = "") {
 
     fun load(isRefresh: Boolean = false, sort: ReplySort = replySort) {
         scope.launch {
-            if (isRefresh) refreshing = true else loading = thread == null
+            if (isRefresh) {
+                refreshing = true
+            } else if (thread == null) {
+                loading = true
+            } else {
+                syncingReplies = true
+            }
             error = null
             runCatching { app.repository.tweetDetail(tweetId, rankingMode = sort.mode, forceRefresh = isRefresh) }
                 .onSuccess { conv ->
@@ -206,9 +216,10 @@ fun ThreadDetailScreen(tweetId: String, authorHandle: String = "") {
                 }
                 .onFailure { err ->
                     val offline = app.offline.getThread(tweetId)
-                    if (offline != null) thread = offline else error = err
+                    if (offline != null) thread = offline else if (thread == null) error = err
                 }
             loading = false
+            syncingReplies = false
             refreshing = false
         }
     }
@@ -255,7 +266,14 @@ fun ThreadDetailScreen(tweetId: String, authorHandle: String = "") {
         }
     }
 
-    LaunchedEffect(tweetId) { load() }
+    LaunchedEffect(tweetId) {
+        val diskThread = runCatching { app.repository.readCachedThread(tweetId, replySort.mode) }.getOrNull()
+        if (diskThread != null) {
+            thread = diskThread
+            loading = false
+        }
+        load()
+    }
     LaunchedEffect(activeTab) { if (activeTab == 1) loadQuotes() }
 
     val focal = thread?.focalTweet
@@ -514,7 +532,16 @@ fun ThreadDetailScreen(tweetId: String, authorHandle: String = "") {
                         }
 
                         if (activeTab == 0) {
-                            if (flatNodes.isEmpty() && !loading) {
+                            if (syncingReplies && flatNodes.isEmpty()) {
+                                item(key = "replies_syncing") {
+                                    LinearProgressIndicator(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(vertical = 8.dp)
+                                            .height(2.dp),
+                                    )
+                                }
+                            } else if (flatNodes.isEmpty() && !loading) {
                                 item(key = "no_replies") {
                                     ExpressiveEmptyState(
                                         icon = Icons.Rounded.Forum,

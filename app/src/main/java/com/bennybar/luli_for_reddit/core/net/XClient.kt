@@ -39,6 +39,8 @@ class XClient(
     val txIdProvider: XClientTransactionIdProvider,
     val rateLimitTracker: XRateLimitTracker,
     val mediaUploader: XMediaUploader,
+    val browserIdentity: XBrowserIdentity = XBrowserIdentity.fromDefaultUserAgent(""),
+    val pacer: XRequestPacer = XRequestPacer(),
     private val onRateLimitUpdate: ((RateLimit) -> Unit)? = null,
 ) {
     private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
@@ -50,8 +52,8 @@ class XClient(
 
     private val fastClient: OkHttpClient by lazy {
         httpClient.newBuilder()
-            .connectTimeout(10, TimeUnit.SECONDS)
-            .readTimeout(15, TimeUnit.SECONDS)
+            .connectTimeout(8, TimeUnit.SECONDS)
+            .readTimeout(12, TimeUnit.SECONDS)
             .build()
     }
 
@@ -232,6 +234,7 @@ class XClient(
         handle: String? = null,
         useFastClient: Boolean = false,
         allowBrowserHeal: Boolean = true,
+        priority: XRequestPriority = XRequestPriority.INTERACTIVE,
     ): Result<String> {
         val vars = JSONObject()
             .put("userId", userId)
@@ -271,6 +274,7 @@ class XClient(
             refererOverride = referer,
             useFastClient = useFastClient,
             allowBrowserHeal = allowBrowserHeal,
+            priority = priority,
         )
     }
 
@@ -454,7 +458,11 @@ class XClient(
         )
     }
 
-    suspend fun fetchCommunitiesJoined(account: XAccountSession, cursor: String? = null): Result<Pair<String, String>> {
+    suspend fun fetchCommunitiesJoined(
+        account: XAccountSession,
+        cursor: String? = null,
+        priority: XRequestPriority = XRequestPriority.INTERACTIVE,
+    ): Result<Pair<String, String>> {
         val vars = JSONObject().put("count", 25)
         if (!cursor.isNullOrBlank()) vars.put("cursor", cursor)
         return executeGraphqlCandidates(
@@ -464,10 +472,16 @@ class XClient(
             refererOverride = "${XConstants.BASE_URL}/i/communities",
             useFastClient = true,
             patternFallback = Regex("""Communit.*(Membership|User|Tab)""", RegexOption.IGNORE_CASE),
+            slotKey = XEndpointRegistry.SLOT_COMMUNITIES_JOINED,
+            priority = priority,
         )
     }
 
-    suspend fun fetchCommunitiesExplore(account: XAccountSession, cursor: String? = null): Result<Pair<String, String>> {
+    suspend fun fetchCommunitiesExplore(
+        account: XAccountSession,
+        cursor: String? = null,
+        priority: XRequestPriority = XRequestPriority.INTERACTIVE,
+    ): Result<Pair<String, String>> {
         val vars = JSONObject().put("count", 20)
         if (!cursor.isNullOrBlank()) vars.put("cursor", cursor)
         return executeGraphqlCandidates(
@@ -477,6 +491,8 @@ class XClient(
             refererOverride = "${XConstants.BASE_URL}/i/communities/explore",
             useFastClient = true,
             patternFallback = Regex("""Communit.*(Explore|Ranked|MainPage|Timeline)""", RegexOption.IGNORE_CASE),
+            slotKey = XEndpointRegistry.SLOT_COMMUNITIES_EXPLORE,
+            priority = priority,
         )
     }
 
@@ -492,6 +508,7 @@ class XClient(
             refererOverride = "${XConstants.BASE_URL}/i/communities/$communityId",
             useFastClient = true,
             patternFallback = Regex("""Communit.*(FetchOne|Query|Detail)""", RegexOption.IGNORE_CASE),
+            slotKey = XEndpointRegistry.SLOT_COMMUNITY_DETAIL,
         ).map { it.second }
     }
 
@@ -516,6 +533,7 @@ class XClient(
             refererOverride = "${XConstants.BASE_URL}/i/communities/$communityId",
             useFastClient = true,
             patternFallback = Regex("""Community(Tweets|Ranked)Timeline""", RegexOption.IGNORE_CASE),
+            slotKey = XEndpointRegistry.SLOT_COMMUNITY_TWEETS,
         ).map { it.second }
     }
 
@@ -820,6 +838,8 @@ class XClient(
         useFastClient: Boolean = false,
         forceNetwork: Boolean = false,
         allowBrowserHeal: Boolean = true,
+        allowManifestRefreshOn404: Boolean = true,
+        priority: XRequestPriority = XRequestPriority.INTERACTIVE,
     ): Result<String> = executeGraphql(
         isPost = false,
         operationName = operationName,
@@ -830,6 +850,8 @@ class XClient(
         useFastClient = useFastClient,
         forceNetwork = forceNetwork,
         allowBrowserHeal = allowBrowserHeal,
+        allowManifestRefreshOn404 = allowManifestRefreshOn404,
+        priority = priority,
     )
 
     private suspend fun executeGraphqlPost(
@@ -851,6 +873,8 @@ class XClient(
         useFastClient = useFastClient,
         forceNetwork = false,
         allowBrowserHeal = allowSelfHeal,
+        allowManifestRefreshOn404 = allowSelfHeal,
+        priority = XRequestPriority.INTERACTIVE,
     )
 
     private suspend fun executeGraphql(
@@ -868,6 +892,8 @@ class XClient(
         useFastClient: Boolean = false,
         forceNetwork: Boolean = false,
         allowBrowserHeal: Boolean = true,
+        allowManifestRefreshOn404: Boolean = true,
+        priority: XRequestPriority = XRequestPriority.INTERACTIVE,
     ): Result<String> = withContext(Dispatchers.IO) {
         val activeAcct = latestAccountSnapshot(account)
         rateLimitTracker.getBlockedUntilEpochMs(activeAcct.userId, operationName)?.let { resetAt ->
@@ -916,14 +942,18 @@ class XClient(
 
         val startGen = generation.get()
         val client = if (useFastClient) fastClient else httpClient
-        val triple = runCatching {
-            client.await(req).use { resp ->
-                Triple(resp.code, resp.body.string(), resp.headers)
+        val tripleResult = pacer.withPermit(activeAcct.userId, priority) {
+            runCatching {
+                client.await(req).use { resp ->
+                    Triple(resp.code, resp.body.string(), resp.headers)
+                }
             }
-        }.getOrElse { return@withContext Result.failure(it) }
+        } ?: return@withContext Result.failure(IllegalStateException("Prefetch skipped to preserve X rate-limit headroom"))
+        val triple = tripleResult.getOrElse { return@withContext Result.failure(it) }
 
         val (code, body, headers) = triple
         rateLimitTracker.recordResponseHeaders(activeAcct.userId, operationName, headers)
+        pacer.recordHeaders(activeAcct.userId, headers)
         emitRateLimit(headers)
         val updatedAcct = syncResponseCookies(activeAcct, startGen, headers)
 
@@ -942,6 +972,7 @@ class XClient(
         when (classified) {
             is XApiException.RateLimited -> {
                 rateLimitTracker.markExhausted(updatedAcct.userId, operationName, classified.resetAtEpochMs)
+                pacer.recordRateLimitOrChallenge(updatedAcct.userId, isChallenge = false)
                 Result.failure(classified)
             }
 
@@ -954,6 +985,8 @@ class XClient(
                         transientRetries = transientRetries, refererOverride = refererOverride,
                         validateData = validateData, useFastClient = useFastClient, forceNetwork = forceNetwork,
                         allowBrowserHeal = allowBrowserHeal,
+                        allowManifestRefreshOn404 = allowManifestRefreshOn404,
+                        priority = priority,
                     )
                 } else {
                     Result.failure(classified)
@@ -969,6 +1002,8 @@ class XClient(
                         transientRetries = transientRetries, refererOverride = refererOverride,
                         validateData = validateData, useFastClient = useFastClient, forceNetwork = forceNetwork,
                         allowBrowserHeal = allowBrowserHeal,
+                        allowManifestRefreshOn404 = allowManifestRefreshOn404,
+                        priority = priority,
                     )
                 } else {
                     registry.scheduleBackgroundRefresh(updatedAcct.cookieHeader)
@@ -993,12 +1028,12 @@ class XClient(
             }
 
             is XApiException.NotFoundOrInvalidTxId -> {
-                if (!browserHealed) {
+                if (allowManifestRefreshOn404 && !browserHealed) {
                     val beforeQueryId = resolved.queryId
                     // Layer 2: Automatic fast manifest + genuine txId resync on 404 deploy rotation.
                     val txRefreshedNow = if (!txIdRefreshed) {
                         txIdProvider.forceRefresh(
-                            timeoutMs = 2_200L,
+                            timeoutMs = 2_000L,
                             cookieHeader = updatedAcct.cookieHeader,
                             allowBrowserFallback = false,
                         )
@@ -1030,6 +1065,8 @@ class XClient(
                             transientRetries = transientRetries, refererOverride = refererOverride,
                             validateData = validateData, useFastClient = useFastClient, forceNetwork = forceNetwork,
                             allowBrowserHeal = allowBrowserHeal,
+                            allowManifestRefreshOn404 = allowManifestRefreshOn404,
+                            priority = priority,
                         )
                     } else {
                         Result.failure(classified)
@@ -1055,6 +1092,8 @@ class XClient(
                             transientRetries = transientRetries, refererOverride = refererOverride,
                             validateData = validateData, useFastClient = useFastClient, forceNetwork = forceNetwork,
                             allowBrowserHeal = allowBrowserHeal,
+                            allowManifestRefreshOn404 = allowManifestRefreshOn404,
+                            priority = priority,
                         )
                     } else {
                         Result.failure(classified)
@@ -1065,13 +1104,19 @@ class XClient(
                 }
             }
 
-            is XApiException.AuthOrChallengeError -> Result.failure(classified)
+            is XApiException.AuthOrChallengeError -> {
+                if (classified.isChallengeLocked) {
+                    pacer.recordRateLimitOrChallenge(updatedAcct.userId, isChallenge = true)
+                }
+                Result.failure(classified)
+            }
         }
     }
 
     /**
-     * Tries ranked live GraphQL candidate operations without triggering a 12-second single-op
-     * browser wait per miss; callers can escalate cleanly to multi-op live capture once if all fail.
+     * Tries ranked live GraphQL candidate operations (persisted winner FIRST) with fast 404
+     * fail-through so stale candidates never stall for 2-12 seconds; persists the winning op
+     * under [slotKey] immediately on success.
      */
     private suspend fun executeGraphqlCandidates(
         candidates: List<String>,
@@ -1080,11 +1125,16 @@ class XClient(
         refererOverride: String? = null,
         useFastClient: Boolean = true,
         patternFallback: Regex? = null,
+        slotKey: String? = null,
+        priority: XRequestPriority = XRequestPriority.INTERACTIVE,
     ): Result<Pair<String, String>> {
-        val resolvedOps = registry.resolveCandidateOperations(candidates, patternFallback)
-            .ifEmpty { candidates }
+        val resolvedOps = registry.resolveCandidateOperations(
+            candidates = candidates,
+            patternFallback = patternFallback,
+            preferredSlot = slotKey,
+        ).ifEmpty { candidates }
         var lastFailure: Throwable? = null
-        for (op in resolvedOps.take(4)) {
+        for (op in resolvedOps.take(3)) {
             val res = executeGraphqlGet(
                 operationName = op,
                 variables = variables,
@@ -1092,11 +1142,18 @@ class XClient(
                 refererOverride = refererOverride,
                 useFastClient = useFastClient,
                 allowBrowserHeal = false,
+                allowManifestRefreshOn404 = false,
+                priority = priority,
             )
             if (res.isSuccess) {
+                registry.recordPreferredOperation(slotKey, op)
                 return Result.success(op to res.getOrThrow())
             }
             lastFailure = res.exceptionOrNull()
+            // Never hammer additional candidates if rate-limited or auth-challenged
+            if (lastFailure is XApiException.RateLimited || lastFailure is XApiException.AuthOrChallengeError) {
+                break
+            }
         }
         return Result.failure(lastFailure ?: XApiException.NotFoundOrInvalidTxId(candidates.firstOrNull() ?: "GraphQL", 404))
     }
@@ -1123,15 +1180,16 @@ class XClient(
 
     /**
      * Single-pass multi-operation live capture: loads [pageUrl] once inside the authenticated
-     * headless WebView and returns EVERY GraphQL response matching [matchPredicate] while
-     * recording all sniffed live hashes, features, fieldToggles, variable flags, and XPFF header.
+     * headless WebView and returns EVERY GraphQL response matching [matchPredicate] via instant
+     * JS-bridge push, exiting immediately when [isComplete] is satisfied.
      */
     suspend fun fetchMatchingOperationsViaBrowserFallback(
         account: XAccountSession,
         pageUrl: String,
         matchPredicate: (String) -> Boolean,
-        settleAfterFirstMs: Long = 1_600L,
-        timeoutMs: Long = 12_500L,
+        settleAfterFirstMs: Long = 950L,
+        timeoutMs: Long = 10_500L,
+        isComplete: (Map<String, String>) -> Boolean = { false },
     ): Map<String, String> = withContext(Dispatchers.IO) {
         val activeAcct = latestAccountSnapshot(account)
         registry.captureMatchingGraphqlResponsesViaBrowser(
@@ -1140,6 +1198,7 @@ class XClient(
             matchPredicate = matchPredicate,
             settleAfterFirstMs = settleAfterFirstMs,
             timeoutMs = timeoutMs,
+            isComplete = isComplete,
         )
     }
 
@@ -1161,14 +1220,18 @@ class XClient(
 
         val startGen = generation.get()
         val client = if (useFastClient) fastClient else httpClient
-        val triple = runCatching {
-            client.await(req).use { resp ->
-                Triple(resp.code, resp.body.string(), resp.headers)
+        val tripleResult = pacer.withPermit(activeAcct.userId, XRequestPriority.INTERACTIVE) {
+            runCatching {
+                client.await(req).use { resp ->
+                    Triple(resp.code, resp.body.string(), resp.headers)
+                }
             }
-        }.getOrElse { return@withContext Result.failure(it) }
+        } ?: return@withContext Result.failure(IllegalStateException("Request deferred by pacer"))
+        val triple = tripleResult.getOrElse { return@withContext Result.failure(it) }
 
         val (code, body, headers) = triple
         rateLimitTracker.recordResponseHeaders(activeAcct.userId, path, headers)
+        pacer.recordHeaders(activeAcct.userId, headers)
         emitRateLimit(headers)
         val updatedAcct = syncResponseCookies(activeAcct, startGen, headers)
 
@@ -1180,6 +1243,9 @@ class XClient(
         }
         if (classified is XApiException.RateLimited) {
             rateLimitTracker.markExhausted(updatedAcct.userId, path, classified.resetAtEpochMs)
+            pacer.recordRateLimitOrChallenge(updatedAcct.userId, isChallenge = false)
+        } else if (classified is XApiException.AuthOrChallengeError && classified.isChallengeLocked) {
+            pacer.recordRateLimitOrChallenge(updatedAcct.userId, isChallenge = true)
         }
         Result.failure(classified)
     }
@@ -1305,13 +1371,13 @@ class XClient(
             .header("x-csrf-token", account.ct0)
             .header("x-twitter-auth-type", "OAuth2Session")
             .header("x-twitter-active-user", "yes")
-            .header("x-twitter-client-language", "en")
+            .header("x-twitter-client-language", browserIdentity.clientLanguage)
             .header("x-client-transaction-id", txId)
-            .header("User-Agent", XConstants.WEB_USER_AGENT)
-            .header("Accept-Language", "en-US,en;q=0.9")
-            .header("sec-ch-ua", """"Chromium";v="135", "Not-A.Brand";v="8", "Google Chrome";v="135"""")
-            .header("sec-ch-ua-mobile", "?0")
-            .header("sec-ch-ua-platform", """"Windows"""")
+            .header("User-Agent", browserIdentity.userAgent)
+            .header("Accept-Language", browserIdentity.acceptLanguage)
+            .header("sec-ch-ua", browserIdentity.secChUa)
+            .header("sec-ch-ua-mobile", browserIdentity.secChUaMobile)
+            .header("sec-ch-ua-platform", browserIdentity.secChUaPlatform)
             .header("sec-fetch-dest", "empty")
             .header("sec-fetch-mode", "cors")
             .header("sec-fetch-site", "same-origin")

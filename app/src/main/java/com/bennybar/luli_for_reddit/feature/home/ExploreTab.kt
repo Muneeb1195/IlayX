@@ -84,8 +84,10 @@ fun ExploreTab(bottomBarSpace: Dp) {
             if (isRefresh) refreshing = true else loading = trends.isEmpty()
             error = null
             runCatching { app.repository.exploreTrends(forceRefresh = isRefresh) }
-                .onSuccess { trends = it }
-                .onFailure { error = it }
+                .onSuccess { fresh ->
+                    if (fresh.isNotEmpty() || trends.isEmpty()) trends = fresh
+                }
+                .onFailure { if (trends.isEmpty()) error = it }
             loading = false
             refreshing = false
         }
@@ -96,7 +98,14 @@ fun ExploreTab(bottomBarSpace: Dp) {
         listState.firstVisibleItemIndex == 0 && listState.firstVisibleItemScrollOffset == 0
     }
 
-    LaunchedEffect(Unit) { load() }
+    LaunchedEffect(Unit) {
+        val cached = runCatching { app.repository.readCachedTrends() }.getOrNull().orEmpty()
+        if (cached.isNotEmpty()) {
+            trends = cached
+            loading = false
+        }
+        load()
+    }
     LaunchedEffect(scrollToTop) {
         scrollToTop?.collect { tab ->
             if (tab == 1) listState.animateScrollToItem(0)

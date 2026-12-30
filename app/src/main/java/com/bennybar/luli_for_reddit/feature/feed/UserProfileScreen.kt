@@ -79,6 +79,7 @@ import com.bennybar.luli_for_reddit.model.XUser
 import com.bennybar.luli_for_reddit.nav.LocalNavigator
 import com.bennybar.luli_for_reddit.nav.Route
 import com.bennybar.luli_for_reddit.ui.ErrorView
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 internal enum class ProfileTab(val label: String) {
@@ -114,6 +115,7 @@ fun UserProfileScreen(handle: String) {
     val nav = LocalNavigator.current
     val scope = rememberCoroutineScope()
     val favorites by app.recentProfiles.favorites.collectAsStateWithLifecycle()
+    val settings by app.settings.state.collectAsStateWithLifecycle()
     val isFavorite = cleanHandle.lowercase() in favorites.map { it.handle.lowercase() }
 
     var user by remember(cleanHandle) { mutableStateOf<XUser?>(null) }
@@ -126,7 +128,7 @@ fun UserProfileScreen(handle: String) {
 
     fun loadProfile() {
         scope.launch {
-            loading = true
+            loading = user == null
             error = null
             runCatching { app.repository.userByHandle(cleanHandle) }
                 .onSuccess { u ->
@@ -134,12 +136,20 @@ fun UserProfileScreen(handle: String) {
                     following = u.isFollowing
                     app.recentProfiles.recordVisit(u)
                 }
-                .onFailure { error = it }
+                .onFailure { if (user == null) error = it }
             loading = false
         }
     }
 
-    LaunchedEffect(cleanHandle) { loadProfile() }
+    LaunchedEffect(cleanHandle) {
+        val cached = runCatching { app.repository.readCachedUserProfile(cleanHandle) }.getOrNull()
+        if (cached != null) {
+            user = cached
+            following = cached.isFollowing
+            loading = false
+        }
+        loadProfile()
+    }
 
     val isSelf = user?.handle?.equals(app.session.handle, ignoreCase = true) == true ||
         cleanHandle.equals(app.session.handle, ignoreCase = true)
@@ -147,10 +157,23 @@ fun UserProfileScreen(handle: String) {
     val visibleTabs = remember(isSelf, verifiedType) { visibleProfileTabs(isSelf, verifiedType) }
     val safeTabIdx = activeTabIndex.coerceIn(0, visibleTabs.lastIndex)
     val activeTab = visibleTabs[safeTabIdx]
+
+    // Gently pre-warm the Replies tab once the profile resolves so tapping Replies feels instant
+    // (respects Data Saver, pacer headroom/cooldowns, and shares the same RequestCoalescer key).
+    LaunchedEffect(user?.id, activeTab, settings.dataSaver) {
+        val u = user ?: return@LaunchedEffect
+        if (u.id.isBlank() || activeTab != ProfileTab.POSTS || settings.dataSaver) return@LaunchedEffect
+        delay(350L)
+        app.repository.prefetchProfileReplies(u.id, u.handle.ifBlank { cleanHandle }, settings.dataSaver)
+    }
+
     val feedController = remember(user?.id, activeTab) {
         val u = user
         if (u == null || u.id.isBlank()) null
-        else app.feed.controller("profile:${u.id}:${activeTab.name}") { cursor ->
+        else app.feed.controllerForce(
+            key = "profile:${u.id}:${activeTab.name}",
+            cacheProvider = { app.repository.readCachedUserTimeline(u.id, activeTab.name.lowercase()) },
+        ) { cursor, _ ->
             when (activeTab) {
                 ProfileTab.POSTS -> app.repository.userTweets(u.id, cursor, handle = u.handle)
                 ProfileTab.REPLIES -> app.repository.userReplies(u.id, cursor, handle = u.handle)

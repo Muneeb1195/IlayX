@@ -57,8 +57,11 @@ import coil3.size.Precision
 import coil3.size.Size
 import com.bennybar.luli_for_reddit.app
 import com.bennybar.luli_for_reddit.core.XConstants
+import com.bennybar.luli_for_reddit.core.net.AdaptiveImageQualitySelector
 import com.bennybar.luli_for_reddit.feature.foryou.showTuneSheet
 import com.bennybar.luli_for_reddit.feature.media.LocalListScrolling
+import com.bennybar.luli_for_reddit.feature.media.autoplayNow
+import com.bennybar.luli_for_reddit.feature.media.prewarmVideoPrefix
 import com.bennybar.luli_for_reddit.model.MediaType
 import com.bennybar.luli_for_reddit.model.Tweet
 import com.bennybar.luli_for_reddit.nav.LocalNavigator
@@ -106,21 +109,42 @@ internal fun computePrefetchUrls(
     val urls = LinkedHashSet<String>()
     for (i in start until endExclusive) {
         val tweet = tweets[i]
-        if (tweet.author.avatarUrl.isNotBlank()) urls += tweet.author.avatarUrl
+        if (tweet.author.avatarUrl.isNotBlank()) {
+            urls += AdaptiveImageQualitySelector.avatarUrl(tweet.author.avatarUrl, highRes = false, dataSaver = dataSaver)
+        }
         if (!dataSaver) {
-            tweet.media.take(2).forEach { m ->
-                val preview = m.previewUrl
-                if (preview.isNotBlank()) urls += preview
+            val isMultiMedia = tweet.media.size > 1
+            tweet.media.take(if (isMultiMedia) 4 else 1).forEach { m ->
+                val raw = if (m.type == MediaType.PHOTO && !isMultiMedia) {
+                    m.url.ifBlank { m.previewUrl }
+                } else {
+                    m.previewUrl.ifBlank { m.url }
+                }
+                if (raw.isNotBlank()) {
+                    val usage = if (isMultiMedia) {
+                        AdaptiveImageQualitySelector.Usage.THUMBNAIL
+                    } else {
+                        AdaptiveImageQualitySelector.Usage.FEED_CARD
+                    }
+                    urls += AdaptiveImageQualitySelector.selectImageUrl(raw, usage, dataSaver = false)
+                }
             }
-            tweet.quotedTweet?.media?.firstOrNull()?.previewUrl
-                ?.takeIf { it.isNotBlank() }
-                ?.let { urls += it }
+            tweet.quotedTweet?.media?.firstOrNull()?.let { qm ->
+                val qRaw = qm.previewUrl.ifBlank { qm.url }
+                if (qRaw.isNotBlank()) {
+                    urls += AdaptiveImageQualitySelector.selectImageUrl(
+                        qRaw,
+                        AdaptiveImageQualitySelector.Usage.THUMBNAIL,
+                        dataSaver = false,
+                    )
+                }
+            }
             tweet.linkPreview?.imageUrl
                 ?.takeIf { it.isNotBlank() }
-                ?.let { urls += it }
+                ?.let { urls += AdaptiveImageQualitySelector.selectImageUrl(it, AdaptiveImageQualitySelector.Usage.FEED_CARD, dataSaver = false) }
             tweet.article?.coverImageUrl
                 ?.takeIf { it.isNotBlank() }
-                ?.let { urls += it }
+                ?.let { urls += AdaptiveImageQualitySelector.selectImageUrl(it, AdaptiveImageQualitySelector.Usage.FEED_CARD, dataSaver = false) }
         }
     }
     return urls.toList()
@@ -201,6 +225,20 @@ fun TweetListView(
                             .precision(Precision.INEXACT)
                             .build(),
                     )
+                }
+                // Gently pre-warm the next upcoming video's opening bytes (384 KB) when autoplay is allowed.
+                if (!settings.dataSaver && autoplayNow(settings)) {
+                    val nextVideoUrl = ((lastTweetIdx + 1)..(lastTweetIdx + 2).coerceAtMost(visibleTweets.lastIndex))
+                        .asSequence()
+                        .mapNotNull { idx ->
+                            visibleTweets.getOrNull(idx)?.media?.firstOrNull {
+                                it.type == MediaType.VIDEO || it.type == MediaType.GIF
+                            }?.url?.takeIf { it.isNotBlank() }
+                        }
+                        .firstOrNull()
+                    if (nextVideoUrl != null) {
+                        scope.launch { prewarmVideoPrefix(context, nextVideoUrl) }
+                    }
                 }
             }
     }

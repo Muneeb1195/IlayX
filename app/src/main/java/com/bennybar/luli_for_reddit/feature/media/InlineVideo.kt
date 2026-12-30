@@ -371,11 +371,17 @@ internal fun InlineVideoImpl(url: String, height: Dp, onTap: () -> Unit, modifie
             ),
     ) {
         // The poster stays underneath; the video fades in on top once it has a frame.
-        if (poster != null) {
-            AsyncImage(poster, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
-        } else {
-            Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.07f)))
-        }
+        ReliableThumbnail(
+            primaryUrl = poster?.takeIf { it.isNotBlank() },
+            videoFallbackUrl = currentUrl,
+            contentDescription = null,
+            usage = com.bennybar.luli_for_reddit.core.net.AdaptiveImageQualitySelector.Usage.FEED_CARD,
+            dataSaver = settings.dataSaver,
+            contentScale = ContentScale.Crop,
+            isVideo = true,
+            baseColor = Color.Black.copy(alpha = 0.08f),
+            modifier = Modifier.fillMaxSize(),
+        )
         if (!canPlay || failed) {
             Box(
                 Modifier.align(Alignment.Center).size(56.dp).clip(CircleShape).background(Color.Black.copy(alpha = 0.5f)),

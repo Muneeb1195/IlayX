@@ -121,47 +121,62 @@ import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.VideoSize
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.database.StandaloneDatabaseProvider
 import androidx.media3.datasource.cache.CacheDataSource
+import androidx.media3.datasource.cache.CacheWriter
 import androidx.media3.datasource.cache.LeastRecentlyUsedCacheEvictor
 import androidx.media3.datasource.cache.SimpleCache
+import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.trackselection.AdaptiveTrackSelection
 import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
 import com.bennybar.luli_for_reddit.app
 import com.bennybar.luli_for_reddit.core.Analytics
 import java.io.File
+import java.util.Collections
+import java.util.LinkedHashMap
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import com.bennybar.luli_for_reddit.core.net.Http
 import com.bennybar.luli_for_reddit.nav.MediaViewer
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 
 /**
- * An ExoPlayer on the shared OkHttp pool.
+ * An ExoPlayer on the shared OkHttp pool with fast-start buffering (500 ms playback threshold)
+ * and device-aligned Chromium User-Agent.
  * [audioFocus]: only the full-screen viewer takes audio focus — muted feed
  * autoplay must never pause the user's music.
  */
 @OptIn(UnstableApi::class)
 internal fun buildPlayer(context: Context, audioFocus: Boolean): ExoPlayer {
-    val upstream = OkHttpDataSource.Factory(Http.client).setUserAgent(XConstants.DESKTOP_USER_AGENT)
+    val ua = runCatching { app.browserIdentity.userAgent }.getOrDefault(XConstants.DESKTOP_USER_AGENT)
+    val upstream = OkHttpDataSource.Factory(Http.client).setUserAgent(ua)
     // One disk cache for the feed and the full-screen player: opening a clip
-    // that was playing in the feed reuses its playlists and chunks (it used to
-    // download everything again: ~1-2 s before the first frame), and a loop
-    // doesn't re-download.
+    // that was playing in the feed reuses its playlists and chunks, and loops never re-download.
     val data = CacheDataSource.Factory()
         .setCache(videoCache(context))
         .setUpstreamDataSourceFactory(upstream)
         .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
-    // Full screen steps quality up after 3 s buffered instead of ExoPlayer's
-    // 10 s: Reddit clips are often shorter than that, so they stayed at the
-    // 220-270p they started with. (Muted feed cards keep the default.)
+    val loadControl = DefaultLoadControl.Builder()
+        .setBufferDurationsMs(
+            if (audioFocus) 3_000 else 2_500, // minBufferMs
+            if (audioFocus) 25_000 else 15_000, // maxBufferMs
+            500, // bufferForPlaybackMs — fast first frame (~5x faster than ExoPlayer's 2.5s default)
+            1_000, // bufferForPlaybackAfterRebufferMs
+        )
+        .setPrioritizeTimeOverSizeThresholds(true)
+        .build()
+    // Full screen steps quality up after 2 s buffered instead of ExoPlayer's 10 s default.
     val tracks = if (audioFocus) {
-        DefaultTrackSelector(context, AdaptiveTrackSelection.Factory(3_000, 25_000, 25_000, 0.7f))
+        DefaultTrackSelector(context, AdaptiveTrackSelection.Factory(2_000, 20_000, 20_000, 0.7f))
     } else {
         DefaultTrackSelector(context)
     }
     return ExoPlayer.Builder(context)
+        .setLoadControl(loadControl)
         .setMediaSourceFactory(DefaultMediaSourceFactory(data))
         .setTrackSelector(tracks)
         .setAudioAttributes(
@@ -169,6 +184,40 @@ internal fun buildPlayer(context: Context, audioFocus: Boolean): ExoPlayer {
             audioFocus,
         )
         .build()
+}
+
+private const val VIDEO_PREWARM_BYTES = 384L * 1024L
+
+private val prewarmedVideoUrls = Collections.synchronizedMap(
+    object : LinkedHashMap<String, Boolean>(64, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Boolean>?) = size > 48
+    },
+)
+
+/**
+ * Gently pre-caches the opening bytes (MP4 moov/first GOP or HLS playlist) of an upcoming video
+ * into the shared [SimpleCache] so inline autoplay renders its first frame almost instantly.
+ */
+@OptIn(UnstableApi::class)
+internal suspend fun prewarmVideoPrefix(context: Context, url: String) {
+    if (url.isBlank() || prewarmedVideoUrls.put(url, true) != null) return
+    withContext(Dispatchers.IO) {
+        runCatching {
+            val ua = runCatching { app.browserIdentity.userAgent }.getOrDefault(XConstants.DESKTOP_USER_AGENT)
+            val upstream = OkHttpDataSource.Factory(Http.client).setUserAgent(ua)
+            val dataSource = CacheDataSource.Factory()
+                .setCache(videoCache(context))
+                .setUpstreamDataSourceFactory(upstream)
+                .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
+                .createDataSource()
+            val spec = DataSpec.Builder()
+                .setUri(Uri.parse(url))
+                .setPosition(0L)
+                .setLength(VIDEO_PREWARM_BYTES)
+                .build()
+            CacheWriter(dataSource, spec, null, null).cache()
+        }
+    }
 }
 
 @UnstableApi

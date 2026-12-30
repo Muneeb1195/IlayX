@@ -43,6 +43,7 @@ import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
@@ -60,6 +61,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -67,12 +69,18 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import coil3.SingletonImageLoader
 import coil3.compose.AsyncImage
+import coil3.request.ImageRequest
+import coil3.size.Dimension
+import coil3.size.Precision
+import coil3.size.Size
 import com.bennybar.luli_for_reddit.app
 import com.bennybar.luli_for_reddit.core.formatCount
 import com.bennybar.luli_for_reddit.model.CommunitiesHubData
@@ -80,6 +88,7 @@ import com.bennybar.luli_for_reddit.model.XCommunity
 import com.bennybar.luli_for_reddit.model.XList
 import com.bennybar.luli_for_reddit.nav.LocalNavigator
 import com.bennybar.luli_for_reddit.ui.ErrorView
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -91,22 +100,39 @@ fun ListsScreen() {
     var lists by remember { mutableStateOf<List<XList>>(emptyList()) }
     var loading by remember { mutableStateOf(true) }
     var refreshing by remember { mutableStateOf(false) }
+    var backgroundSyncing by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<Throwable?>(null) }
     var showCreateDialog by remember { mutableStateOf(false) }
 
     fun load(isRefresh: Boolean = false) {
         scope.launch {
-            if (isRefresh) refreshing = true else loading = lists.isEmpty()
+            if (isRefresh) {
+                refreshing = true
+            } else if (lists.isEmpty()) {
+                loading = true
+            } else {
+                backgroundSyncing = true
+            }
             error = null
-            runCatching { app.repository.myLists() }
-                .onSuccess { lists = it }
-                .onFailure { error = it }
+            runCatching { app.repository.myLists(forceRefresh = isRefresh) }
+                .onSuccess { fresh ->
+                    if (fresh.isNotEmpty() || lists.isEmpty()) lists = fresh
+                }
+                .onFailure { if (lists.isEmpty()) error = it }
             loading = false
             refreshing = false
+            backgroundSyncing = false
         }
     }
 
-    LaunchedEffect(Unit) { load() }
+    LaunchedEffect(Unit) {
+        val cached = runCatching { app.repository.readCachedLists() }.getOrNull().orEmpty()
+        if (cached.isNotEmpty()) {
+            lists = cached
+            loading = false
+        }
+        load()
+    }
 
     val listState = rememberLazyListState()
     val collapsing = rememberPageHeader(listState)
@@ -130,7 +156,13 @@ fun ListsScreen() {
             onRefresh = { load(isRefresh = true) },
             modifier = Modifier.fillMaxSize().padding(pad),
         ) {
-            when {
+            Box(Modifier.fillMaxSize()) {
+                if (backgroundSyncing) {
+                    LinearProgressIndicator(
+                        modifier = Modifier.fillMaxWidth().height(2.dp).align(Alignment.TopCenter),
+                    )
+                }
+                when {
                 loading -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                     CircularProgressIndicator()
                 }
@@ -171,6 +203,7 @@ fun ListsScreen() {
                         }
                     }
                 }
+            }
             }
         }
     }
@@ -356,9 +389,13 @@ fun CommunitiesScreen() {
     val scope = rememberCoroutineScope()
     val view = rememberView()
 
+    val context = LocalContext.current
+    val decodeWidth = feedDecodeWidth()
+
     var hub by remember { mutableStateOf(CommunitiesHubData()) }
     var loading by remember { mutableStateOf(true) }
     var refreshing by remember { mutableStateOf(false) }
+    var backgroundSyncing by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<Throwable?>(null) }
     // 0 = Discover Communities, 1 = Discover Posts Feed
     var activeSection by remember { mutableIntStateOf(0) }
@@ -366,27 +403,79 @@ fun CommunitiesScreen() {
 
     fun load(isRefresh: Boolean = false) {
         scope.launch {
-            if (isRefresh) refreshing = true else loading = hub.isEmpty
+            if (isRefresh) {
+                refreshing = true
+            } else if (hub.isEmpty) {
+                loading = true
+            } else {
+                backgroundSyncing = true
+            }
             error = null
             runCatching { app.repository.communitiesHub(forceRefresh = isRefresh) }
                 .onSuccess { data ->
-                    hub = data
-                    if (data.discovered.isEmpty() && data.feedTweets.isNotEmpty()) {
-                        activeSection = 1
+                    if (!data.isEmpty || hub.isEmpty) {
+                        hub = data
+                        if (data.discovered.isEmpty() && data.feedTweets.isNotEmpty()) {
+                            activeSection = 1
+                        }
                     }
                 }
-                .onFailure { error = it }
+                .onFailure { if (hub.isEmpty) error = it }
             loading = false
             refreshing = false
+            backgroundSyncing = false
         }
     }
 
-    LaunchedEffect(Unit) { load() }
+    LaunchedEffect(Unit) {
+        val cached = runCatching { app.repository.readCachedCommunitiesHub() }.getOrNull()
+        if (cached != null && !cached.isEmpty) {
+            hub = cached
+            if (cached.discovered.isEmpty() && cached.feedTweets.isNotEmpty()) {
+                activeSection = 1
+            }
+            loading = false
+        }
+        load()
+    }
 
     val listState = rememberLazyListState()
     val collapsing = rememberPageHeader(listState)
     val cs = MaterialTheme.colorScheme
     val borderAlpha = if (cs.surface.luminance() < 0.5f) 0.24f else 0.14f
+
+    // Lookahead Coil image prefetching for Communities Discover Feed posts.
+    val prefetchedUrls = remember { LinkedHashSet<String>() }
+    LaunchedEffect(listState, activeSection, hub.feedTweets, settings.dataSaver, decodeWidth) {
+        if (activeSection != 1 || hub.feedTweets.isEmpty()) return@LaunchedEffect
+        val loader = SingletonImageLoader.get(context)
+        val headerItems = if (hub.allCommunities.any { c -> membershipOverrides[c.id] ?: c.isJoined }) 3 else 1
+        snapshotFlow { listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1 }
+            .distinctUntilChanged()
+            .collect { rawLast ->
+                val tweetIdx = rawLast - headerItems
+                if (tweetIdx < 0) return@collect
+                val urls = computePrefetchUrls(
+                    tweets = hub.feedTweets,
+                    lastVisibleIndex = tweetIdx,
+                    lookahead = 4,
+                    dataSaver = settings.dataSaver,
+                )
+                for (url in urls) {
+                    if (!prefetchedUrls.add(url)) continue
+                    if (prefetchedUrls.size > 160) {
+                        prefetchedUrls.firstOrNull()?.let { prefetchedUrls.remove(it) }
+                    }
+                    loader.enqueue(
+                        ImageRequest.Builder(context)
+                            .data(url)
+                            .size(Size(decodeWidth, Dimension.Undefined))
+                            .precision(Precision.INEXACT)
+                            .build(),
+                    )
+                }
+            }
+    }
 
     val joinedCommunities = remember(hub, membershipOverrides.toMap()) {
         hub.allCommunities.filter { c -> membershipOverrides[c.id] ?: c.isJoined }
@@ -421,7 +510,13 @@ fun CommunitiesScreen() {
             onRefresh = { load(isRefresh = true) },
             modifier = Modifier.fillMaxSize().padding(pad),
         ) {
-            when {
+            Box(Modifier.fillMaxSize()) {
+                if (backgroundSyncing) {
+                    LinearProgressIndicator(
+                        modifier = Modifier.fillMaxWidth().height(2.dp).align(Alignment.TopCenter),
+                    )
+                }
+                when {
                 loading -> {
                     val shimmer = rememberShimmerProgress()
                     LazyColumn(
@@ -590,7 +685,11 @@ fun CommunitiesScreen() {
                                 )
                             }
                         } else {
-                            items(hub.feedTweets, key = { "comm_tweet_${it.id}" }) { tweet ->
+                            items(
+                                items = hub.feedTweets,
+                                key = { "comm_tweet_${it.id}" },
+                                contentType = { tweetContentType(it) },
+                            ) { tweet ->
                                 val effective = remember(tweet, tweetOverrides) { app.tweetOverrides.apply(tweet) }
                                 Box(Modifier.padding(horizontal = 10.dp)) {
                                     TweetCard(
@@ -603,6 +702,7 @@ fun CommunitiesScreen() {
                         }
                     }
                 }
+            }
             }
         }
     }

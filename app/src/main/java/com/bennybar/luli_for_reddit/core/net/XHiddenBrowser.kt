@@ -6,6 +6,7 @@ import android.os.Handler
 import android.os.Looper
 import android.os.MessageQueue
 import android.util.Log
+import android.webkit.JavascriptInterface
 import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
@@ -14,6 +15,7 @@ import android.webkit.WebViewClient
 import com.bennybar.luli_for_reddit.core.XConstants
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -61,6 +63,8 @@ class XHiddenBrowser(private val appContext: Context) {
     private val mainHandler = Handler(Looper.getMainLooper())
     private val mutex = Mutex()
     private val capturedOps = ConcurrentHashMap<String, CapturedXOperation>()
+    private val bridgeResponses = ConcurrentHashMap<String, String>()
+    private val responseSignal = Channel<Unit>(Channel.CONFLATED)
 
     @Volatile private var webView: WebView? = null
     @Volatile private var paused = false
@@ -70,6 +74,23 @@ class XHiddenBrowser(private val appContext: Context) {
     private val initialized = AtomicBoolean(false)
 
     private val gqlPathRegex = Regex("""/i/api/graphql/([A-Za-z0-9_-]{12,64})/([A-Za-z0-9_]+)""")
+
+    private inner class NativeBridge {
+        @JavascriptInterface
+        fun onGraphql(operationName: String?, body: String?) {
+            val op = operationName?.trim().orEmpty()
+            val payload = body.orEmpty()
+            if (op.isNotBlank() && payload.length > 20) {
+                bridgeResponses[op] = payload
+                responseSignal.trySend(Unit)
+            }
+        }
+
+        @JavascriptInterface
+        fun onXpff(token: String?) {
+            recordXpForwardedFor(token)
+        }
+    }
 
     /** Returns any live GraphQL operations sniffed so far during WebView activity. */
     fun capturedOperationsSnapshot(): Map<String, CapturedXOperation> = capturedOps.toMap()
@@ -198,11 +219,13 @@ class XHiddenBrowser(private val appContext: Context) {
         operationName: String,
         pageUrl: String,
         cookieHeader: String?,
-        timeoutMs: Long = 14_000L,
+        timeoutMs: Long = 11_000L,
     ): String? = mutex.withLock {
         if (!cookieHeader.isNullOrBlank()) {
             WebSessionCookies.loadIntoWebView(cookieHeader)
         }
+        bridgeResponses.remove(operationName)
+        while (responseSignal.tryReceive().isSuccess) { /* drain stale signals */ }
         activeConsumers.incrementAndGet()
         try {
             waitForMainIdle()
@@ -231,17 +254,27 @@ class XHiddenBrowser(private val appContext: Context) {
                     )
                     view.loadUrl(pageUrl)
                 }
-                val deadline = System.currentTimeMillis() + (timeoutMs - 600L).coerceAtLeast(3_000L)
+                val deadline = System.currentTimeMillis() + (timeoutMs - 400L).coerceAtLeast(2_500L)
+                var pollTick = 0
                 while (System.currentTimeMillis() < deadline) {
-                    val captured = readCapturedResponse(view, operationName)
-                    if (!captured.isNullOrBlank() && captured.length > 40) {
-                        readCapturedXpff(view)?.let { recordXpForwardedFor(it) }
-                        return@withTimeoutOrNull captured
+                    // Instant push path via @JavascriptInterface (0ms poll overhead)
+                    bridgeResponses[operationName]?.takeIf { it.length > 40 }?.let { pushed ->
+                        return@withTimeoutOrNull pushed
                     }
-                    delay(350L)
+                    // Periodic fallback read in case JS hook ran before bridge bind
+                    if (pollTick % 3 == 2) {
+                        val captured = readCapturedResponse(view, operationName)
+                        if (!captured.isNullOrBlank() && captured.length > 40) {
+                            readCapturedXpff(view)?.let { recordXpForwardedFor(it) }
+                            return@withTimeoutOrNull captured
+                        }
+                    }
+                    pollTick++
+                    withTimeoutOrNull(180L) { responseSignal.receive() }
                 }
                 readCapturedXpff(view)?.let { recordXpForwardedFor(it) }
-                null
+                bridgeResponses[operationName]?.takeIf { it.length > 40 }
+                    ?: readCapturedResponse(view, operationName)?.takeIf { it.length > 40 }
             }
         } catch (t: Throwable) {
             Log.w(TAG, "Hidden browser response capture failed for $operationName: ${t.message}")
@@ -255,21 +288,23 @@ class XHiddenBrowser(private val appContext: Context) {
 
     /**
      * Loads [pageUrl] once inside the authenticated headless WebView and collects EVERY live
-     * GraphQL JSON response whose operation name matches [matchPredicate]. Once at least one
-     * matching response arrives, waits [settleAfterFirstMs] to let companion parallel queries
-     * (e.g., joined communities slice + discover timeline on `/i/communities`) finish before
-     * returning all matched `(operationName -> rawJson)` pairs.
+     * GraphQL JSON response whose operation name matches [matchPredicate]. Uses instant native
+     * JS-bridge push delivery and exits immediately when [isComplete] returns true (or after
+     * [settleAfterFirstMs] once the first match arrives).
      */
     suspend fun captureMatchingGraphqlResponses(
         pageUrl: String,
         cookieHeader: String?,
         matchPredicate: (String) -> Boolean,
-        settleAfterFirstMs: Long = 1_600L,
-        timeoutMs: Long = 12_500L,
+        settleAfterFirstMs: Long = 950L,
+        timeoutMs: Long = 10_500L,
+        isComplete: (Map<String, String>) -> Boolean = { false },
     ): Map<String, String> = mutex.withLock {
         if (!cookieHeader.isNullOrBlank()) {
             WebSessionCookies.loadIntoWebView(cookieHeader)
         }
+        bridgeResponses.clear()
+        while (responseSignal.tryReceive().isSuccess) { /* drain stale signals */ }
         activeConsumers.incrementAndGet()
         try {
             waitForMainIdle()
@@ -296,24 +331,40 @@ class XHiddenBrowser(private val appContext: Context) {
                     )
                     view.loadUrl(pageUrl)
                 }
-                val deadline = System.currentTimeMillis() + (timeoutMs - 500L).coerceAtLeast(3_000L)
+                val deadline = System.currentTimeMillis() + (timeoutMs - 400L).coerceAtLeast(2_500L)
                 var firstMatchAt = 0L
                 val collected = LinkedHashMap<String, String>()
+                var pollTick = 0
                 while (System.currentTimeMillis() < deadline) {
-                    val snapshot = readAllCapturedResponses(view)
-                    for ((op, body) in snapshot) {
+                    for ((op, body) in bridgeResponses) {
                         if (body.length > 40 && matchPredicate(op)) {
                             collected[op] = body
                         }
                     }
+                    if (collected.isEmpty() && pollTick % 4 == 3) {
+                        val snapshot = readAllCapturedResponses(view)
+                        for ((op, body) in snapshot) {
+                            if (body.length > 40 && matchPredicate(op)) {
+                                collected[op] = body
+                            }
+                        }
+                    }
                     if (collected.isNotEmpty()) {
+                        if (isComplete(collected)) break
                         if (firstMatchAt == 0L) {
                             firstMatchAt = System.currentTimeMillis()
                         } else if (System.currentTimeMillis() - firstMatchAt >= settleAfterFirstMs) {
                             break
                         }
                     }
-                    delay(320L)
+                    pollTick++
+                    withTimeoutOrNull(160L) { responseSignal.receive() }
+                }
+                // One quick sweep of bridgeResponses in case a sibling response landed on exit
+                for ((op, body) in bridgeResponses) {
+                    if (body.length > 40 && matchPredicate(op)) {
+                        collected[op] = body
+                    }
                 }
                 readCapturedXpff(view)?.let { recordXpForwardedFor(it) }
                 collected.toMap()
@@ -362,6 +413,7 @@ class XHiddenBrowser(private val appContext: Context) {
         val view = WebView(appContext).apply {
             layout(0, 0, 1080, 2400)
             XWebViewSupport.configureHeadlessWebView(this)
+            addJavascriptInterface(NativeBridge(), "__ilayBridge")
         }
         webView = view
         paused = false
@@ -408,16 +460,8 @@ class XHiddenBrowser(private val appContext: Context) {
                     )
                 }
             }
-            // Drop heavy media/font requests cleanly with 204 to stay fast and low-RAM
-            val lower = url.lowercase()
-            if (lower.contains("video.twimg.com") ||
-                lower.contains("pbs.twimg.com/media") ||
-                lower.endsWith(".woff2") ||
-                lower.endsWith(".woff") ||
-                lower.endsWith(".ttf") ||
-                lower.endsWith(".mp4") ||
-                lower.endsWith(".m3u8")
-            ) {
+            // Drop heavy media, images, fonts, and third-party analytics cleanly with 204 for 2-3x faster capture
+            if (shouldBlockHeadlessAsset(url)) {
                 return WebResourceResponse(
                     "text/plain",
                     "utf-8",
@@ -642,6 +686,46 @@ class XHiddenBrowser(private val appContext: Context) {
         /** X's WASM XPFF integrity token expires at 300s; use 270s (4.5 min) TTL to stay safely fresh. */
         internal const val XPFF_TTL_MS = 270_000L
 
+        /**
+         * Pure-JVM asset filter for headless fallback pages: blocks heavy media, avatars, fonts,
+         * and analytics/ad beacons while keeping `x.com`, `api.x.com`, and `abs.twimg.com` JS/WASM intact.
+         */
+        internal fun shouldBlockHeadlessAsset(url: String): Boolean {
+            val lower = url.lowercase()
+            if (lower.contains("/i/api/") || lower.contains("ondemand.s.") || lower.endsWith(".wasm")) {
+                return false
+            }
+            val pathPart = lower.substringBefore('?').substringBefore('#')
+            if (lower.contains("video.twimg.com") ||
+                lower.contains("pbs.twimg.com/media") ||
+                lower.contains("pbs.twimg.com/profile_images") ||
+                lower.contains("pbs.twimg.com/profile_banners") ||
+                lower.contains("pbs.twimg.com/card_img") ||
+                lower.contains("pbs.twimg.com/ext_tw_video_thumb") ||
+                lower.contains("pbs.twimg.com/tweet_video_thumb") ||
+                lower.contains("analytics.twitter.com") ||
+                lower.contains("ads-twitter.com") ||
+                lower.contains("google-analytics.com") ||
+                lower.contains("googletagmanager.com") ||
+                lower.contains("doubleclick.net") ||
+                lower.contains("syndication.twitter.com") ||
+                lower.contains("cdn.syndication.twimg.com")
+            ) {
+                return true
+            }
+            return pathPart.endsWith(".woff2") ||
+                pathPart.endsWith(".woff") ||
+                pathPart.endsWith(".ttf") ||
+                pathPart.endsWith(".mp4") ||
+                pathPart.endsWith(".m3u8") ||
+                pathPart.endsWith(".png") ||
+                pathPart.endsWith(".jpg") ||
+                pathPart.endsWith(".jpeg") ||
+                pathPart.endsWith(".webp") ||
+                pathPart.endsWith(".gif") ||
+                pathPart.endsWith(".ico")
+        }
+
         private val RESPONSE_HOOK_JS = """
             (function() {
               try {
@@ -649,10 +733,24 @@ class XHiddenBrowser(private val appContext: Context) {
                 window.__ilayHooked = true;
                 window.__ilayCaptured = window.__ilayCaptured || {};
                 var re = /\/i\/api\/graphql\/[A-Za-z0-9_-]+\/([A-Za-z0-9_]+)/;
+                function deliverResponse(op, txt) {
+                  try {
+                    if (op && txt && txt.length > 20) {
+                      window.__ilayCaptured[op] = txt;
+                      if (window.__ilayBridge && typeof window.__ilayBridge.onGraphql === 'function') {
+                        window.__ilayBridge.onGraphql(op, txt);
+                      }
+                    }
+                  } catch (e) {}
+                }
                 function recordHeader(k, v) {
                   try {
                     if (k && String(k).toLowerCase() === 'x-xp-forwarded-for' && v && String(v).length >= 16) {
-                      window.__ilayLastXpff = String(v);
+                      var s = String(v);
+                      window.__ilayLastXpff = s;
+                      if (window.__ilayBridge && typeof window.__ilayBridge.onXpff === 'function') {
+                        window.__ilayBridge.onXpff(s);
+                      }
                     }
                   } catch (e) {}
                 }
@@ -679,7 +777,7 @@ class XHiddenBrowser(private val appContext: Context) {
                       p.then(function(resp) {
                         if (resp && resp.ok && resp.clone) {
                           resp.clone().text().then(function(txt) {
-                            if (txt && txt.length > 20) window.__ilayCaptured[op] = txt;
+                            deliverResponse(op, txt);
                           }).catch(function(){});
                         }
                       }).catch(function(){});
@@ -707,7 +805,7 @@ class XHiddenBrowser(private val appContext: Context) {
                       self.addEventListener('load', function() {
                         try {
                           if (self.status >= 200 && self.status < 300 && self.responseText && self.responseText.length > 20) {
-                            window.__ilayCaptured[op] = self.responseText;
+                            deliverResponse(op, self.responseText);
                           }
                         } catch (e) {}
                       });

@@ -8,12 +8,14 @@ import com.bennybar.luli_for_reddit.core.LauncherShortcuts
 import com.bennybar.luli_for_reddit.core.net.Http
 import com.bennybar.luli_for_reddit.core.net.RateLimit
 import com.bennybar.luli_for_reddit.core.net.ResponseCache
+import com.bennybar.luli_for_reddit.core.net.XBrowserIdentity
 import com.bennybar.luli_for_reddit.core.net.XClient
 import com.bennybar.luli_for_reddit.core.net.XClientTransactionIdProvider
 import com.bennybar.luli_for_reddit.core.net.XEndpointRegistry
 import com.bennybar.luli_for_reddit.core.net.XHiddenBrowser
 import com.bennybar.luli_for_reddit.core.net.XMediaUploader
 import com.bennybar.luli_for_reddit.core.net.XRateLimitTracker
+import com.bennybar.luli_for_reddit.core.net.XRequestPacer
 import com.bennybar.luli_for_reddit.core.storage.Prefs
 import com.bennybar.luli_for_reddit.core.storage.SecureStore
 import com.bennybar.luli_for_reddit.data.XRepository
@@ -38,6 +40,7 @@ import com.bennybar.luli_for_reddit.state.UserScoped
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.launch
@@ -56,10 +59,15 @@ class AppContainer(val context: Context) {
     /** Latest X API rate-limit snapshot. */
     val rateLimit = MutableStateFlow<RateLimit?>(null)
 
+    /** Device-aligned Chromium browser identity shared across OkHttp & headless WebView. */
+    val browserIdentity = XBrowserIdentity.fromContext(context)
+    /** Adaptive rate-limit-aware request pacer for account safety and concurrency control. */
+    val requestPacer = XRequestPacer()
+
     /** On-demand headless Chromium self-healer for DOM + live GraphQL queryId/feature sniffing. */
     val hiddenBrowser = XHiddenBrowser(context)
-    val endpointRegistry = XEndpointRegistry(prefs, Http.client, hiddenBrowser, scope)
-    val txIdProvider = XClientTransactionIdProvider(Http.client, hiddenBrowser, prefs)
+    val endpointRegistry = XEndpointRegistry(prefs, Http.client, hiddenBrowser, scope, browserIdentity)
+    val txIdProvider = XClientTransactionIdProvider(Http.client, hiddenBrowser, prefs, browserIdentity)
     val rateLimitTracker = XRateLimitTracker()
     val mediaUploader = XMediaUploader(Http.client, txIdProvider)
     val responseCache = ResponseCache(context.cacheDir)
@@ -72,6 +80,8 @@ class AppContainer(val context: Context) {
         txIdProvider = txIdProvider,
         rateLimitTracker = rateLimitTracker,
         mediaUploader = mediaUploader,
+        browserIdentity = browserIdentity,
+        pacer = requestPacer,
         onRateLimitUpdate = { rateLimit.value = it },
     )
     val authRepository = AuthRepository(secureStore, client)
@@ -124,12 +134,18 @@ class AppContainer(val context: Context) {
             txIdProvider.hydrateFromDomSnapshot(dom)
         }
 
-        // Pre-warm persisted X GraphQL manifest & genuine transaction IDs quietly in the background.
+        // Pre-warm DNS/TLS, persisted X GraphQL manifest, and genuine transaction IDs concurrently in the background.
         scope.launch(Dispatchers.IO) {
-            runCatching { txIdProvider.ensureInitialized(allowBrowserFallback = false) }
-            if (endpointRegistry.needsLaunchSync()) {
-                runCatching { endpointRegistry.refreshFromWebBundles(force = false, allowBrowserFallback = false) }
+            val dnsWarm = async { runCatching { Http.prewarmDns() } }
+            val txWarm = async { runCatching { txIdProvider.ensureInitialized(allowBrowserFallback = false) } }
+            val manifestWarm = async {
+                if (endpointRegistry.needsLaunchSync()) {
+                    runCatching { endpointRegistry.refreshFromWebBundles(force = false, allowBrowserFallback = false) }
+                }
             }
+            dnsWarm.await()
+            txWarm.await()
+            manifestWarm.await()
         }
         updater.checkOnStartup()
 

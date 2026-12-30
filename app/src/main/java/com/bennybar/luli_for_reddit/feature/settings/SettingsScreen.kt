@@ -163,6 +163,7 @@ fun SettingsScreen() {
     val settings by app.settings.state.collectAsStateWithLifecycle()
     val diagnostics by app.endpointRegistry.diagnostics.collectAsStateWithLifecycle()
     val rateLimit by app.rateLimit.collectAsStateWithLifecycle()
+    val pacerDiag by app.requestPacer.diagnostics.collectAsStateWithLifecycle()
     val updateState by app.updater.state.collectAsStateWithLifecycle()
     val view = rememberView()
 
@@ -889,6 +890,8 @@ fun SettingsScreen() {
                                                 append(" (${relativeTime(diagnostics.lastSyncTimestampMs / 1000.0)})")
                                             }
                                             append("\nTransaction ID: ${if (app.txIdProvider.isReady()) "Ready" else "Auto-initializing"}")
+                                            append("\nBrowser identity: Chrome ${app.browserIdentity.chromiumVersion} (matched)")
+                                            append("\nRequest pacer: ${pacerDiag.statusLabel}")
                                             rateLimit?.let { rl ->
                                                 append("\nRate limit: ${rl.remaining} remaining (resets in ${rl.secondsLeft()}s)")
                                             }

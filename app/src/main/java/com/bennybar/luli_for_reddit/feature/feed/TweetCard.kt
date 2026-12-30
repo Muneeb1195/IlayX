@@ -121,6 +121,7 @@ import com.bennybar.luli_for_reddit.feature.media.GalleryCarousel
 import com.bennybar.luli_for_reddit.feature.media.GalleryM3Carousel
 import com.bennybar.luli_for_reddit.feature.media.InlineVideo
 import com.bennybar.luli_for_reddit.feature.media.NsfwBlur
+import com.bennybar.luli_for_reddit.feature.media.ReliableThumbnail
 import com.bennybar.luli_for_reddit.feature.media.Unmetered
 import com.bennybar.luli_for_reddit.feature.media.blursSensitive
 import com.bennybar.luli_for_reddit.feature.media.canShareAsMedia
@@ -232,6 +233,7 @@ fun TweetCard(
     val cardVeil = if (dimMode == ReadDim.CARD) cs.surface.copy(alpha = 0.45f) else Color.Transparent
 
     val openThread = onClick ?: {
+        app.repository.rememberTweetSnapshot(effective)
         app.forYou.learner.open(effective)
         nav.openTweet(effective)
     }
@@ -1225,12 +1227,7 @@ private fun SideThumb(effective: Tweet, m: MediaAttachment, size: Dp, dataSaver:
     val cs = MaterialTheme.colorScheme
     val thumbShape = RoundedCornerShape(corner(14.dp))
     val thumbPx = with(LocalDensity.current) { size.roundToPx().coerceAtLeast(64) }
-    val thumbUrl = AdaptiveImageQualitySelector.selectImageUrl(
-        m.previewUrl.ifBlank { m.url },
-        AdaptiveImageQualitySelector.Usage.THUMBNAIL,
-        dataSaver,
-    )
-    val thumbReq = rememberCoverRequest(thumbUrl, thumbPx, thumbPx)
+    val isVideo = m.type == MediaType.VIDEO || m.type == MediaType.GIF
     Box(
         Modifier
             .size(size)
@@ -1239,10 +1236,17 @@ private fun SideThumb(effective: Tweet, m: MediaAttachment, size: Dp, dataSaver:
             .background(cs.surfaceContainerHighest)
             .clickable(onClick = onClick),
     ) {
-        AsyncImage(
-            model = thumbReq,
+        ReliableThumbnail(
+            primaryUrl = m.previewUrl.ifBlank { m.url },
+            fallbackUrl = m.url,
+            videoFallbackUrl = m.playableVideoUrl(dataSaver),
             contentDescription = m.altText.ifBlank { "Media thumbnail" },
+            usage = AdaptiveImageQualitySelector.Usage.THUMBNAIL,
+            dataSaver = dataSaver,
             contentScale = ContentScale.Crop,
+            decodeWidthPx = thumbPx,
+            decodeHeightPx = thumbPx,
+            isVideo = isVideo,
             modifier = Modifier.fillMaxSize(),
         )
         val badge = when {
@@ -1376,11 +1380,14 @@ private fun CompactTweetRow(
                 } else if (linkOnly) {
                     effective.linkPreview?.imageUrl?.takeIf { it.isNotBlank() }?.let { img ->
                         val px = with(LocalDensity.current) { 64.dp.roundToPx().coerceAtLeast(64) }
-                        val req = rememberCoverRequest(img, px, px)
-                        AsyncImage(
-                            model = req,
+                        ReliableThumbnail(
+                            primaryUrl = img,
                             contentDescription = null,
+                            usage = AdaptiveImageQualitySelector.Usage.THUMBNAIL,
+                            dataSaver = settings.dataSaver,
                             contentScale = ContentScale.Crop,
+                            decodeWidthPx = px,
+                            decodeHeightPx = px,
                             modifier = Modifier.size(64.dp).clip(RoundedCornerShape(corner(8.dp))),
                         )
                     }
@@ -1522,6 +1529,7 @@ private fun TweetMediaSection(
         val key = "${tweet.id}:${m.id}"
         if (playsInline(m)) {
             val videoUrl = m.playableVideoUrl(settings.dataSaver)!!
+            val posterUrl = m.previewUrl.ifBlank { m.url }.ifBlank { null }
             val aspect = m.aspectRatio.coerceIn(0.65f, 1.95f)
             val heightDp = heightCap ?: (260f / aspect).coerceIn(180f, 340f).dp
             if (autoplayAllowed(autoplayMode(settings.autoplayMedia, settings.autoplayWifiOnly), Unmetered.now)) {
@@ -1530,12 +1538,14 @@ private fun TweetMediaSection(
                     height = heightDp,
                     onTap = { onOpenMedia(0) },
                     modifier = Modifier.fillMaxWidth().mediaSource(key, radius, aspect).clip(radius),
-                    poster = m.previewUrl ?: m.url,
+                    poster = posterUrl,
                     silent = m.type == MediaType.GIF,
                 )
             } else {
                 VideoStillBox(
-                    poster = m.previewUrl ?: m.url,
+                    poster = posterUrl,
+                    videoFallbackUrl = videoUrl,
+                    dataSaver = settings.dataSaver,
                     isGif = m.type == MediaType.GIF,
                     durationMs = m.durationMs,
                     aspect = aspect,
@@ -1547,8 +1557,6 @@ private fun TweetMediaSection(
         } else {
             val aspect = m.aspectRatio.coerceIn(0.65f, 2.0f)
             val sizeMod = if (heightCap != null) Modifier.fillMaxWidth().height(heightCap) else Modifier.fillMaxWidth().aspectRatio(aspect)
-            val photoUrl = AdaptiveImageQualitySelector.imageUrlFor(m.url, fullScreen = false, dataSaver = settings.dataSaver)
-            val photoReq = rememberSizedRequest(photoUrl, feedDecodeWidth(), standIn = m.previewUrl.takeIf { it.isNotBlank() })
             Box(
                 sizeMod
                     .mediaSource(key, radius, aspect)
@@ -1556,10 +1564,15 @@ private fun TweetMediaSection(
                     .background(MaterialTheme.colorScheme.surfaceContainerHighest)
                     .clickable { onOpenMedia(0) },
             ) {
-                AsyncImage(
-                    model = photoReq,
+                ReliableThumbnail(
+                    primaryUrl = m.url.ifBlank { m.previewUrl },
+                    fallbackUrl = m.previewUrl,
                     contentDescription = m.altText.ifBlank { "Post photo" },
+                    usage = AdaptiveImageQualitySelector.Usage.FEED_CARD,
+                    dataSaver = settings.dataSaver,
                     contentScale = ContentScale.Crop,
+                    decodeWidthPx = feedDecodeWidth(),
+                    standInKey = m.previewUrl.takeIf { it.isNotBlank() && it != m.url },
                     modifier = Modifier.fillMaxSize(),
                 )
                 if (!m.altText.isNullOrBlank()) {
@@ -1569,6 +1582,7 @@ private fun TweetMediaSection(
         }
     } else {
         // 2, 3, or 4 media grid
+        val saver = settings.dataSaver
         Column(
             Modifier
                 .fillMaxWidth()
@@ -1579,24 +1593,24 @@ private fun TweetMediaSection(
         ) {
             when (media.size) {
                 2 -> Row(Modifier.fillMaxSize(), horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-                    GridMediaTile(media[0], Modifier.weight(1f).fillMaxHeight()) { onOpenMedia(0) }
-                    GridMediaTile(media[1], Modifier.weight(1f).fillMaxHeight()) { onOpenMedia(1) }
+                    GridMediaTile(media[0], saver, Modifier.weight(1f).fillMaxHeight()) { onOpenMedia(0) }
+                    GridMediaTile(media[1], saver, Modifier.weight(1f).fillMaxHeight()) { onOpenMedia(1) }
                 }
                 3 -> Row(Modifier.fillMaxSize(), horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-                    GridMediaTile(media[0], Modifier.weight(1f).fillMaxHeight()) { onOpenMedia(0) }
+                    GridMediaTile(media[0], saver, Modifier.weight(1f).fillMaxHeight()) { onOpenMedia(0) }
                     Column(Modifier.weight(1f).fillMaxHeight(), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        GridMediaTile(media[1], Modifier.weight(1f).fillMaxWidth()) { onOpenMedia(1) }
-                        GridMediaTile(media[2], Modifier.weight(1f).fillMaxWidth()) { onOpenMedia(2) }
+                        GridMediaTile(media[1], saver, Modifier.weight(1f).fillMaxWidth()) { onOpenMedia(1) }
+                        GridMediaTile(media[2], saver, Modifier.weight(1f).fillMaxWidth()) { onOpenMedia(2) }
                     }
                 }
                 else -> {
                     Row(Modifier.weight(1f).fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-                        GridMediaTile(media[0], Modifier.weight(1f).fillMaxHeight()) { onOpenMedia(0) }
-                        GridMediaTile(media[1], Modifier.weight(1f).fillMaxHeight()) { onOpenMedia(1) }
+                        GridMediaTile(media[0], saver, Modifier.weight(1f).fillMaxHeight()) { onOpenMedia(0) }
+                        GridMediaTile(media[1], saver, Modifier.weight(1f).fillMaxHeight()) { onOpenMedia(1) }
                     }
                     Row(Modifier.weight(1f).fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-                        GridMediaTile(media[2], Modifier.weight(1f).fillMaxHeight()) { onOpenMedia(2) }
-                        GridMediaTile(media[3], Modifier.weight(1f).fillMaxHeight()) { onOpenMedia(3) }
+                        GridMediaTile(media[2], saver, Modifier.weight(1f).fillMaxHeight()) { onOpenMedia(2) }
+                        GridMediaTile(media[3], saver, Modifier.weight(1f).fillMaxHeight()) { onOpenMedia(3) }
                     }
                 }
             }
@@ -1605,25 +1619,26 @@ private fun TweetMediaSection(
 }
 
 @Composable
-private fun GridMediaTile(m: MediaAttachment, modifier: Modifier, onClick: () -> Unit) {
-    val tileUrl = AdaptiveImageQualitySelector.selectImageUrl(
-        m.previewUrl.ifBlank { m.url },
-        AdaptiveImageQualitySelector.Usage.THUMBNAIL,
-        app.settings.value.dataSaver,
-    )
-    val tileReq = rememberSizedRequest(tileUrl, (feedDecodeWidth() / 2).coerceAtLeast(360))
+private fun GridMediaTile(m: MediaAttachment, dataSaver: Boolean, modifier: Modifier, onClick: () -> Unit) {
+    val isVideo = m.type == MediaType.VIDEO || m.type == MediaType.GIF
     Box(
         modifier
             .background(MaterialTheme.colorScheme.surfaceContainerHighest)
             .clickable(onClick = onClick),
     ) {
-        AsyncImage(
-            model = tileReq,
+        ReliableThumbnail(
+            primaryUrl = m.previewUrl.ifBlank { m.url },
+            fallbackUrl = m.url,
+            videoFallbackUrl = m.playableVideoUrl(dataSaver),
             contentDescription = m.altText.ifBlank { "Post attachment" },
+            usage = AdaptiveImageQualitySelector.Usage.THUMBNAIL,
+            dataSaver = dataSaver,
             contentScale = ContentScale.Crop,
+            decodeWidthPx = (feedDecodeWidth() / 2).coerceAtLeast(360),
+            isVideo = isVideo,
             modifier = Modifier.fillMaxSize(),
         )
-        if (m.type == MediaType.VIDEO || m.type == MediaType.GIF) {
+        if (isVideo) {
             Box(
                 Modifier
                     .align(Alignment.Center)
@@ -1641,6 +1656,8 @@ private fun GridMediaTile(m: MediaAttachment, modifier: Modifier, onClick: () ->
 @Composable
 private fun VideoStillBox(
     poster: String?,
+    videoFallbackUrl: String? = null,
+    dataSaver: Boolean = false,
     isGif: Boolean,
     durationMs: Long?,
     aspect: Float,
@@ -1658,15 +1675,18 @@ private fun VideoStillBox(
             .clickable(onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
-        if (!poster.isNullOrBlank()) {
-            val posterReq = rememberSizedRequest(poster, feedDecodeWidth())
-            AsyncImage(
-                model = posterReq,
-                contentDescription = if (isGif) "Animated GIF" else "Video",
-                contentScale = ContentScale.Crop,
-                modifier = Modifier.fillMaxSize(),
-            )
-        }
+        ReliableThumbnail(
+            primaryUrl = poster,
+            videoFallbackUrl = videoFallbackUrl,
+            contentDescription = if (isGif) "Animated GIF" else "Video",
+            usage = AdaptiveImageQualitySelector.Usage.FEED_CARD,
+            dataSaver = dataSaver,
+            contentScale = ContentScale.Crop,
+            decodeWidthPx = feedDecodeWidth(),
+            isVideo = true,
+            baseColor = Color.Black,
+            modifier = Modifier.fillMaxSize(),
+        )
         Box(
             Modifier
                 .size(52.dp)
@@ -1811,11 +1831,13 @@ private fun TweetArticleCard(article: XArticle, onClick: () -> Unit) {
     ) {
         Column {
             if (!article.coverImageUrl.isNullOrBlank()) {
-                val coverReq = rememberSizedRequest(article.coverImageUrl, feedDecodeWidth())
-                AsyncImage(
-                    model = coverReq,
+                ReliableThumbnail(
+                    primaryUrl = article.coverImageUrl,
                     contentDescription = article.title,
+                    usage = AdaptiveImageQualitySelector.Usage.FEED_CARD,
+                    dataSaver = app.settings.value.dataSaver,
                     contentScale = ContentScale.Crop,
+                    decodeWidthPx = feedDecodeWidth(),
                     modifier = Modifier.fillMaxWidth().height(150.dp),
                 )
             }
@@ -1845,11 +1867,13 @@ private fun TweetLinkPreviewCard(preview: LinkPreview, onClick: () -> Unit) {
     ) {
         Column {
             if (!preview.imageUrl.isNullOrBlank()) {
-                val previewReq = rememberSizedRequest(preview.imageUrl, feedDecodeWidth())
-                AsyncImage(
-                    model = previewReq,
+                ReliableThumbnail(
+                    primaryUrl = preview.imageUrl,
                     contentDescription = preview.title,
+                    usage = AdaptiveImageQualitySelector.Usage.FEED_CARD,
+                    dataSaver = app.settings.value.dataSaver,
                     contentScale = ContentScale.Crop,
+                    decodeWidthPx = feedDecodeWidth(),
                     modifier = Modifier.fillMaxWidth().height(145.dp),
                 )
             }
@@ -1925,18 +1949,39 @@ fun QuotedTweetCard(quoted: QuotedTweet, onClick: () -> Unit) {
             }
             quoted.media.firstOrNull()?.let { m ->
                 Spacer(Modifier.height(8.dp))
-                val quotedImgUrl = AdaptiveImageQualitySelector.selectImageUrl(
-                    m.previewUrl.ifBlank { m.url },
-                    AdaptiveImageQualitySelector.Usage.THUMBNAIL,
-                    app.settings.value.dataSaver,
-                )
-                val quotedReq = rememberSizedRequest(quotedImgUrl, feedDecodeWidth())
-                AsyncImage(
-                    model = quotedReq,
-                    contentDescription = m.altText.ifBlank { "Quoted media" },
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier.fillMaxWidth().height(130.dp).clip(RoundedCornerShape(12.dp)),
-                )
+                val saver = app.settings.value.dataSaver
+                val isVideo = m.type == MediaType.VIDEO || m.type == MediaType.GIF
+                Box(
+                    Modifier
+                        .fillMaxWidth()
+                        .height(130.dp)
+                        .clip(RoundedCornerShape(12.dp)),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    ReliableThumbnail(
+                        primaryUrl = m.previewUrl.ifBlank { m.url },
+                        fallbackUrl = m.url,
+                        videoFallbackUrl = m.playableVideoUrl(saver),
+                        contentDescription = m.altText.ifBlank { "Quoted media" },
+                        usage = AdaptiveImageQualitySelector.Usage.THUMBNAIL,
+                        dataSaver = saver,
+                        contentScale = ContentScale.Crop,
+                        decodeWidthPx = feedDecodeWidth(),
+                        isVideo = isVideo,
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                    if (isVideo) {
+                        Box(
+                            Modifier
+                                .size(38.dp)
+                                .clip(CircleShape)
+                                .background(Color.Black.copy(alpha = 0.6f)),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(Icons.Rounded.PlayArrow, "Play video", tint = Color.White, modifier = Modifier.size(22.dp))
+                        }
+                    }
+                }
             }
         }
     }

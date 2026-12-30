@@ -1356,7 +1356,9 @@ object XGraphqlParser {
                 "animated_gif" -> MediaType.GIF
                 else -> MediaType.PHOTO
             }
-            val thumb = m.optString("media_url_https")
+            val thumb = AdaptiveImageQualitySelector.normalizeMediaUrl(
+                m.optString("media_url_https").ifBlank { m.optString("media_url") },
+            )
             val videoInfo = m.optJSONObject("video_info")
             val (bestMp4, dataSaverMp4) = AdaptiveImageQualitySelector.pickVideoVariants(
                 videoInfo?.optJSONArray("variants"),

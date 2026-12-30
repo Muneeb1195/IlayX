@@ -276,8 +276,13 @@ class FeedModule(private val app: AppContainer) : UserScoped {
     fun controller(key: String, fetcher: suspend (String?) -> TimelinePage): FeedController =
         controllers.getOrPut(key) { FeedController(app, fetcher) }
 
-    fun controllerForce(key: String, fetcher: suspend (String?, Boolean) -> TimelinePage): FeedController =
-        controllers.getOrPut(key) { FeedController.withForceRefresh(app, fetcher = fetcher) }
+    fun controllerForce(
+        key: String,
+        cacheProvider: (suspend () -> TimelinePage?)? = null,
+        fetcher: suspend (String?, Boolean) -> TimelinePage,
+    ): FeedController = controllers.getOrPut(key) {
+        FeedController.withForceRefresh(app, cacheProvider = cacheProvider, fetcher = fetcher)
+    }
 
     override fun onUserChanged(username: String) {
         controllers.values.forEach { it.clear() }

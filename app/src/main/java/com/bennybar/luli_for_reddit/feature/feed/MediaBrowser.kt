@@ -55,6 +55,7 @@ import coil3.compose.AsyncImage
 import com.bennybar.luli_for_reddit.app
 import com.bennybar.luli_for_reddit.core.formatCount
 import com.bennybar.luli_for_reddit.core.net.AdaptiveImageQualitySelector
+import com.bennybar.luli_for_reddit.feature.media.ReliableThumbnail
 import com.bennybar.luli_for_reddit.model.MediaType
 import com.bennybar.luli_for_reddit.model.Tweet
 import com.bennybar.luli_for_reddit.nav.LocalNavigator
@@ -122,20 +123,21 @@ fun MediaBrowserScreen(feedKey: String = "home") {
                     val tweet = remember(raw, overrides) { app.tweetOverrides.apply(raw) }
                     val media = tweet.media.first()
                     val isVideo = media.type == MediaType.VIDEO || media.type == MediaType.GIF
-                    val imgUrl = AdaptiveImageQualitySelector.imageUrlFor(
-                        media.previewUrl.ifBlank { media.url },
-                        fullScreen = true,
-                        dataSaver = settings.dataSaver,
-                    )
                     Box(
                         Modifier
                             .fillMaxSize()
                             .clickable { nav.openTweetMedia(tweet, 0) },
                     ) {
-                        AsyncImage(
-                            model = imgUrl,
+                        ReliableThumbnail(
+                            primaryUrl = media.previewUrl.ifBlank { media.url },
+                            fallbackUrl = media.url.takeIf { it.isNotBlank() && it != media.previewUrl },
+                            videoFallbackUrl = if (isVideo) media.videoUrl.takeIf { it.isNotBlank() } else null,
+                            usage = AdaptiveImageQualitySelector.Usage.FULLSCREEN,
+                            dataSaver = settings.dataSaver,
                             contentDescription = media.altText.ifBlank { "Media post" },
                             contentScale = ContentScale.Fit,
+                            isVideo = isVideo,
+                            baseColor = Color(0xFF141416),
                             modifier = Modifier.fillMaxSize(),
                         )
                         if (isVideo) {

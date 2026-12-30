@@ -19,16 +19,29 @@ import kotlin.coroutines.resumeWithException
 object Http {
     val client: OkHttpClient by lazy {
         OkHttpClient.Builder()
-            .connectTimeout(15, TimeUnit.SECONDS)
-            .readTimeout(30, TimeUnit.SECONDS)
+            .connectTimeout(12, TimeUnit.SECONDS)
+            .readTimeout(25, TimeUnit.SECONDS)
             .writeTimeout(60, TimeUnit.SECONDS)
-            // The OS silently drops idle keep-alive sockets while the app is
-            // backgrounded; OkHttp retries a dead pooled connection itself, and
-            // a short keep-alive retires them before they go stale.
-            .connectionPool(ConnectionPool(10, 60, TimeUnit.SECONDS))
+            // Tuned HTTP/2 pool shared across X GraphQL, Coil media, and ExoPlayer video so
+            // multiplexed streams reuse already-negotiated TLS 1.3 sockets cleanly.
+            .connectionPool(ConnectionPool(16, 120, TimeUnit.SECONDS))
+            .pingInterval(45, TimeUnit.SECONDS)
             .retryOnConnectionFailure(true)
             .build()
-            .also { it.dispatcher.maxRequestsPerHost = 16 }
+            .also {
+                it.dispatcher.maxRequests = 48
+                it.dispatcher.maxRequestsPerHost = 12
+            }
+    }
+
+    /**
+     * Quietly warms DNS resolution for X API and media CDNs on cold start without firing extra
+     * authenticated HTTP requests (zero API quota impact).
+     */
+    fun prewarmDns(hosts: List<String> = listOf("x.com", "abs.twimg.com", "pbs.twimg.com", "video.twimg.com")) {
+        for (host in hosts) {
+            runCatching { client.dns.lookup(host) }
+        }
     }
 }
 
