@@ -33,6 +33,7 @@ import com.bennybar.luli_for_reddit.state.HistoryStore
 import com.bennybar.luli_for_reddit.state.OfflineStore
 import com.bennybar.luli_for_reddit.state.RecentProfiles
 import com.bennybar.luli_for_reddit.state.SavedSearches
+import com.bennybar.luli_for_reddit.state.ScreenStateStore
 import com.bennybar.luli_for_reddit.state.SummaryStore
 import com.bennybar.luli_for_reddit.state.TweetOverrides
 import com.bennybar.luli_for_reddit.state.UserColors
@@ -98,6 +99,7 @@ class AppContainer(val context: Context) {
     val drafts = Drafts(prefs) { session.handle }
     val userColors = UserColors(prefs)
     val savedSearches = SavedSearches(prefs) { session.handle }
+    val screenState = ScreenStateStore()
 
     // Feature modules
     val feed by lazy { FeedModule(this) }
@@ -124,6 +126,7 @@ class AppContainer(val context: Context) {
             inbox,
             media,
             digest,
+            screenState,
         )
 
     fun start() {

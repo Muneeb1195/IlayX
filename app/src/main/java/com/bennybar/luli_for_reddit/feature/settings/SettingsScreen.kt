@@ -216,7 +216,7 @@ fun SettingsScreen() {
         }
     }
 
-    val hubListState = rememberLazyListState()
+    val hubListState = com.bennybar.luli_for_reddit.ui.rememberPersistentLazyListState("settings:hub")
     val hubCollapsing = rememberPageHeader(hubListState)
 
     val hasUpdateBadge = updateState is UpdateUiState.Available ||
@@ -386,7 +386,7 @@ fun SettingsScreen() {
                     }
                 }
             } else {
-                val subListState = rememberLazyListState()
+                val subListState = com.bennybar.luli_for_reddit.ui.rememberPersistentLazyListState("settings:cat:${targetCategory.name}")
                 LaunchedEffect(targetCategory, pendingScrollSection) {
                     if (pendingScrollSection >= 0) {
                         runCatching { subListState.animateScrollToItem(pendingScrollSection) }

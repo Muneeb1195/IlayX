@@ -58,6 +58,7 @@ import com.bennybar.luli_for_reddit.feature.feed.TweetRichText
 import com.bennybar.luli_for_reddit.model.DmMessage
 import com.bennybar.luli_for_reddit.nav.LocalNavigator
 import com.bennybar.luli_for_reddit.ui.ErrorView
+import com.bennybar.luli_for_reddit.ui.rememberPersistentLazyListState
 import kotlinx.coroutines.launch
 
 /** Direct Message conversation screen with Bloom chat bubbles and photo upload support. */
@@ -67,7 +68,6 @@ fun DmThreadScreen(conversationId: String, title: String) {
     val nav = LocalNavigator.current
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
-    val listState = rememberLazyListState()
     val myUserId = app.session.session?.userId.orEmpty()
 
     var messages by remember(conversationId) { mutableStateOf<List<DmMessage>>(emptyList()) }
@@ -76,8 +76,9 @@ fun DmThreadScreen(conversationId: String, title: String) {
     var loadingOlder by remember(conversationId) { mutableStateOf(false) }
     var canLoadOlder by remember(conversationId) { mutableStateOf(true) }
     var error by remember(conversationId) { mutableStateOf<Throwable?>(null) }
-    var draft by remember(conversationId) { mutableStateOf("") }
+    var draft by androidx.compose.runtime.saveable.rememberSaveable(conversationId) { mutableStateOf("") }
     var sending by remember(conversationId) { mutableStateOf(false) }
+    val listState = rememberPersistentLazyListState("dm:$conversationId", itemCount = messages.size)
 
     fun load(isRefresh: Boolean = false) {
         scope.launch {

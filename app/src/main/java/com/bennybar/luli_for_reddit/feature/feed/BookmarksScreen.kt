@@ -50,7 +50,7 @@ fun BookmarksScreen() {
     val overrides by app.tweetOverrides.state.collectAsStateWithLifecycle()
     val nav = LocalNavigator.current
     val scope = rememberCoroutineScope()
-    var filterQuery by remember { mutableStateOf("") }
+    var filterQuery by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf("") }
 
     // Optimistically remove tweets that get unbookmarked while viewing Bookmarks, with Undo.
     LaunchedEffect(overrides, state.tweets) {
@@ -77,7 +77,7 @@ fun BookmarksScreen() {
         )
     }
 
-    val listState = androidx.compose.foundation.lazy.rememberLazyListState()
+    val listState = com.bennybar.luli_for_reddit.ui.rememberPersistentLazyListState("bookmarks:all", itemCount = state.tweets.size)
     val collapsing = rememberPageHeader(listState)
     Scaffold(
         topBar = { BloomTopBar("Bookmarks", collapsing = collapsing) },
@@ -119,7 +119,12 @@ fun BookmarksScreen() {
                         Text("No bookmarks match \"$filterQuery\".", color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 } else {
+                    val filteredListState = com.bennybar.luli_for_reddit.ui.rememberPersistentLazyListState(
+                        key = "bookmarks:filtered:$needle",
+                        itemCount = filtered.size,
+                    )
                     LazyColumn(
+                        state = filteredListState,
                         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
                         verticalArrangement = Arrangement.spacedBy(10.dp),
                         modifier = Modifier.fillMaxSize(),
@@ -146,7 +151,7 @@ fun BookmarksScreen() {
 fun HistoryScreen() {
     val entries by app.history.state.collectAsStateWithLifecycle()
     val nav = LocalNavigator.current
-    val listState = androidx.compose.foundation.lazy.rememberLazyListState()
+    val listState = com.bennybar.luli_for_reddit.ui.rememberPersistentLazyListState("history", itemCount = entries.size)
     val collapsing = rememberPageHeader(listState)
     Scaffold(
         topBar = {
@@ -203,7 +208,7 @@ fun OfflineScreen() {
     val saved by app.offline.state.collectAsStateWithLifecycle()
     val nav = LocalNavigator.current
     val scope = rememberCoroutineScope()
-    val listState = androidx.compose.foundation.lazy.rememberLazyListState()
+    val listState = com.bennybar.luli_for_reddit.ui.rememberPersistentLazyListState("offline", itemCount = saved.size)
     val collapsing = rememberPageHeader(listState)
     Scaffold(
         topBar = {

@@ -68,7 +68,6 @@ android {
     }
 
     compileOptions {
-        isCoreLibraryDesugaringEnabled = true
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
     }
@@ -84,8 +83,6 @@ android {
 }
 
 dependencies {
-    coreLibraryDesugaring(libs.desugar.jdk.libs)
-
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.activity.compose)
     implementation(libs.androidx.navigation.compose)
@@ -95,7 +92,6 @@ dependencies {
     implementation(libs.androidx.work.runtime)
     implementation(libs.androidx.browser)
     implementation(libs.androidx.splashscreen)
-    implementation(libs.androidx.security.crypto)
     implementation(libs.androidx.webkit)
 
     implementation(platform(libs.compose.bom))
@@ -108,8 +104,6 @@ dependencies {
 
     implementation(libs.media3.exoplayer)
     implementation(libs.media3.exoplayer.hls)
-    // Reddit's DASH manifest: a video's fallback when its HLS playlist is refused (#371).
-    implementation(libs.media3.exoplayer.dash)
     implementation(libs.media3.ui.compose)
     implementation(libs.media3.ui)
     implementation(libs.media3.datasource.okhttp)

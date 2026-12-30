@@ -38,9 +38,11 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -63,6 +65,8 @@ import com.bennybar.luli_for_reddit.model.UniversalSearchSuggestions
 import com.bennybar.luli_for_reddit.model.XUser
 import com.bennybar.luli_for_reddit.nav.LocalNavigator
 import com.bennybar.luli_for_reddit.ui.ErrorView
+import com.bennybar.luli_for_reddit.ui.rememberPersistentLazyListState
+import java.util.UUID
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -75,70 +79,103 @@ fun SearchScreen(initialQuery: String = "", fromHandle: String? = null) {
     val focusManager = LocalFocusManager.current
     val keyboard = LocalSoftwareKeyboardController.current
 
+    val instanceId = rememberSaveable { UUID.randomUUID().toString().take(8) }
     val prefix = remember(fromHandle) {
         if (!fromHandle.isNullOrBlank()) "from:${fromHandle.removePrefix("@")} " else ""
     }
     val initialText = remember(initialQuery, prefix) {
         if (initialQuery.isNotBlank()) initialQuery else prefix
     }
-    var input by remember {
+    var input by rememberSaveable(stateSaver = TextFieldValue.Saver) {
         mutableStateOf(TextFieldValue(text = initialText, selection = TextRange(initialText.length)))
     }
-    var submittedQuery by remember { mutableStateOf(initialQuery.trim()) }
-    var activeTab by remember { mutableStateOf(SearchTab.TOP) }
+    var submittedQuery by rememberSaveable { mutableStateOf(initialQuery.trim()) }
+    var activeTabName by rememberSaveable { mutableStateOf(SearchTab.TOP.name) }
+    val activeTab = SearchTab.entries.firstOrNull { it.name == activeTabName } ?: SearchTab.TOP
+    var hasAutoFocused by rememberSaveable { mutableStateOf(false) }
+    var hasInitializedRouteQuery by rememberSaveable { mutableStateOf(false) }
 
-    var suggestions by remember { mutableStateOf(UniversalSearchSuggestions()) }
-    var suggestionsQuery by remember { mutableStateOf("") }
-    var peopleHeader by remember { mutableStateOf<List<XUser>>(emptyList()) }
-    var users by remember { mutableStateOf<List<XUser>>(emptyList()) }
+    val cachedSide = remember(submittedQuery) {
+        if (submittedQuery.isBlank()) null else app.screenState.getSearch(submittedQuery)
+    }
+    var suggestions by remember { mutableStateOf(cachedSide?.suggestions ?: UniversalSearchSuggestions()) }
+    var suggestionsQuery by remember { mutableStateOf(cachedSide?.suggestionsQuery.orEmpty()) }
+    var peopleHeader by remember(submittedQuery) { mutableStateOf(cachedSide?.peopleHeader.orEmpty()) }
+    var users by remember(submittedQuery) { mutableStateOf(cachedSide?.peopleUsers.orEmpty()) }
     var loading by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<Throwable?>(null) }
 
     val searchController = remember(submittedQuery, activeTab) {
         if (submittedQuery.isBlank() || activeTab == SearchTab.PEOPLE) null
-        else FeedController(app) { cursor ->
-            app.repository.searchTweets(submittedQuery, activeTab, cursor).getOrThrow()
+        else app.feed.searchFeed(submittedQuery, activeTab)
+    }
+
+    fun loadPeopleTab(clean: String, force: Boolean = false) {
+        val existing = app.screenState.getSearch(clean)?.peopleUsers.orEmpty()
+        if (!force && existing.isNotEmpty()) {
+            users = existing
+            loading = false
+            error = null
+            return
+        }
+        scope.launch {
+            loading = users.isEmpty()
+            error = null
+            runCatching { app.repository.searchPeople(clean) }
+                .onSuccess { fresh ->
+                    users = fresh
+                    app.screenState.updateSearch(clean) { it.copy(peopleUsers = fresh) }
+                }
+                .onFailure { if (users.isEmpty()) error = it }
+            loading = false
         }
     }
 
-    fun executeSearch(q: String, tab: SearchTab = activeTab) {
+    fun loadTopPeopleHeader(clean: String) {
+        val cached = app.screenState.getSearch(clean)?.peopleHeader.orEmpty()
+        if (cached.isNotEmpty()) {
+            peopleHeader = cached
+            return
+        }
+        if (suggestionsQuery.equals(clean, ignoreCase = true) && suggestions.users.isNotEmpty()) {
+            val top3 = suggestions.users.take(3)
+            peopleHeader = top3
+            app.screenState.updateSearch(clean) { it.copy(peopleHeader = top3) }
+            return
+        }
+        peopleHeader = emptyList()
+        scope.launch {
+            val fastUsers = runCatching { app.repository.searchTypeahead(clean).users.take(3) }
+                .getOrDefault(emptyList())
+            if (submittedQuery.equals(clean, ignoreCase = true)) {
+                peopleHeader = fastUsers
+                if (fastUsers.isNotEmpty()) {
+                    app.screenState.updateSearch(clean) { it.copy(peopleHeader = fastUsers) }
+                }
+            }
+        }
+    }
+
+    fun executeSearch(q: String, tab: SearchTab = activeTab, forcePeople: Boolean = false) {
         val clean = q.trim()
         if (clean.isEmpty()) return
         focusManager.clearFocus()
         keyboard?.hide()
         submittedQuery = clean
-        activeTab = tab
+        activeTabName = tab.name
         if (tab == SearchTab.PEOPLE) {
-            scope.launch {
-                loading = true
-                error = null
-                runCatching { app.repository.searchPeople(clean) }
-                    .onSuccess { users = it }
-                    .onFailure { error = it }
-                loading = false
-            }
+            loadPeopleTab(clean, force = forcePeople)
         } else if (tab == SearchTab.TOP) {
-            // Reuse already-fetched typeahead accounts immediately (zero extra GraphQL contention).
-            if (suggestionsQuery.equals(clean, ignoreCase = true) && suggestions.users.isNotEmpty()) {
-                peopleHeader = suggestions.users.take(3)
-            } else {
-                peopleHeader = emptyList()
-                scope.launch {
-                    val fastUsers = runCatching { app.repository.searchTypeahead(clean).users.take(3) }
-                        .getOrDefault(emptyList())
-                    if (submittedQuery.equals(clean, ignoreCase = true)) {
-                        peopleHeader = fastUsers
-                    }
-                }
-            }
+            loadTopPeopleHeader(clean)
         } else {
             peopleHeader = emptyList()
         }
     }
 
-    // Auto-focus & pop keyboard on one tap when opening Search without a prefilled query (Explore / Home / Profile).
+    // Auto-focus & pop keyboard ONLY on fresh entry when opening empty Search (never when returning via Back).
     LaunchedEffect(Unit) {
-        if (initialQuery.isBlank()) {
+        if (initialQuery.isBlank() && submittedQuery.isBlank() && !hasAutoFocused) {
+            hasAutoFocused = true
             delay(120L)
             runCatching {
                 focusRequester.requestFocus()
@@ -162,11 +199,25 @@ fun SearchScreen(initialQuery: String = "", fromHandle: String? = null) {
             .onSuccess {
                 suggestions = it
                 suggestionsQuery = q
+                app.screenState.updateSearch(q) { prev ->
+                    prev.copy(suggestions = it, suggestionsQuery = q)
+                }
             }
     }
 
+    // Only auto-execute route initialQuery once so returning via Back preserves the user's chosen tab.
     LaunchedEffect(initialQuery) {
-        if (initialQuery.isNotBlank()) executeSearch(initialQuery, SearchTab.TOP)
+        if (initialQuery.isNotBlank() && !hasInitializedRouteQuery) {
+            hasInitializedRouteQuery = true
+            executeSearch(initialQuery, activeTab)
+        } else if (submittedQuery.isNotBlank()) {
+            // Hydrate People/Top side data cleanly after background process recreation.
+            if (activeTab == SearchTab.PEOPLE && users.isEmpty()) {
+                loadPeopleTab(submittedQuery)
+            } else if (activeTab == SearchTab.TOP && peopleHeader.isEmpty()) {
+                loadTopPeopleHeader(submittedQuery)
+            }
+        }
     }
 
     Scaffold(
@@ -249,7 +300,9 @@ fun SearchScreen(initialQuery: String = "", fromHandle: String? = null) {
     ) { pad ->
         when {
             submittedQuery.isBlank() -> {
+                val suggestionsListState = rememberPersistentLazyListState("search:$instanceId:suggestions")
                 LazyColumn(
+                    state = suggestionsListState,
                     contentPadding = PaddingValues(12.dp),
                     verticalArrangement = Arrangement.spacedBy(4.dp),
                     modifier = Modifier.fillMaxSize().padding(pad),
@@ -323,7 +376,11 @@ fun SearchScreen(initialQuery: String = "", fromHandle: String? = null) {
                 CircularProgressIndicator()
             }
 
-            error != null && activeTab == SearchTab.PEOPLE -> ErrorView(error, Modifier.padding(pad), onRetry = { executeSearch(submittedQuery, activeTab) })
+            error != null && activeTab == SearchTab.PEOPLE -> ErrorView(
+                error,
+                Modifier.padding(pad),
+                onRetry = { executeSearch(submittedQuery, activeTab, forcePeople = true) },
+            )
 
             activeTab == SearchTab.PEOPLE -> {
                 if (users.isEmpty()) {
@@ -331,7 +388,14 @@ fun SearchScreen(initialQuery: String = "", fromHandle: String? = null) {
                         Text("No matching accounts found.", color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 } else {
+                    val peopleListState = key(submittedQuery) {
+                        rememberPersistentLazyListState(
+                            key = "search:$instanceId:${submittedQuery.lowercase()}:PEOPLE",
+                            itemCount = users.size,
+                        )
+                    }
                     LazyColumn(
+                        state = peopleListState,
                         contentPadding = PaddingValues(12.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                         modifier = Modifier.fillMaxSize().padding(pad),
@@ -344,8 +408,16 @@ fun SearchScreen(initialQuery: String = "", fromHandle: String? = null) {
             }
 
             searchController != null -> {
+                val searchFeedState by searchController.state.collectAsStateWithLifecycle()
+                val searchListState = key(submittedQuery, activeTab) {
+                    rememberPersistentLazyListState(
+                        key = "search:$instanceId:${submittedQuery.lowercase()}:${activeTab.name}",
+                        itemCount = searchFeedState.tweets.size,
+                    )
+                }
                 TweetListView(
                     controller = searchController,
+                    listState = searchListState,
                     modifier = Modifier.padding(pad),
                     emptyMessage = "No posts found for \"$submittedQuery\".",
                     header = if (activeTab == SearchTab.TOP && peopleHeader.isNotEmpty()) {

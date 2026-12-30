@@ -87,7 +87,10 @@ import com.bennybar.luli_for_reddit.model.CommunitiesHubData
 import com.bennybar.luli_for_reddit.model.XCommunity
 import com.bennybar.luli_for_reddit.model.XList
 import com.bennybar.luli_for_reddit.nav.LocalNavigator
+import androidx.compose.runtime.key
+import androidx.compose.runtime.saveable.rememberSaveable
 import com.bennybar.luli_for_reddit.ui.ErrorView
+import com.bennybar.luli_for_reddit.ui.rememberPersistentLazyListState
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 
@@ -97,8 +100,9 @@ fun ListsScreen() {
     val nav = LocalNavigator.current
     val settings by app.settings.state.collectAsStateWithLifecycle()
     val scope = rememberCoroutineScope()
-    var lists by remember { mutableStateOf<List<XList>>(emptyList()) }
-    var loading by remember { mutableStateOf(true) }
+    val initialLists = remember { app.screenState.getLists() }
+    var lists by remember { mutableStateOf(initialLists.first) }
+    var loading by remember { mutableStateOf(initialLists.first.isEmpty()) }
     var refreshing by remember { mutableStateOf(false) }
     var backgroundSyncing by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<Throwable?>(null) }
@@ -116,7 +120,10 @@ fun ListsScreen() {
             error = null
             runCatching { app.repository.myLists(forceRefresh = isRefresh) }
                 .onSuccess { fresh ->
-                    if (fresh.isNotEmpty() || lists.isEmpty()) lists = fresh
+                    if (fresh.isNotEmpty() || lists.isEmpty()) {
+                        lists = fresh
+                        app.screenState.putLists(fresh)
+                    }
                 }
                 .onFailure { if (lists.isEmpty()) error = it }
             loading = false
@@ -126,15 +133,23 @@ fun ListsScreen() {
     }
 
     LaunchedEffect(Unit) {
-        val cached = runCatching { app.repository.readCachedLists() }.getOrNull().orEmpty()
-        if (cached.isNotEmpty()) {
-            lists = cached
+        val (memLists, fetchedAt) = app.screenState.getLists()
+        if (memLists.isNotEmpty()) {
+            lists = memLists
             loading = false
+            if (System.currentTimeMillis() - fetchedAt < 120_000L) return@LaunchedEffect
+        } else {
+            val cached = runCatching { app.repository.readCachedLists() }.getOrNull().orEmpty()
+            if (cached.isNotEmpty()) {
+                lists = cached
+                app.screenState.putLists(cached, nowMs = 0L)
+                loading = false
+            }
         }
         load()
     }
 
-    val listState = rememberLazyListState()
+    val listState = rememberPersistentLazyListState("lists", itemCount = lists.size)
     val collapsing = rememberPageHeader(listState)
 
     Scaffold(
@@ -344,10 +359,11 @@ private fun XListCard(
 @Composable
 fun ListFeedScreen(listId: String, listName: String) {
     val controller = remember(listId) { app.feed.listFeed(listId) }
+    val feedState by controller.state.collectAsStateWithLifecycle()
     val settings by app.settings.state.collectAsStateWithLifecycle()
     val pinned = listId in settings.pinnedListIds
     val nav = LocalNavigator.current
-    val listState = rememberLazyListState()
+    val listState = rememberPersistentLazyListState("list:$listId", itemCount = feedState.tweets.size)
     val collapsing = rememberPageHeader(listState)
 
     Scaffold(
@@ -392,14 +408,17 @@ fun CommunitiesScreen() {
     val context = LocalContext.current
     val decodeWidth = feedDecodeWidth()
 
-    var hub by remember { mutableStateOf(CommunitiesHubData()) }
-    var loading by remember { mutableStateOf(true) }
+    val initialHub = remember { app.screenState.getCommunitiesHub() }
+    var hub by remember { mutableStateOf(initialHub.first) }
+    var loading by remember { mutableStateOf(initialHub.first.isEmpty) }
     var refreshing by remember { mutableStateOf(false) }
     var backgroundSyncing by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<Throwable?>(null) }
     // 0 = Discover Communities, 1 = Discover Posts Feed
-    var activeSection by remember { mutableIntStateOf(0) }
-    val membershipOverrides = remember { mutableStateMapOf<String, Boolean>() }
+    var activeSection by rememberSaveable { mutableIntStateOf(0) }
+    val membershipOverrides = remember {
+        mutableStateMapOf<String, Boolean>().apply { putAll(app.screenState.getCommunityMemberships()) }
+    }
 
     fun load(isRefresh: Boolean = false) {
         scope.launch {
@@ -415,7 +434,8 @@ fun CommunitiesScreen() {
                 .onSuccess { data ->
                     if (!data.isEmpty || hub.isEmpty) {
                         hub = data
-                        if (data.discovered.isEmpty() && data.feedTweets.isNotEmpty()) {
+                        app.screenState.putCommunitiesHub(data)
+                        if (activeSection == 0 && data.discovered.isEmpty() && data.feedTweets.isNotEmpty()) {
                             activeSection = 1
                         }
                     }
@@ -428,18 +448,34 @@ fun CommunitiesScreen() {
     }
 
     LaunchedEffect(Unit) {
-        val cached = runCatching { app.repository.readCachedCommunitiesHub() }.getOrNull()
-        if (cached != null && !cached.isEmpty) {
-            hub = cached
-            if (cached.discovered.isEmpty() && cached.feedTweets.isNotEmpty()) {
+        val (memHub, fetchedAt) = app.screenState.getCommunitiesHub()
+        if (!memHub.isEmpty) {
+            hub = memHub
+            if (activeSection == 0 && memHub.discovered.isEmpty() && memHub.feedTweets.isNotEmpty()) {
                 activeSection = 1
             }
             loading = false
+            if (System.currentTimeMillis() - fetchedAt < 120_000L) return@LaunchedEffect
+        } else {
+            val cached = runCatching { app.repository.readCachedCommunitiesHub() }.getOrNull()
+            if (cached != null && !cached.isEmpty) {
+                hub = cached
+                app.screenState.putCommunitiesHub(cached, nowMs = 0L)
+                if (activeSection == 0 && cached.discovered.isEmpty() && cached.feedTweets.isNotEmpty()) {
+                    activeSection = 1
+                }
+                loading = false
+            }
         }
         load()
     }
 
-    val listState = rememberLazyListState()
+    val listState = key(activeSection) {
+        rememberPersistentLazyListState(
+            key = "communities:$activeSection",
+            itemCount = if (hub.isEmpty && loading) 0 else (hub.discovered.size + hub.feedTweets.size + 1),
+        )
+    }
     val collapsing = rememberPageHeader(listState)
     val cs = MaterialTheme.colorScheme
     val borderAlpha = if (cs.surface.luminance() < 0.5f) 0.24f else 0.14f
@@ -962,7 +998,8 @@ fun CommunityFeedScreen(communityId: String, communityName: String) {
             }
     }
 
-    val listState = rememberLazyListState()
+    val feedState by controller.state.collectAsStateWithLifecycle()
+    val listState = rememberPersistentLazyListState("community:$communityId", itemCount = feedState.tweets.size)
     val collapsing = rememberPageHeader(listState)
 
     Scaffold(

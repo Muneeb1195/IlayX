@@ -313,10 +313,9 @@ fun TweetListView(
                 modifier = Modifier.fillMaxSize(),
             ) {
                 when {
-                    state.loading && state.tweets.isEmpty() -> {
+                    (state.loading || !state.hasLoaded) && state.tweets.isEmpty() -> {
                         val shimmerProgress = rememberShimmerProgress()
                         LazyColumn(
-                            state = listState,
                             contentPadding = contentPadding,
                             verticalArrangement = Arrangement.spacedBy(10.dp),
                             modifier = Modifier.fillMaxSize(),
@@ -335,7 +334,6 @@ fun TweetListView(
                         val err = state.error
                         if (header != null) {
                             LazyColumn(
-                                state = listState,
                                 contentPadding = listPadding,
                                 modifier = Modifier.fillMaxSize(),
                             ) {
@@ -377,7 +375,6 @@ fun TweetListView(
 
                     state.tweets.isEmpty() && state.hasLoaded || (visibleTweets.isEmpty() && state.hasLoaded && state.error == null) -> {
                         LazyColumn(
-                            state = listState,
                             contentPadding = listPadding,
                             modifier = Modifier.fillMaxSize(),
                         ) {

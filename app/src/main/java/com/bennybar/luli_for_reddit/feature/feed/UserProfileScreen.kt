@@ -36,18 +36,20 @@ import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.PrimaryScrollableTabRow
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.ScrollableTabRow
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Tab
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -79,6 +81,7 @@ import com.bennybar.luli_for_reddit.model.XUser
 import com.bennybar.luli_for_reddit.nav.LocalNavigator
 import com.bennybar.luli_for_reddit.nav.Route
 import com.bennybar.luli_for_reddit.ui.ErrorView
+import com.bennybar.luli_for_reddit.ui.rememberPersistentLazyListState
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -118,11 +121,12 @@ fun UserProfileScreen(handle: String) {
     val settings by app.settings.state.collectAsStateWithLifecycle()
     val isFavorite = cleanHandle.lowercase() in favorites.map { it.handle.lowercase() }
 
-    var user by remember(cleanHandle) { mutableStateOf<XUser?>(null) }
-    var loading by remember(cleanHandle) { mutableStateOf(true) }
+    val initialSnap = remember(cleanHandle) { app.screenState.getProfile(cleanHandle) }
+    var user by remember(cleanHandle) { mutableStateOf(initialSnap?.user) }
+    var loading by remember(cleanHandle) { mutableStateOf(initialSnap == null) }
     var error by remember(cleanHandle) { mutableStateOf<Throwable?>(null) }
-    var following by remember(cleanHandle) { mutableStateOf(false) }
-    var activeTabIndex by remember(cleanHandle) { mutableIntStateOf(0) }
+    var following by remember(cleanHandle) { mutableStateOf(initialSnap?.following ?: false) }
+    var activeTabIndex by rememberSaveable(cleanHandle) { mutableIntStateOf(0) }
     var menuOpen by remember { mutableStateOf(false) }
     var listsSheetOpen by remember { mutableStateOf(false) }
 
@@ -134,6 +138,7 @@ fun UserProfileScreen(handle: String) {
                 .onSuccess { u ->
                     user = u
                     following = u.isFollowing
+                    app.screenState.putProfile(cleanHandle, u, u.isFollowing)
                     app.recentProfiles.recordVisit(u)
                 }
                 .onFailure { if (user == null) error = it }
@@ -142,11 +147,20 @@ fun UserProfileScreen(handle: String) {
     }
 
     LaunchedEffect(cleanHandle) {
-        val cached = runCatching { app.repository.readCachedUserProfile(cleanHandle) }.getOrNull()
-        if (cached != null) {
-            user = cached
-            following = cached.isFollowing
+        val warm = app.screenState.getProfile(cleanHandle)
+        if (warm != null) {
+            user = warm.user
+            following = warm.following
             loading = false
+            if (System.currentTimeMillis() - warm.fetchedAtMs < 90_000L) return@LaunchedEffect
+        } else {
+            val cached = runCatching { app.repository.readCachedUserProfile(cleanHandle) }.getOrNull()
+            if (cached != null) {
+                user = cached
+                following = cached.isFollowing
+                app.screenState.putProfile(cleanHandle, cached, cached.isFollowing, nowMs = 0L)
+                loading = false
+            }
         }
         loadProfile()
     }
@@ -268,8 +282,13 @@ fun UserProfileScreen(handle: String) {
             user != null && feedController != null -> {
                 val profile = user!!
                 val myId = app.session.session?.userId.orEmpty()
-                val tabListStates = remember(profile.id) { mutableMapOf<ProfileTab, androidx.compose.foundation.lazy.LazyListState>() }
-                val profileListState = tabListStates.getOrPut(activeTab) { androidx.compose.foundation.lazy.LazyListState() }
+                val feedState by feedController.state.collectAsStateWithLifecycle()
+                val profileListState = key(profile.id, activeTab) {
+                    rememberPersistentLazyListState(
+                        key = "profile:${cleanHandle.lowercase()}:${activeTab.name}",
+                        itemCount = feedState.tweets.size,
+                    )
+                }
                 TweetListView(
                     controller = feedController,
                     listState = profileListState,
@@ -286,10 +305,12 @@ fun UserProfileScreen(handle: String) {
                                 onToggleFollow = {
                                     val next = !following
                                     following = next
+                                    app.screenState.updateProfileFollowing(cleanHandle, next)
                                     scope.launch {
                                         runCatching { app.repository.setFollow(profile.id, next).getOrThrow() }
                                             .onFailure {
                                                 following = !next
+                                                app.screenState.updateProfileFollowing(cleanHandle, !next)
                                                 nav.showActionError(if (next) "follow" else "unfollow", it)
                                             }
                                     }
@@ -301,7 +322,7 @@ fun UserProfileScreen(handle: String) {
                                 onOpenAvatar = { url -> nav.openPicture(url, profile.displayName) },
                             )
                             Spacer(Modifier.height(8.dp))
-                            ScrollableTabRow(
+                            PrimaryScrollableTabRow(
                                 selectedTabIndex = safeTabIdx,
                                 edgePadding = 4.dp,
                                 divider = {},

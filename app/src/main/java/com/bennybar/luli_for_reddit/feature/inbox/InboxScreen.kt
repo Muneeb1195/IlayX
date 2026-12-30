@@ -64,7 +64,9 @@ import com.bennybar.luli_for_reddit.model.DmConversation
 import com.bennybar.luli_for_reddit.model.NotificationType
 import com.bennybar.luli_for_reddit.model.XNotification
 import com.bennybar.luli_for_reddit.nav.LocalNavigator
+import androidx.compose.runtime.key
 import com.bennybar.luli_for_reddit.ui.ErrorView
+import com.bennybar.luli_for_reddit.ui.rememberPersistentLazyListState
 import com.bennybar.luli_for_reddit.ui.theme.LocalActionColors
 import kotlinx.coroutines.launch
 
@@ -90,14 +92,28 @@ fun InboxScreen(
     val loadingMore by app.inbox.loadingMore.collectAsStateWithLifecycle()
     val error by app.inbox.error.collectAsStateWithLifecycle()
 
+    val currentTabCount = when (activeTab) {
+        1 -> mentionItems.size
+        2 -> verifiedItems.size
+        3 -> dmConversations.size
+        else -> allItems.size
+    }
+
     LaunchedEffect(activeTab) {
-        app.inbox.refresh(activeTab)
+        if (currentTabCount == 0) {
+            app.inbox.refresh(activeTab)
+        }
         if (activeTab == 0) app.inbox.clearBadge()
     }
 
-    val listState = rememberLazyListState()
+    val listState = key(activeTab) {
+        rememberPersistentLazyListState(
+            key = "inbox:$pushed:$activeTab",
+            itemCount = currentTabCount,
+        )
+    }
     val scrollToTop = LocalScrollToTop.current
-    LaunchedEffect(scrollToTop, pushed) {
+    LaunchedEffect(scrollToTop, pushed, listState) {
         if (!pushed) {
             scrollToTop?.collect { tab ->
                 if (tab == 2) listState.animateScrollToItem(0)

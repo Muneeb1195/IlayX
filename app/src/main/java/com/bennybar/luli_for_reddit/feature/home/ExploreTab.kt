@@ -61,6 +61,7 @@ import com.bennybar.luli_for_reddit.nav.LocalNavigator
 import com.bennybar.luli_for_reddit.nav.Route
 import com.bennybar.luli_for_reddit.settings.ExploreSection
 import com.bennybar.luli_for_reddit.ui.ErrorView
+import com.bennybar.luli_for_reddit.ui.rememberPersistentLazyListState
 import kotlinx.coroutines.launch
 
 /** Explore tab: Search bar, live X Trends, X Lists & Communities, and Favorite/Recent profiles. */
@@ -74,8 +75,9 @@ fun ExploreTab(bottomBarSpace: Dp) {
     val recents by app.recentProfiles.recents.collectAsStateWithLifecycle()
     val scrollToTop = LocalScrollToTop.current
 
-    var trends by remember { mutableStateOf<List<TrendItem>>(emptyList()) }
-    var loading by remember { mutableStateOf(true) }
+    val initialTrends = remember { app.screenState.getTrends() }
+    var trends by remember { mutableStateOf(initialTrends.first) }
+    var loading by remember { mutableStateOf(initialTrends.first.isEmpty()) }
     var refreshing by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<Throwable?>(null) }
 
@@ -85,7 +87,10 @@ fun ExploreTab(bottomBarSpace: Dp) {
             error = null
             runCatching { app.repository.exploreTrends(forceRefresh = isRefresh) }
                 .onSuccess { fresh ->
-                    if (fresh.isNotEmpty() || trends.isEmpty()) trends = fresh
+                    if (fresh.isNotEmpty() || trends.isEmpty()) {
+                        trends = fresh
+                        app.screenState.putTrends(fresh)
+                    }
                 }
                 .onFailure { if (trends.isEmpty()) error = it }
             loading = false
@@ -93,16 +98,27 @@ fun ExploreTab(bottomBarSpace: Dp) {
         }
     }
 
-    val listState = rememberLazyListState()
+    val listState = rememberPersistentLazyListState(
+        key = "explore",
+        itemCount = if (trends.isEmpty() && loading) 0 else trends.size + 1,
+    )
     val collapsing = rememberCollapsingTitle {
         listState.firstVisibleItemIndex == 0 && listState.firstVisibleItemScrollOffset == 0
     }
 
     LaunchedEffect(Unit) {
-        val cached = runCatching { app.repository.readCachedTrends() }.getOrNull().orEmpty()
-        if (cached.isNotEmpty()) {
-            trends = cached
+        val (memTrends, fetchedAt) = app.screenState.getTrends()
+        if (memTrends.isNotEmpty()) {
+            trends = memTrends
             loading = false
+            if (System.currentTimeMillis() - fetchedAt < 120_000L) return@LaunchedEffect
+        } else {
+            val cached = runCatching { app.repository.readCachedTrends() }.getOrNull().orEmpty()
+            if (cached.isNotEmpty()) {
+                trends = cached
+                app.screenState.putTrends(cached)
+                loading = false
+            }
         }
         load()
     }

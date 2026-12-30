@@ -2,6 +2,7 @@ package com.bennybar.luli_for_reddit.feature.feed
 
 import com.bennybar.luli_for_reddit.AppContainer
 import com.bennybar.luli_for_reddit.core.net.XApiException
+import com.bennybar.luli_for_reddit.model.SearchTab
 import com.bennybar.luli_for_reddit.model.TimelinePage
 import com.bennybar.luli_for_reddit.model.Tweet
 import com.bennybar.luli_for_reddit.state.UserScoped
@@ -222,6 +223,9 @@ class FeedModule(private val app: AppContainer) : UserScoped {
     val openTab = MutableStateFlow(0)
 
     private val controllers = HashMap<String, FeedController>()
+    private val searchControllers = object : LinkedHashMap<String, FeedController>(16, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, FeedController>?): Boolean = size > 16
+    }
 
     fun forYou(): FeedController = controllers.getOrPut("for_you") {
         FeedController.withForceRefresh(
@@ -271,6 +275,19 @@ class FeedModule(private val app: AppContainer) : UserScoped {
         app.repository.communityTimeline(communityId, cursor = cursor, forceRefresh = force)
     }
 
+    /** Bounded LRU search feed cache so opening a search result and pressing Back restores loaded tweets & cursor. */
+    fun searchFeed(query: String, tab: SearchTab): FeedController {
+        val clean = query.trim()
+        val key = "search:${tab.name}:${clean.lowercase()}"
+        return synchronized(searchControllers) {
+            searchControllers.getOrPut(key) {
+                FeedController(app) { cursor ->
+                    app.repository.searchTweets(clean, tab, cursor).getOrThrow()
+                }
+            }
+        }
+    }
+
     fun existingTweets(key: String): List<Tweet> = controllers[key]?.state?.value?.tweets.orEmpty()
 
     fun controller(key: String, fetcher: suspend (String?) -> TimelinePage): FeedController =
@@ -287,5 +304,9 @@ class FeedModule(private val app: AppContainer) : UserScoped {
     override fun onUserChanged(username: String) {
         controllers.values.forEach { it.clear() }
         controllers.clear()
+        synchronized(searchControllers) {
+            searchControllers.values.forEach { it.clear() }
+            searchControllers.clear()
+        }
     }
 }

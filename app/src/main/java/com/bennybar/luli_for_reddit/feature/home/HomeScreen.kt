@@ -89,6 +89,8 @@ import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
@@ -428,7 +430,28 @@ fun HomeScreen() {
     val tabIndex by app.feed.openTab.collectAsStateWithLifecycle()
     val unread by app.inbox.unreadCount.collectAsStateWithLifecycle()
     val scrollToTop = remember { MutableSharedFlow<Int>(extraBufferCapacity = 1) }
-    val tabHistory = remember { mutableStateListOf<Int>() }
+    val saveableStateHolder = rememberSaveableStateHolder()
+
+    var savedTab by rememberSaveable { mutableIntStateOf(tabIndex.coerceIn(0, 3)) }
+    var savedHistoryCsv by rememberSaveable { mutableStateOf("") }
+    val tabHistory = remember {
+        mutableStateListOf<Int>().apply {
+            if (savedHistoryCsv.isNotBlank()) {
+                savedHistoryCsv.split(',').mapNotNull { it.toIntOrNull() }.forEach { add(it) }
+            }
+        }
+    }
+
+    // Restore saved bottom tab after process recreation, and mirror live changes back to saveable state.
+    LaunchedEffect(Unit) {
+        if (app.feed.openTab.value != savedTab) {
+            app.feed.openTab.value = savedTab
+        }
+    }
+    LaunchedEffect(tabIndex) {
+        val clamped = tabIndex.coerceIn(0, 3)
+        if (savedTab != clamped) savedTab = clamped
+    }
 
     val showBottomBar = settings.navStyle != 1 // 0 = bottom bar, 1 = drawer only, 2 = both
     val drawerEnabled = settings.navStyle != 0
@@ -468,7 +491,9 @@ fun HomeScreen() {
                     tabHistory.add(current)
                     while (tabHistory.size > 8) tabHistory.removeAt(0)
                 }
+                savedHistoryCsv = tabHistory.joinToString(",")
             }
+            savedTab = idx
             app.feed.openTab.value = idx
         }
         barVisible = true
@@ -478,6 +503,7 @@ fun HomeScreen() {
     // Back on Explore / Inbox / Profile steps back through tabHistory to Home unless backLeavesApp is enabled.
     BackHandler(enabled = !settings.backLeavesApp && safeTab != 0) {
         val prev = if (tabHistory.isNotEmpty()) tabHistory.removeAt(tabHistory.lastIndex) else 0
+        savedHistoryCsv = tabHistory.joinToString(",")
         selectTab(prev, recordHistory = false)
     }
 
@@ -505,11 +531,13 @@ fun HomeScreen() {
                     },
                     label = "homeTab",
                 ) { current ->
-                    when (current) {
-                        0 -> FrontpageTab(bottomBarSpace = bottomSpace)
-                        1 -> ExploreTab(bottomBarSpace = bottomSpace)
-                        2 -> InboxScreen(pushed = false, bottomBarSpace = bottomSpace)
-                        else -> AccountTab(bottomBarSpace = bottomSpace)
+                    saveableStateHolder.SaveableStateProvider(key = "home_tab_$current") {
+                        when (current) {
+                            0 -> FrontpageTab(bottomBarSpace = bottomSpace)
+                            1 -> ExploreTab(bottomBarSpace = bottomSpace)
+                            2 -> InboxScreen(pushed = false, bottomBarSpace = bottomSpace)
+                            else -> AccountTab(bottomBarSpace = bottomSpace)
+                        }
                     }
                 }
 

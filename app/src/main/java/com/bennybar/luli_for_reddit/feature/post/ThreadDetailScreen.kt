@@ -123,8 +123,11 @@ import com.bennybar.luli_for_reddit.settings.Settings
 import com.bennybar.luli_for_reddit.settings.SwipeAction
 import com.bennybar.luli_for_reddit.settings.ThreadFabPosition
 import com.bennybar.luli_for_reddit.settings.commentsCalm
+import androidx.compose.runtime.key
+import androidx.compose.runtime.saveable.rememberSaveable
 import com.bennybar.luli_for_reddit.ui.ErrorView
 import com.bennybar.luli_for_reddit.ui.Overlays
+import com.bennybar.luli_for_reddit.ui.rememberPersistentLazyListState
 import com.bennybar.luli_for_reddit.ui.theme.LocalActionColors
 import com.bennybar.luli_for_reddit.ui.theme.corner
 import kotlinx.coroutines.launch
@@ -163,27 +166,43 @@ private fun rememberDepthRailColors(): List<Color> {
 fun ThreadDetailScreen(tweetId: String, authorHandle: String = "") {
     val nav = LocalNavigator.current
     val scope = rememberCoroutineScope()
-    val listState = rememberLazyListState()
+    val warmSnap = remember(tweetId) { app.screenState.getThread(tweetId) }
     val cached = remember(tweetId) {
-        NavCache.getTweet(tweetId) ?: app.repository.cachedTweetSnapshot(tweetId)
+        warmSnap?.conversation?.focalTweet
+            ?: NavCache.getTweet(tweetId)
+            ?: app.repository.cachedTweetSnapshot(tweetId)
     }
 
     var thread by remember(tweetId) {
-        mutableStateOf(cached?.let { ThreadConversation(focalTweet = it) })
+        mutableStateOf(warmSnap?.conversation ?: cached?.let { ThreadConversation(focalTweet = it) })
     }
-    var quotes by remember(tweetId) { mutableStateOf<List<Tweet>>(emptyList()) }
-    var activeTab by remember(tweetId) { mutableIntStateOf(0) } // 0 = Replies, 1 = Quotes
-    var replySort by remember(tweetId) { mutableStateOf(ReplySort.RELEVANCE) }
-    var collapsedIds by remember(tweetId) { mutableStateOf<Set<String>>(emptySet()) }
-    var loading by remember(tweetId) { mutableStateOf(true) }
+    var quotes by remember(tweetId) { mutableStateOf(warmSnap?.quotes.orEmpty()) }
+    var activeTab by rememberSaveable(tweetId) { mutableIntStateOf(0) } // 0 = Replies, 1 = Quotes
+    var replySortName by rememberSaveable(tweetId) { mutableStateOf(warmSnap?.sortMode ?: ReplySort.RELEVANCE.name) }
+    val replySort = ReplySort.entries.firstOrNull { it.name == replySortName || it.mode == replySortName } ?: ReplySort.RELEVANCE
+    var collapsedCsv by rememberSaveable(tweetId) { mutableStateOf("") }
+    val collapsedIds = remember(collapsedCsv) {
+        if (collapsedCsv.isBlank()) emptySet() else collapsedCsv.split(',').filter { it.isNotBlank() }.toSet()
+    }
+    fun setCollapsedIds(next: Set<String>) {
+        collapsedCsv = next.joinToString(",")
+    }
+    var loading by remember(tweetId) { mutableStateOf(warmSnap == null && thread == null) }
     var syncingReplies by remember(tweetId) { mutableStateOf(false) }
     var refreshing by remember(tweetId) { mutableStateOf(false) }
     var loadingMore by remember(tweetId) { mutableStateOf(false) }
     var expandingBranchIdx by remember(tweetId) { mutableStateOf<Int?>(null) }
     var error by remember(tweetId) { mutableStateOf<Throwable?>(null) }
 
-    var quickReply by remember(tweetId) { mutableStateOf("") }
+    var quickReply by rememberSaveable(tweetId) { mutableStateOf("") }
     var sendingReply by remember(tweetId) { mutableStateOf(false) }
+
+    val listState = key(tweetId, activeTab) {
+        rememberPersistentLazyListState(
+            key = "thread:$tweetId:$activeTab",
+            itemCount = if (thread == null && loading) 0 else (thread?.replyBranches?.size ?: 0) + 2,
+        )
+    }
 
     // Dwell vs. bounce learning for on-device For You
     val enteredAt = remember(tweetId) { System.currentTimeMillis() }
@@ -212,6 +231,7 @@ fun ThreadDetailScreen(tweetId: String, authorHandle: String = "") {
             runCatching { app.repository.tweetDetail(tweetId, rankingMode = sort.mode, forceRefresh = isRefresh) }
                 .onSuccess { conv ->
                     thread = conv
+                    app.screenState.putThread(tweetId, conv, quotes = quotes, sortMode = sort.mode)
                     conv.focalTweet?.let { app.history.record(it) }
                 }
                 .onFailure { err ->
@@ -228,7 +248,10 @@ fun ThreadDetailScreen(tweetId: String, authorHandle: String = "") {
         if (quotes.isNotEmpty()) return
         scope.launch {
             runCatching { app.repository.searchTweets("quoted_tweet_id:$tweetId", SearchTab.TOP).getOrThrow() }
-                .onSuccess { quotes = it.tweets }
+                .onSuccess {
+                    quotes = it.tweets
+                    app.screenState.putThreadQuotes(tweetId, it.tweets)
+                }
         }
     }
 
@@ -241,10 +264,12 @@ fun ThreadDetailScreen(tweetId: String, authorHandle: String = "") {
                     val current = thread ?: return@onSuccess
                     val existing = current.replyBranches.flatMap { it.tweets }.mapTo(HashSet()) { it.id }
                     val added = more.replyBranches.filter { br -> br.tweets.any { it.id !in existing } }
-                    thread = current.copy(
+                    val updated = current.copy(
                         replyBranches = current.replyBranches + added,
                         bottomCursor = more.bottomCursor,
                     )
+                    thread = updated
+                    app.screenState.putThread(tweetId, updated, quotes = quotes, sortMode = replySort.mode)
                 }
             loadingMore = false
         }
@@ -257,9 +282,11 @@ fun ThreadDetailScreen(tweetId: String, authorHandle: String = "") {
             runCatching { app.repository.tweetDetail(tweetId, cursor = cursor, rankingMode = replySort.mode) }
                 .onSuccess { more ->
                     val current = thread ?: return@onSuccess
-                    thread = current.copy(
+                    val updated = current.copy(
                         replyBranches = ReplyTree.spliceMoreReplies(current.replyBranches, branchIndex, more.replyBranches),
                     )
+                    thread = updated
+                    app.screenState.putThread(tweetId, updated, quotes = quotes, sortMode = replySort.mode)
                 }
                 .onFailure { nav.showActionError("load more replies", it) }
             expandingBranchIdx = null
@@ -267,10 +294,21 @@ fun ThreadDetailScreen(tweetId: String, authorHandle: String = "") {
     }
 
     LaunchedEffect(tweetId) {
-        val diskThread = runCatching { app.repository.readCachedThread(tweetId, replySort.mode) }.getOrNull()
-        if (diskThread != null) {
-            thread = diskThread
+        val snap = app.screenState.getThread(tweetId)
+        if (snap != null && snap.sortMode == replySort.mode) {
+            thread = snap.conversation
+            if (snap.quotes.isNotEmpty()) quotes = snap.quotes
             loading = false
+            if (System.currentTimeMillis() - snap.fetchedAtMs < 90_000L && snap.conversation.replyBranches.isNotEmpty()) {
+                return@LaunchedEffect
+            }
+        } else {
+            val diskThread = runCatching { app.repository.readCachedThread(tweetId, replySort.mode) }.getOrNull()
+            if (diskThread != null) {
+                thread = diskThread
+                app.screenState.putThread(tweetId, diskThread, sortMode = replySort.mode, nowMs = 0L)
+                loading = false
+            }
         }
         load()
     }
@@ -305,7 +343,7 @@ fun ThreadDetailScreen(tweetId: String, authorHandle: String = "") {
     LaunchedEffect(thread?.replyBranches) {
         if (settings.collapseTopLevel && collapsedIds.isEmpty()) {
             val topIds = thread?.replyBranches.orEmpty().mapNotNull { it.tweets.firstOrNull()?.id }.toSet()
-            if (topIds.isNotEmpty()) collapsedIds = topIds
+            if (topIds.isNotEmpty()) setCollapsedIds(topIds)
         }
     }
     LaunchedEffect(settings.volumeKeyNavigation) {
@@ -518,7 +556,7 @@ fun ThreadDetailScreen(tweetId: String, authorHandle: String = "") {
                                                 selected = replySort == sort,
                                                 onClick = {
                                                     if (replySort != sort) {
-                                                        replySort = sort
+                                                        replySortName = sort.name
                                                         load(isRefresh = true, sort = sort)
                                                     }
                                                 },
@@ -566,8 +604,10 @@ fun ThreadDetailScreen(tweetId: String, authorHandle: String = "") {
                                         isExpanding = expandingBranchIdx == node.branchIndex,
                                         onToggleCollapse = {
                                             Haptics.selection(view)
-                                            collapsedIds = if (node.tweet.id in collapsedIds) collapsedIds - node.tweet.id
-                                            else collapsedIds + node.tweet.id
+                                            setCollapsedIds(
+                                                if (node.tweet.id in collapsedIds) collapsedIds - node.tweet.id
+                                                else collapsedIds + node.tweet.id,
+                                            )
                                         },
                                         onShowMore = { cursor -> expandBranch(node.branchIndex, cursor) },
                                     )

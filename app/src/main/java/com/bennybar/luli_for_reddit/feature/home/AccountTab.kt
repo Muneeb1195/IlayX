@@ -62,6 +62,7 @@ import com.bennybar.luli_for_reddit.feature.feed.rememberCollapsingTitle
 import com.bennybar.luli_for_reddit.model.XUser
 import com.bennybar.luli_for_reddit.nav.LocalNavigator
 import com.bennybar.luli_for_reddit.nav.Route
+import com.bennybar.luli_for_reddit.ui.rememberPersistentLazyListState
 import kotlinx.coroutines.launch
 
 /** Profile & Account Hub tab: signed-in X account, multi-account switcher, and quick tools. */
@@ -73,7 +74,7 @@ fun AccountTab(bottomBarSpace: Dp) {
     val accountsTick by app.session.accountsVersion.collectAsStateWithLifecycle()
     val accounts = remember(accountsTick) { app.session.savedAccounts() }
     val loggedIn = (sessionState as? SessionState.LoggedIn)?.session
-    val listState = rememberLazyListState()
+    val listState = rememberPersistentLazyListState("account")
     val collapsing = rememberCollapsingTitle {
         listState.firstVisibleItemIndex == 0 && listState.firstVisibleItemScrollOffset == 0
     }

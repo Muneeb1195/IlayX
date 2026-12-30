@@ -61,8 +61,10 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.key
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import com.bennybar.luli_for_reddit.ui.rememberPersistentLazyListState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.nestedscroll.nestedScroll
@@ -135,8 +137,13 @@ fun FrontpageTab(bottomBarSpace: Dp) {
             is HomeFeedChoice.PinnedCommunity -> app.feed.communityFeed(active.id)
         }
     }
-    val listStates = remember { mutableMapOf<String, LazyListState>() }
-    val listState = listStates.getOrPut(active.feedKey) { LazyListState() }
+    val feedState by controller.state.collectAsStateWithLifecycle()
+    val listState = key(active.feedKey) {
+        rememberPersistentLazyListState(
+            key = "home:${active.feedKey}",
+            itemCount = feedState.tweets.size,
+        )
+    }
     val activeListState by rememberUpdatedState(listState)
     val collapsing = rememberCollapsingTitle {
         activeListState.firstVisibleItemIndex == 0 && activeListState.firstVisibleItemScrollOffset == 0
