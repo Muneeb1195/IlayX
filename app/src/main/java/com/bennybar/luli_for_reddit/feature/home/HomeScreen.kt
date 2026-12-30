@@ -542,40 +542,42 @@ fun HomeScreen() {
     ) {
         CompositionLocalProvider(LocalScrollToTop provides scrollToTop) {
             Box(Modifier.fillMaxSize().nestedScroll(barScrollConnection)) {
-                for (tabId in 0..3) {
-                    if (tabId !in mountedTabs) continue
-                    val isSelected = tabId == safeTab
-                    val tabAlpha by animateFloatAsState(
-                        targetValue = if (isSelected) 1f else 0f,
-                        animationSpec = tween(durationMillis = if (isSelected) 150 else 100),
-                        label = "homeTabAlpha_$tabId",
-                    )
-                    val isVisibleInLayout = isSelected || tabAlpha > 0.01f
-                    Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .zIndex(if (isSelected) 1f else 0f)
-                            .layout { measurable, constraints ->
-                                if (!isVisibleInLayout) {
-                                    // Keep tab warmly composed with zero draw/touch/accessibility footprint.
-                                    layout(0, 0) {}
-                                } else {
-                                    val placeable = measurable.measure(constraints)
-                                    layout(placeable.width, placeable.height) {
-                                        placeable.placeRelative(0, 0)
+                Box(Modifier.fillMaxSize()) {
+                    for (tabId in 0..3) {
+                        if (tabId !in mountedTabs) continue
+                        val isSelected = tabId == safeTab
+                        val tabAlpha by animateFloatAsState(
+                            targetValue = if (isSelected) 1f else 0f,
+                            animationSpec = tween(durationMillis = if (isSelected) 150 else 100),
+                            label = "homeTabAlpha_$tabId",
+                        )
+                        val isVisibleInLayout = isSelected || tabAlpha > 0.01f
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .zIndex(if (isSelected) 1f else 0f)
+                                .layout { measurable, constraints ->
+                                    if (!isVisibleInLayout) {
+                                        // Keep tab warmly composed with zero draw/touch/accessibility footprint.
+                                        layout(0, 0) {}
+                                    } else {
+                                        val placeable = measurable.measure(constraints)
+                                        layout(placeable.width, placeable.height) {
+                                            placeable.placeRelative(0, 0)
+                                        }
                                     }
                                 }
-                            }
-                            .graphicsLayer { alpha = tabAlpha }
-                            .background(MaterialTheme.colorScheme.surface),
-                    ) {
-                        CompositionLocalProvider(LocalTabActive provides isSelected) {
-                            saveableStateHolder.SaveableStateProvider(key = "home_tab_$tabId") {
-                                when (tabId) {
-                                    0 -> FrontpageTab(bottomBarSpace = bottomSpace)
-                                    1 -> ExploreTab(bottomBarSpace = bottomSpace)
-                                    2 -> InboxScreen(pushed = false, bottomBarSpace = bottomSpace)
-                                    else -> AccountTab(bottomBarSpace = bottomSpace)
+                                .graphicsLayer { alpha = tabAlpha }
+                                .background(MaterialTheme.colorScheme.surface),
+                        ) {
+                            CompositionLocalProvider(LocalTabActive provides isSelected) {
+                                saveableStateHolder.SaveableStateProvider(key = "home_tab_$tabId") {
+                                    when (tabId) {
+                                        0 -> FrontpageTab(bottomBarSpace = bottomSpace)
+                                        1 -> ExploreTab(bottomBarSpace = bottomSpace)
+                                        2 -> InboxScreen(pushed = false, bottomBarSpace = bottomSpace)
+                                        else -> AccountTab(bottomBarSpace = bottomSpace)
+                                    }
                                 }
                             }
                         }
