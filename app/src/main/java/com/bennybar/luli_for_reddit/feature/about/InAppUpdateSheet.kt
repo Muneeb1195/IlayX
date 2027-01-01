@@ -1,0 +1,568 @@
+package com.bennybar.luli_for_reddit.feature.about
+
+import android.net.Uri
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowForward
+import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.ErrorOutline
+import androidx.compose.material.icons.rounded.InstallMobile
+import androidx.compose.material.icons.rounded.NewReleases
+import androidx.compose.material.icons.rounded.OpenInBrowser
+import androidx.compose.material.icons.rounded.Security
+import androidx.compose.material.icons.rounded.SystemUpdate
+import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.bennybar.luli_for_reddit.app
+import com.bennybar.luli_for_reddit.core.XConstants
+import com.bennybar.luli_for_reddit.core.net.GitHubReleaseChecker
+import com.bennybar.luli_for_reddit.core.net.ReleaseInfo
+import com.bennybar.luli_for_reddit.feature.feed.Haptics
+import com.bennybar.luli_for_reddit.feature.feed.rememberView
+import com.bennybar.luli_for_reddit.nav.LocalNavigator
+
+/**
+ * Dismissible floating M3 Expressive update banner shown quietly on Home when a newer release
+ * is discovered during startup check.
+ */
+@Composable
+fun UpdateAvailablePill(modifier: Modifier = Modifier) {
+    val state by app.updater.state.collectAsStateWithLifecycle()
+    val view = rememberView()
+    val available = state as? UpdateUiState.Available
+    val visible = available != null && !available.bannerDismissed
+
+    AnimatedVisibility(
+        visible = visible,
+        enter = slideInVertically(spring(dampingRatio = 0.78f, stiffness = 420f)) { -it } + fadeIn(),
+        exit = slideOutVertically { -it } + fadeOut(),
+        modifier = modifier,
+    ) {
+        val release = available?.release ?: return@AnimatedVisibility
+        val cs = MaterialTheme.colorScheme
+        Surface(
+            onClick = {
+                Haptics.selection(view)
+                app.updater.openSheet()
+            },
+            shape = CircleShape,
+            color = cs.primaryContainer,
+            contentColor = cs.onPrimaryContainer,
+            border = BorderStroke(1.dp, cs.primary.copy(alpha = 0.22f)),
+            shadowElevation = 6.dp,
+            modifier = Modifier.testTag("home_update_banner"),
+        ) {
+            Row(
+                Modifier.padding(start = 14.dp, end = 4.dp, top = 2.dp, bottom = 2.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(Icons.Rounded.NewReleases, null, Modifier.size(18.dp))
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    text = "Update ${release.tagName} available",
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                IconButton(
+                    onClick = {
+                        Haptics.selection(view)
+                        app.updater.dismissBanner()
+                    },
+                    modifier = Modifier.testTag("home_update_banner_dismiss"),
+                ) {
+                    Icon(Icons.Rounded.Close, "Dismiss update notice", Modifier.size(18.dp))
+                }
+            }
+        }
+    }
+}
+
+/** Global M3 Expressive bottom sheet hosting changelog preview, download progress, and safe install. */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun InAppUpdateSheetHost() {
+    val visible by app.updater.sheetVisible.collectAsStateWithLifecycle()
+    if (!visible) return
+
+    val state by app.updater.state.collectAsStateWithLifecycle()
+    val settings by app.settings.state.collectAsStateWithLifecycle()
+    val nav = LocalNavigator.current
+    val view = rememberView()
+    val cs = MaterialTheme.colorScheme
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+
+    ModalBottomSheet(
+        onDismissRequest = { app.updater.closeSheet() },
+        sheetState = sheetState,
+        containerColor = cs.surfaceContainerLow,
+        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+    ) {
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .padding(horizontal = 20.dp)
+                .padding(bottom = 20.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
+        ) {
+            when (val s = state) {
+                is UpdateUiState.Idle, is UpdateUiState.Checking -> {
+                    Row(
+                        Modifier.fillMaxWidth().padding(vertical = 20.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(16.dp),
+                    ) {
+                        CircularProgressIndicator(Modifier.size(28.dp), strokeWidth = 3.dp)
+                        Column {
+                            Text(
+                                "Checking GitHub Releases…",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                            Text(
+                                "Comparing v${XConstants.APP_VERSION} with ${GitHubReleaseChecker.REPO_OWNER}/${GitHubReleaseChecker.REPO_NAME}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = cs.onSurfaceVariant,
+                            )
+                        }
+                    }
+                }
+
+                is UpdateUiState.UpToDate -> {
+                    Row(
+                        Modifier.fillMaxWidth().padding(top = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(14.dp),
+                    ) {
+                        Box(
+                            Modifier.size(48.dp).clip(CircleShape).background(cs.primaryContainer),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(Icons.Rounded.CheckCircle, null, tint = cs.onPrimaryContainer, modifier = Modifier.size(26.dp))
+                        }
+                        Column(Modifier.weight(1f)) {
+                            Text("You're up to date", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                            Text(
+                                "Ilay for X v${s.currentVersion} is the latest published release.",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = cs.onSurfaceVariant,
+                            )
+                        }
+                    }
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                        TextButton(onClick = { nav.openInBrowser(Uri.parse(GitHubReleaseChecker.RELEASES_URL)) }) {
+                            Icon(Icons.Rounded.OpenInBrowser, null, Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Releases")
+                        }
+                        Spacer(Modifier.width(8.dp))
+                        FilledTonalButton(onClick = { app.updater.closeSheet() }) {
+                            Text("Done")
+                        }
+                    }
+                }
+
+                is UpdateUiState.Available -> {
+                    val rel = s.release
+                    UpdateHeader(rel)
+                    ReleaseNotesCard(rel.releaseNotes)
+                    val canDownloadInApp = settings.installUpdatesInApp && !rel.apkDownloadUrl.isNullOrBlank()
+                    Button(
+                        onClick = {
+                            Haptics.medium(view)
+                            if (canDownloadInApp) {
+                                app.updater.startDownload(rel)
+                            } else {
+                                app.updater.closeSheet()
+                                nav.openInBrowser(Uri.parse(rel.htmlUrl))
+                            }
+                        },
+                        shape = RoundedCornerShape(18.dp),
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 50.dp).testTag("update_download_button"),
+                    ) {
+                        Icon(if (canDownloadInApp) Icons.Rounded.Download else Icons.Rounded.OpenInBrowser, null, Modifier.size(20.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            if (canDownloadInApp) "Download & Install" else "Open Release in Browser",
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                    }
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        TextButton(
+                            onClick = {
+                                Haptics.selection(view)
+                                app.updater.skipVersion(rel.tagName)
+                            },
+                            modifier = Modifier.testTag("update_skip_button"),
+                        ) {
+                            Text("Skip ${rel.tagName}")
+                        }
+                        TextButton(
+                            onClick = {
+                                app.updater.closeSheet()
+                                nav.openInBrowser(Uri.parse(rel.htmlUrl))
+                            },
+                        ) {
+                            Text("View on GitHub")
+                        }
+                    }
+                }
+
+                is UpdateUiState.Downloading -> {
+                    val rel = s.release
+                    val fraction = InAppUpdateManager.computeDownloadFraction(s.downloadedBytes, s.totalBytes)
+                    UpdateHeader(rel)
+                    Surface(
+                        shape = RoundedCornerShape(20.dp),
+                        color = cs.surfaceContainer,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                Text(
+                                    "Downloading APK…",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                                Text(
+                                    text = if (fraction != null) "${(fraction * 100).toInt()}%" else GitHubReleaseChecker.formatBytes(s.downloadedBytes),
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = cs.primary,
+                                    fontWeight = FontWeight.Bold,
+                                )
+                            }
+                            if (fraction != null) {
+                                LinearProgressIndicator(
+                                    progress = { fraction },
+                                    modifier = Modifier.fillMaxWidth().height(8.dp).clip(CircleShape),
+                                )
+                            } else {
+                                LinearProgressIndicator(
+                                    modifier = Modifier.fillMaxWidth().height(8.dp).clip(CircleShape),
+                                )
+                            }
+                            Text(
+                                text = if (s.totalBytes > 0L) {
+                                    "${GitHubReleaseChecker.formatBytes(s.downloadedBytes)} / ${GitHubReleaseChecker.formatBytes(s.totalBytes)}"
+                                } else {
+                                    "${GitHubReleaseChecker.formatBytes(s.downloadedBytes)} downloaded"
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = cs.onSurfaceVariant,
+                            )
+                        }
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            Haptics.selection(view)
+                            app.updater.cancelDownload()
+                        },
+                        shape = RoundedCornerShape(18.dp),
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("update_cancel_button"),
+                    ) {
+                        Text("Cancel download")
+                    }
+                }
+
+                is UpdateUiState.Verifying -> {
+                    UpdateHeader(s.release)
+                    Row(
+                        Modifier.fillMaxWidth().padding(vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(14.dp),
+                    ) {
+                        CircularProgressIndicator(Modifier.size(24.dp), strokeWidth = 2.5.dp)
+                        Text(
+                            "Verifying APK package integrity…",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = cs.onSurfaceVariant,
+                        )
+                    }
+                }
+
+                is UpdateUiState.NeedsInstallPermission -> {
+                    UpdateHeader(s.release)
+                    Surface(
+                        shape = RoundedCornerShape(20.dp),
+                        color = cs.secondaryContainer.copy(alpha = 0.65f),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Row(
+                            Modifier.padding(16.dp),
+                            verticalAlignment = Alignment.Top,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            Icon(Icons.Rounded.Security, null, tint = cs.onSecondaryContainer, modifier = Modifier.size(22.dp))
+                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Text(
+                                    "Allow app installs",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = cs.onSecondaryContainer,
+                                )
+                                Text(
+                                    "Android needs permission for Ilay for X to launch the verified APK installer. Return here after enabling to install automatically.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = cs.onSecondaryContainer,
+                                )
+                            }
+                        }
+                    }
+                    Button(
+                        onClick = {
+                            Haptics.medium(view)
+                            app.updater.openInstallPermissionSettings()
+                        },
+                        shape = RoundedCornerShape(18.dp),
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 50.dp).testTag("update_grant_permission_button"),
+                    ) {
+                        Icon(Icons.Rounded.Security, null, Modifier.size(18.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text("Open Install Permission Settings", fontWeight = FontWeight.SemiBold)
+                    }
+                }
+
+                is UpdateUiState.ReadyToInstall -> {
+                    UpdateHeader(s.release)
+                    Button(
+                        onClick = {
+                            Haptics.medium(view)
+                            app.updater.installVerifiedApk(s.release, s.apkFile)
+                        },
+                        shape = RoundedCornerShape(18.dp),
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 50.dp).testTag("update_install_now_button"),
+                    ) {
+                        Icon(Icons.Rounded.InstallMobile, null, Modifier.size(20.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text("Install ${s.release.tagName}", fontWeight = FontWeight.SemiBold)
+                    }
+                }
+
+                is UpdateUiState.Error -> {
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        Box(
+                            Modifier.size(44.dp).clip(CircleShape).background(cs.errorContainer),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(Icons.Rounded.ErrorOutline, null, tint = cs.onErrorContainer, modifier = Modifier.size(24.dp))
+                        }
+                        Column(Modifier.weight(1f)) {
+                            Text("Update check failed", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                            Text(s.message, style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
+                        }
+                    }
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        OutlinedButton(
+                            onClick = {
+                                app.updater.closeSheet()
+                                nav.openInBrowser(Uri.parse(s.release?.htmlUrl ?: GitHubReleaseChecker.RELEASES_URL))
+                            },
+                            shape = RoundedCornerShape(18.dp),
+                            modifier = Modifier.weight(1f).heightIn(min = 48.dp),
+                        ) {
+                            Text("Open GitHub")
+                        }
+                        Button(
+                            onClick = {
+                                Haptics.selection(view)
+                                if (s.release != null) app.updater.startDownload(s.release) else app.updater.checkManually()
+                            },
+                            shape = RoundedCornerShape(18.dp),
+                            modifier = Modifier.weight(1f).heightIn(min = 48.dp),
+                        ) {
+                            Text("Retry")
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun UpdateHeader(release: ReleaseInfo) {
+    val cs = MaterialTheme.colorScheme
+    Row(
+        Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(14.dp),
+    ) {
+        Box(
+            Modifier.size(48.dp).clip(CircleShape).background(cs.primaryContainer),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(Icons.Rounded.SystemUpdate, null, tint = cs.onPrimaryContainer, modifier = Modifier.size(26.dp))
+        }
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text(
+                release.releaseName.ifBlank { "Ilay for X ${release.tagName}" },
+                style = MaterialTheme.typography.titleLarge,
+                fontWeight = FontWeight.Bold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Surface(shape = CircleShape, color = cs.surfaceContainerHigh) {
+                    Text(
+                        "v${XConstants.APP_VERSION}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = cs.onSurfaceVariant,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                    )
+                }
+                Icon(Icons.AutoMirrored.Rounded.ArrowForward, null, Modifier.size(14.dp), tint = cs.primary)
+                Surface(shape = CircleShape, color = cs.primaryContainer) {
+                    Text(
+                        release.tagName,
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = cs.onPrimaryContainer,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                    )
+                }
+                val metaParts = buildList {
+                    release.matchedAbi?.let { add(it) }
+                    release.apkSizeBytes?.let { add(GitHubReleaseChecker.formatBytes(it)) }
+                    InAppUpdateManager.formatPublishDate(release.publishedAt)?.let { add(it) }
+                }
+                if (metaParts.isNotEmpty()) {
+                    Text(
+                        metaParts.joinToString(" · "),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = cs.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ReleaseNotesCard(notes: String) {
+    val cs = MaterialTheme.colorScheme
+    val sections = remember(notes) { InAppUpdateManager.parseReleaseNotes(notes) }
+    Surface(
+        shape = RoundedCornerShape(20.dp),
+        color = cs.surfaceContainer,
+        border = BorderStroke(0.75.dp, cs.outlineVariant.copy(alpha = 0.25f)),
+        modifier = Modifier.fillMaxWidth().heightIn(max = 260.dp),
+    ) {
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Text(
+                "What's new",
+                style = MaterialTheme.typography.labelLarge,
+                color = cs.primary,
+                fontWeight = FontWeight.SemiBold,
+            )
+            if (sections.isEmpty()) {
+                Text(
+                    "Bug fixes, stability improvements, and performance optimizations.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = cs.onSurface,
+                )
+            } else {
+                sections.forEach { section ->
+                    Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                        if (!section.heading.isNullOrBlank()) {
+                            Text(
+                                text = section.heading,
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = cs.onSurfaceVariant,
+                            )
+                        }
+                        section.items.forEach { item ->
+                            Row(
+                                verticalAlignment = Alignment.Top,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Box(
+                                    Modifier
+                                        .padding(top = 8.dp)
+                                        .size(5.dp)
+                                        .clip(CircleShape)
+                                        .background(cs.primary.copy(alpha = 0.72f)),
+                                )
+                                Text(
+                                    text = item,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = cs.onSurface,
+                                    modifier = Modifier.weight(1f),
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

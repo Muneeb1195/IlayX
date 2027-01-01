@@ -35,9 +35,9 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextField
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -68,7 +68,10 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.bennybar.luli_for_reddit.app
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 
 /*
  * Users you've coloured (#406): their name on a pill of their colour in comments and
@@ -76,11 +79,14 @@ import com.bennybar.luli_for_reddit.app
  * comment's or post's ⋯ (Colour user).
  */
 
-/** The colour you gave [username], or null. */
+/** The colour you gave [username], or null. Scoped per handle so unrelated colour edits don't recompose every card. */
 @Composable
 fun userColor(username: String): Color? {
-    val colors by app.userColors.colors.collectAsState()
-    return colors[username.lowercase()]?.let(::rgbColor)
+    val key = remember(username) { username.lowercase() }
+    val rgb by remember(key) {
+        app.userColors.colors.map { it[key] }.distinctUntilChanged()
+    }.collectAsStateWithLifecycle(initialValue = app.userColors.colors.value[key])
+    return rgb?.let(::rgbColor)
 }
 
 private fun rgbColor(rgb: Int) = Color(0xFF000000 or rgb.toLong())
@@ -114,31 +120,33 @@ fun namePillContent(name: String, c: Color?, fontSize: TextUnit, fontWeight: Fon
     if (c == null) return emptyMap()
     val measurer = rememberTextMeasurer()
     val density = LocalDensity.current
-    val style = TextStyle(fontSize = fontSize, fontWeight = fontWeight)
-    val width = remember(name, fontSize, fontWeight, density) {
+    val style = remember(fontSize, fontWeight) { TextStyle(fontSize = fontSize, fontWeight = fontWeight) }
+    val width = remember(name, style, density) {
         with(density) { (measurer.measure(name, style, maxLines = 1).size.width + 12.dp.toPx()).toSp() }
     }
-    return mapOf(
-        NAME_PILL to InlineTextContent(Placeholder(width, fontSize * 1.35f, PlaceholderVerticalAlign.TextCenter)) {
-            Box(
-                Modifier.fillMaxSize().clip(CircleShape).background(c)
-                    .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier),
-                contentAlignment = Alignment.Center,
-            ) {
-                // Its own line height, centred: the line's (often taller) one put the name low (#407).
-                Text(
-                    name,
-                    color = userPillText(c),
-                    maxLines = 1,
-                    overflow = TextOverflow.Clip,
-                    style = style.copy(
-                        lineHeight = fontSize * 1.35f,
-                        lineHeightStyle = LineHeightStyle(LineHeightStyle.Alignment.Center, LineHeightStyle.Trim.Both),
-                    ),
-                )
-            }
-        },
-    )
+    return remember(name, c, width, fontSize, style, onClick) {
+        mapOf(
+            NAME_PILL to InlineTextContent(Placeholder(width, fontSize * 1.35f, PlaceholderVerticalAlign.TextCenter)) {
+                Box(
+                    Modifier.fillMaxSize().clip(CircleShape).background(c)
+                        .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    // Its own line height, centred: the line's (often taller) one put the name low (#407).
+                    Text(
+                        name,
+                        color = userPillText(c),
+                        maxLines = 1,
+                        overflow = TextOverflow.Clip,
+                        style = style.copy(
+                            lineHeight = fontSize * 1.35f,
+                            lineHeightStyle = LineHeightStyle(LineHeightStyle.Alignment.Center, LineHeightStyle.Trim.Both),
+                        ),
+                    )
+                }
+            },
+        )
+    }
 }
 
 private val PRESETS = listOf(0xE53935, 0xFB8C00, 0xFDD835, 0x43A047, 0x00ACC1, 0x1E88E5, 0x5E35B1, 0xD81B60, 0x6D4C41, 0x757575)
@@ -194,7 +202,12 @@ suspend fun pickUserColor(username: String) {
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     for (rgb in PRESETS) {
                         Box(
-                            Modifier.size(40.dp).clip(CircleShape).background(rgbColor(rgb)).clickable { setRgb(rgb) },
+                            Modifier
+                                .minimumInteractiveComponentSize()
+                                .size(40.dp)
+                                .clip(CircleShape)
+                                .background(rgbColor(rgb))
+                                .clickable { setRgb(rgb) },
                             contentAlignment = Alignment.Center,
                         ) {
                             if (pick == rgb) Icon(Icons.Rounded.Check, "Picked", tint = userPillText(rgbColor(rgb)))

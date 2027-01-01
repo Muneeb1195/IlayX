@@ -39,6 +39,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -61,6 +62,7 @@ import com.bennybar.luli_for_reddit.core.net.AdaptiveImageQualitySelector
 import com.bennybar.luli_for_reddit.feature.foryou.showTuneSheet
 import com.bennybar.luli_for_reddit.feature.media.LocalListScrolling
 import com.bennybar.luli_for_reddit.feature.media.autoplayNow
+import com.bennybar.luli_for_reddit.feature.media.playableVideoUrl
 import com.bennybar.luli_for_reddit.feature.media.prewarmVideoPrefix
 import com.bennybar.luli_for_reddit.model.MediaType
 import com.bennybar.luli_for_reddit.model.Tweet
@@ -73,6 +75,7 @@ import com.bennybar.luli_for_reddit.ui.ErrorView
 import com.bennybar.luli_for_reddit.ui.isChallengeError
 import com.bennybar.luli_for_reddit.ui.isSessionExpiredError
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 
@@ -90,6 +93,18 @@ internal fun tweetContentType(tweet: Tweet): String = when {
     tweet.linkPreview != null -> "tweet_link"
     else -> "tweet_text"
 }
+
+/** Pure pagination trigger predicate evaluated once per scroll-index change rather than per item composition. */
+internal fun shouldTriggerLoadMore(
+    lastVisibleTweetIndex: Int,
+    totalTweets: Int,
+    canLoadMore: Boolean,
+    hasLoadMoreError: Boolean,
+    prefetchThreshold: Int = 4,
+): Boolean = canLoadMore &&
+    !hasLoadMoreError &&
+    totalTweets > 0 &&
+    lastVisibleTweetIndex >= (totalTweets - prefetchThreshold).coerceAtLeast(0)
 
 /**
  * Pure lookahead prefetch URL selector for upcoming off-screen tweets.
@@ -151,6 +166,30 @@ internal fun computePrefetchUrls(
 }
 
 /**
+ * Selects the playable video/GIF stream URL of the next upcoming off-screen tweet to pre-warm
+ * into ExoPlayer's disk cache (never returns the poster thumbnail URL).
+ */
+internal fun nextPrewarmVideoUrl(
+    tweets: List<Tweet>,
+    lastVisibleIndex: Int,
+    dataSaver: Boolean = false,
+    lookahead: Int = 2,
+): String? {
+    if (dataSaver || tweets.isEmpty() || lastVisibleIndex < 0 || lookahead <= 0) return null
+    val start = (lastVisibleIndex + 1).coerceAtLeast(0)
+    val endInclusive = (lastVisibleIndex + lookahead).coerceAtMost(tweets.lastIndex)
+    if (start > endInclusive) return null
+    for (idx in start..endInclusive) {
+        val media = tweets[idx].media.firstOrNull {
+            it.type == MediaType.VIDEO || it.type == MediaType.GIF
+        } ?: continue
+        val playable = media.playableVideoUrl(dataSaver = false)
+        if (!playable.isNullOrBlank()) return playable
+    }
+    return null
+}
+
+/**
  * Reusable Bloom paginated X tweet feed with pull-to-refresh, shared-clock skeleton placeholders,
  * lookahead media prefetching, hoisted state (zero per-card global flow subscriptions),
  * infinite scroll with retryable pagination errors, fling-aware media pausing, and "New posts" pill.
@@ -163,12 +202,14 @@ fun TweetListView(
     listState: LazyListState = rememberLazyListState(),
     contentPadding: PaddingValues = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
     emptyMessage: String = "No posts yet.",
+    viewingHandle: String? = null,
     header: (@Composable () -> Unit)? = null,
 ) {
     val state by controller.state.collectAsStateWithLifecycle()
     val overrides by app.tweetOverrides.state.collectAsStateWithLifecycle()
+    val contentFilters by app.contentFilters.state.collectAsStateWithLifecycle()
     val settings by app.settings.state.collectAsStateWithLifecycle()
-    val history by app.history.state.collectAsStateWithLifecycle()
+    val historyIds by app.history.ids.collectAsStateWithLifecycle()
     val forYouMeta by app.forYou.meta.collectAsStateWithLifecycle()
     val nav = LocalNavigator.current
     val context = LocalContext.current
@@ -177,19 +218,14 @@ fun TweetListView(
     val decodeWidth = feedDecodeWidth()
 
     val dimRead = settings.trackHistory && settings.readDim != ReadDim.OFF
-    val readIds = remember(history, settings.hideReadPosts, dimRead) {
-        if (settings.hideReadPosts || dimRead) {
-            history.mapTo(HashSet()) { it.id }
-        } else {
-            emptySet()
-        }
-    }
+    val readIds = if (settings.hideReadPosts || dimRead) historyIds else emptySet()
     // Only depend on readIds for list filtering when hideReadPosts is actually enabled,
     // preventing full-list refilters on every scroll tick when markReadOnScroll runs.
     val filterReadIds = if (settings.hideReadPosts) readIds else emptySet()
-    val visibleTweets = remember(state.tweets, overrides, settings.hideReadPosts, filterReadIds) {
+    val visibleTweets = remember(state.tweets, overrides, contentFilters, viewingHandle, settings.hideReadPosts, filterReadIds) {
         state.tweets.mapNotNull { raw ->
             if (overrides[raw.id]?.deleted == true) return@mapNotNull null
+            if (contentFilters.hides(raw, viewingHandle = viewingHandle)) return@mapNotNull null
             if (settings.hideReadPosts && raw.id in filterReadIds) return@mapNotNull null
             app.tweetOverrides.apply(raw)
         }
@@ -228,14 +264,11 @@ fun TweetListView(
                 }
                 // Gently pre-warm the next upcoming video's opening bytes (384 KB) when autoplay is allowed.
                 if (!settings.dataSaver && autoplayNow(settings)) {
-                    val nextVideoUrl = ((lastTweetIdx + 1)..(lastTweetIdx + 2).coerceAtMost(visibleTweets.lastIndex))
-                        .asSequence()
-                        .mapNotNull { idx ->
-                            visibleTweets.getOrNull(idx)?.media?.firstOrNull {
-                                it.type == MediaType.VIDEO || it.type == MediaType.GIF
-                            }?.url?.takeIf { it.isNotBlank() }
-                        }
-                        .firstOrNull()
+                    val nextVideoUrl = nextPrewarmVideoUrl(
+                        tweets = visibleTweets,
+                        lastVisibleIndex = lastTweetIdx,
+                        dataSaver = settings.dataSaver,
+                    )
                     if (nextVideoUrl != null) {
                         scope.launch { prewarmVideoPrefix(context, nextVideoUrl) }
                     }
@@ -249,8 +282,8 @@ fun TweetListView(
         val headerOffset = if (header != null) 1 else 0
         snapshotFlow { listState.layoutInfo.visibleItemsInfo.map { it.index } }
             .distinctUntilChanged()
-            .collect { indices ->
-                delay(120L)
+            .collectLatest { indices ->
+                delay(140L)
                 for (rawIdx in indices) {
                     val tweetIdx = rawIdx - headerOffset
                     if (tweetIdx in visibleTweets.indices) {
@@ -294,11 +327,35 @@ fun TweetListView(
 
     val scrolling = remember(listState) { { listState.isScrollInProgress } }
     val pullState = rememberPullToRefreshState()
+    val hasHeader = header != null
+    val isScrolledDown by remember(listState) { derivedStateOf { listState.firstVisibleItemIndex > 0 } }
+
+    // Single scroll-position pagination observer (avoids spawning redundant LaunchedEffects inside itemsIndexed).
+    LaunchedEffect(listState, visibleTweets.size, state.canLoadMore, state.cursorBottom, state.loadMoreError, hasHeader) {
+        if (!state.canLoadMore || state.loadMoreError != null || visibleTweets.isEmpty()) return@LaunchedEffect
+        val headerOffset = if (hasHeader) 1 else 0
+        snapshotFlow { listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1 }
+            .distinctUntilChanged()
+            .collect { rawLast ->
+                val lastTweetIdx = rawLast - headerOffset
+                if (shouldTriggerLoadMore(
+                        lastVisibleTweetIndex = lastTweetIdx,
+                        totalTweets = visibleTweets.size,
+                        canLoadMore = state.canLoadMore,
+                        hasLoadMoreError = state.loadMoreError != null,
+                    )
+                ) {
+                    controller.loadMore()
+                }
+            }
+    }
 
     LaunchedEffect(pullState) {
-        snapshotFlow { pullState.distanceFraction > 0f }.collect { pulling ->
-            com.bennybar.luli_for_reddit.ui.PullToRefreshActivity.pulling = pulling
-        }
+        snapshotFlow { pullState.distanceFraction > 0f }
+            .distinctUntilChanged()
+            .collect { pulling ->
+                com.bennybar.luli_for_reddit.ui.PullToRefreshActivity.pulling = pulling
+            }
     }
     DisposableEffect(Unit) {
         onDispose { com.bennybar.luli_for_reddit.ui.PullToRefreshActivity.pulling = false }
@@ -411,14 +468,12 @@ fun TweetListView(
                                 key = { _, t -> t.id },
                                 contentType = { _, t -> tweetContentType(t) },
                             ) { index, tweet ->
-                                if (index >= visibleTweets.size - 4 && state.canLoadMore && state.loadMoreError == null) {
-                                    LaunchedEffect(state.cursorBottom) { controller.loadMore() }
-                                }
                                 val prev = visibleTweets.getOrNull(index - 1)
                                 val next = visibleTweets.getOrNull(index + 1)
                                 val connectAbove = tweet.threadConnectsAbove && prev?.threadConnectsBelow == true
                                 val connectBelow = tweet.threadConnectsBelow && next?.threadConnectsAbove == true
                                 val isSeen = dimRead && tweet.id in readIds
+                                val onTune = remember(tweet) { { showTuneSheet(tweet) } }
                                 Box(
                                     Modifier
                                         .animateItem()
@@ -429,7 +484,7 @@ fun TweetListView(
                                         showThreadRailAbove = connectAbove,
                                         showThreadRailBelow = connectBelow,
                                         forYouReason = forYouMeta[tweet.id]?.reason,
-                                        onTuneForYou = { showTuneSheet(tweet) },
+                                        onTuneForYou = onTune,
                                         settingsOverride = settings,
                                         effectiveTweetOverride = tweet,
                                         isSeenOverride = isSeen,
@@ -473,7 +528,7 @@ fun TweetListView(
 
             // Bloom "New posts" pill when refresh brings newer tweets
             AnimatedVisibility(
-                visible = settings.newPostsPill && state.newPostsCount > 0 && listState.firstVisibleItemIndex > 0,
+                visible = settings.newPostsPill && state.newPostsCount > 0 && isScrolledDown,
                 enter = slideInVertically(spring(dampingRatio = 0.78f, stiffness = 420f)) { -it } + fadeIn(),
                 exit = slideOutVertically { -it } + fadeOut(),
                 modifier = Modifier

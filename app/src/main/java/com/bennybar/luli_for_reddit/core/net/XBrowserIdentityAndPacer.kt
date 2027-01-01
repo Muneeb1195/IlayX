@@ -1,7 +1,7 @@
 package com.bennybar.luli_for_reddit.core.net
 
 import android.content.Context
-import android.webkit.WebSettings
+import androidx.webkit.WebViewCompat
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -30,10 +30,27 @@ data class XBrowserIdentity(
 ) {
     companion object {
         private const val FALLBACK_CHROME_VERSION = "135.0.0.0"
+        private val PACKAGE_VERSION_REGEX = Regex("""(\d+(?:\.\d+){1,3})""")
 
+        /**
+         * Reads the installed Android WebView package version via [WebViewCompat] without
+         * initializing the Chromium runtime or blocking cold start in `Application.onCreate()`.
+         */
         fun fromContext(context: Context, locale: Locale = Locale.getDefault()): XBrowserIdentity {
-            val defaultUa = runCatching { WebSettings.getDefaultUserAgent(context) }.getOrDefault("")
-            return fromDefaultUserAgent(defaultUa, locale)
+            val pkgVersion = runCatching {
+                WebViewCompat.getCurrentWebViewPackage(context)?.versionName
+            }.getOrNull()
+            return fromPackageVersion(pkgVersion, locale)
+        }
+
+        /** Pure-JVM builder from a WebView package `versionName` (e.g. `131.0.6778.260`). */
+        fun fromPackageVersion(
+            versionName: String?,
+            locale: Locale = Locale.US,
+        ): XBrowserIdentity {
+            val parsed = versionName?.let { PACKAGE_VERSION_REGEX.find(it)?.groupValues?.getOrNull(1) }
+            val syntheticUa = if (!parsed.isNullOrBlank()) "Chrome/$parsed" else ""
+            return fromDefaultUserAgent(syntheticUa, locale)
         }
 
         /** Pure-JVM builder for consistent Chromium UA + Sec-CH-UA Client Hints + locale headers. */

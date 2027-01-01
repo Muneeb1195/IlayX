@@ -1,6 +1,7 @@
 package com.bennybar.luli_for_reddit.feature.feed
 
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -16,6 +17,7 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -59,6 +61,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.bennybar.luli_for_reddit.app
+import com.bennybar.luli_for_reddit.core.net.runCatchingCancellable
 import com.bennybar.luli_for_reddit.model.SearchTab
 import com.bennybar.luli_for_reddit.model.Tweet
 import com.bennybar.luli_for_reddit.model.UniversalSearchSuggestions
@@ -121,13 +124,19 @@ fun SearchScreen(initialQuery: String = "", fromHandle: String? = null) {
         scope.launch {
             loading = users.isEmpty()
             error = null
-            runCatching { app.repository.searchPeople(clean) }
+            runCatchingCancellable { app.repository.searchPeople(clean) }
                 .onSuccess { fresh ->
-                    users = fresh
+                    if (submittedQuery.equals(clean, ignoreCase = true)) {
+                        users = fresh
+                    }
                     app.screenState.updateSearch(clean) { it.copy(peopleUsers = fresh) }
                 }
-                .onFailure { if (users.isEmpty()) error = it }
-            loading = false
+                .onFailure {
+                    if (submittedQuery.equals(clean, ignoreCase = true) && users.isEmpty()) error = it
+                }
+            if (submittedQuery.equals(clean, ignoreCase = true)) {
+                loading = false
+            }
         }
     }
 
@@ -145,7 +154,7 @@ fun SearchScreen(initialQuery: String = "", fromHandle: String? = null) {
         }
         peopleHeader = emptyList()
         scope.launch {
-            val fastUsers = runCatching { app.repository.searchTypeahead(clean).users.take(3) }
+            val fastUsers = runCatchingCancellable { app.repository.searchTypeahead(clean).users.take(3) }
                 .getOrDefault(emptyList())
             if (submittedQuery.equals(clean, ignoreCase = true)) {
                 peopleHeader = fastUsers
@@ -195,7 +204,7 @@ fun SearchScreen(initialQuery: String = "", fromHandle: String? = null) {
             return@LaunchedEffect
         }
         delay(220)
-        runCatching { app.repository.searchTypeahead(q) }
+        runCatchingCancellable { app.repository.searchTypeahead(q) }
             .onSuccess {
                 suggestions = it
                 suggestionsQuery = q
@@ -282,14 +291,16 @@ fun SearchScreen(initialQuery: String = "", fromHandle: String? = null) {
                 if (submittedQuery.isNotBlank()) {
                     Spacer(Modifier.height(8.dp))
                     Row(
-                        Modifier.fillMaxWidth(),
+                        Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         SearchTab.entries.forEach { tab ->
                             FilterChip(
                                 selected = activeTab == tab,
                                 onClick = { executeSearch(submittedQuery, tab) },
-                                label = { Text(tab.label) },
+                                label = { Text(tab.label, maxLines = 1) },
                                 modifier = Modifier.testTag("search_tab_${tab.name.lowercase()}"),
                             )
                         }
@@ -308,7 +319,7 @@ fun SearchScreen(initialQuery: String = "", fromHandle: String? = null) {
                     modifier = Modifier.fillMaxSize().padding(pad),
                 ) {
                     if (suggestions.users.isNotEmpty()) {
-                        item {
+                        item(key = "_hdr_accounts", contentType = "section_header") {
                             Text(
                                 "Accounts",
                                 style = MaterialTheme.typography.labelLarge,
@@ -316,7 +327,11 @@ fun SearchScreen(initialQuery: String = "", fromHandle: String? = null) {
                                 modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
                             )
                         }
-                        items(suggestions.users, key = { "u_${it.id}_${it.handle}" }) { user ->
+                        items(
+                            suggestions.users,
+                            key = { "u_${it.id}_${it.handle}" },
+                            contentType = { "user_row" },
+                        ) { user ->
                             UserRowCard(user) {
                                 focusManager.clearFocus()
                                 keyboard?.hide()
@@ -325,7 +340,7 @@ fun SearchScreen(initialQuery: String = "", fromHandle: String? = null) {
                         }
                     }
                     if (suggestions.topics.isNotEmpty()) {
-                        item {
+                        item(key = "_hdr_topics", contentType = "section_header") {
                             Text(
                                 "Topics",
                                 style = MaterialTheme.typography.labelLarge,
@@ -333,7 +348,11 @@ fun SearchScreen(initialQuery: String = "", fromHandle: String? = null) {
                                 modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
                             )
                         }
-                        items(suggestions.topics, key = { "t_$it" }) { topic ->
+                        items(
+                            suggestions.topics,
+                            key = { "t_$it" },
+                            contentType = { "topic_row" },
+                        ) { topic ->
                             ListItem(
                                 headlineContent = { Text(topic) },
                                 leadingContent = { Icon(Icons.Rounded.Search, null) },
@@ -345,7 +364,7 @@ fun SearchScreen(initialQuery: String = "", fromHandle: String? = null) {
                         }
                     }
                     if (savedSearches.isNotEmpty()) {
-                        item {
+                        item(key = "_hdr_saved", contentType = "section_header") {
                             Text(
                                 "Saved Searches",
                                 style = MaterialTheme.typography.labelLarge,
@@ -353,7 +372,11 @@ fun SearchScreen(initialQuery: String = "", fromHandle: String? = null) {
                                 modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
                             )
                         }
-                        items(savedSearches, key = { "s_${it.key}" }) { saved ->
+                        items(
+                            savedSearches,
+                            key = { "s_${it.key}" },
+                            contentType = { "saved_search_row" },
+                        ) { saved ->
                             ListItem(
                                 headlineContent = { Text(saved.query) },
                                 leadingContent = { Icon(Icons.Rounded.History, null) },
@@ -400,7 +423,11 @@ fun SearchScreen(initialQuery: String = "", fromHandle: String? = null) {
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                         modifier = Modifier.fillMaxSize().padding(pad),
                     ) {
-                        items(users, key = { "${it.id}_${it.handle}" }) { user ->
+                        items(
+                            users,
+                            key = { "${it.id}_${it.handle}" },
+                            contentType = { "user_row" },
+                        ) { user ->
                             UserRowCard(user) { nav.openUser(user.handle) }
                         }
                     }
@@ -468,6 +495,7 @@ fun UserRowCard(user: XUser, onClick: () -> Unit) {
                         fontWeight = FontWeight.SemiBold,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false),
                     )
                     VerifiedBadge(user.verifiedType, user.isProtected)
                 }

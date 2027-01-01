@@ -85,6 +85,7 @@ internal object AesGcmEnvelope {
  */
 class SecureStore(private val context: Context) {
     private val mutex = Mutex()
+    private val accountsMutex = Mutex()
     @Volatile private var cachedKey: SecretKey? = null
     @Volatile private var prefs: SharedPreferences? = null
 
@@ -209,7 +210,7 @@ class SecureStore(private val context: Context) {
 
     suspend fun accountHandles(): List<String> = accountsMap().values.map { it.handle }
 
-    suspend fun saveActiveAccount(account: XAccountSession) {
+    suspend fun saveActiveAccount(account: XAccountSession) = accountsMutex.withLock {
         val m = accountsMap()
         m[account.handle.lowercase()] = account
         saveAccountsMap(m)
@@ -220,10 +221,10 @@ class SecureStore(private val context: Context) {
      * Atomically updates the stored cookie header (and parsed `auth_token` / `ct0`) for [accountHandle].
      * Safe under account switching: updates that account's entry without overwriting another account's active slot.
      */
-    suspend fun updateAccountCookie(accountHandle: String, newCookieHeader: String) {
+    suspend fun updateAccountCookie(accountHandle: String, newCookieHeader: String) = accountsMutex.withLock {
         val key = accountHandle.lowercase()
         val m = accountsMap()
-        val existing = m[key] ?: return
+        val existing = m[key] ?: return@withLock
         val auth = WebSessionCookies.cookieValue(newCookieHeader, "auth_token").orEmpty().ifBlank { existing.authToken }
         val ct0 = WebSessionCookies.cookieValue(newCookieHeader, "ct0").orEmpty().ifBlank { existing.ct0 }
         m[key] = existing.copy(
@@ -239,10 +240,10 @@ class SecureStore(private val context: Context) {
         userId: String,
         displayName: String,
         avatarUrl: String,
-    ) {
+    ) = accountsMutex.withLock {
         val key = accountHandle.lowercase()
         val m = accountsMap()
-        val existing = m[key] ?: return
+        val existing = m[key] ?: return@withLock
         m[key] = existing.copy(
             userId = userId.ifBlank { existing.userId },
             displayName = displayName.ifBlank { existing.displayName },
@@ -251,24 +252,26 @@ class SecureStore(private val context: Context) {
         saveAccountsMap(m)
     }
 
-    suspend fun activateAccount(handle: String): XAccountSession? {
-        val acct = accountsMap()[handle.lowercase()] ?: return null
+    suspend fun activateAccount(handle: String): XAccountSession? = accountsMutex.withLock {
+        val acct = accountsMap()[handle.lowercase()] ?: return@withLock null
         write(K_ACTIVE_HANDLE, acct.handle)
-        return acct
+        acct
     }
 
-    suspend fun removeAccountEntry(handle: String) {
+    suspend fun removeAccountEntry(handle: String) = accountsMutex.withLock {
         val m = accountsMap()
         m.remove(handle.lowercase())
         saveAccountsMap(m)
     }
 
-    suspend fun clearActiveHandle() = delete(K_ACTIVE_HANDLE)
+    suspend fun clearActiveHandle() = accountsMutex.withLock { delete(K_ACTIVE_HANDLE) }
 
-    suspend fun clearAccounts() = delete(K_X_ACCOUNTS, K_ACTIVE_HANDLE)
+    suspend fun clearAccounts() = accountsMutex.withLock { delete(K_X_ACCOUNTS, K_ACTIVE_HANDLE) }
 
-    suspend fun clearAll() = mutex.withLock {
-        withContext(Dispatchers.IO) { openPrefs().edit().clear().commit() }
+    suspend fun clearAll() = accountsMutex.withLock {
+        mutex.withLock {
+            withContext(Dispatchers.IO) { openPrefs().edit().clear().commit() }
+        }
     }
 
     companion object {

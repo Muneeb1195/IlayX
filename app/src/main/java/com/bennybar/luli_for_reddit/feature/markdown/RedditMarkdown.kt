@@ -80,6 +80,7 @@ import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
 import coil3.compose.AsyncImage
 import com.bennybar.luli_for_reddit.app
+import com.bennybar.luli_for_reddit.core.LinkUtils
 import com.bennybar.luli_for_reddit.feature.media.MediaSources
 import com.bennybar.luli_for_reddit.feature.media.mediaSource
 import com.bennybar.luli_for_reddit.feature.media.rememberPauseWhileScrolling
@@ -298,10 +299,19 @@ private class MdContext(
                     withLink(LinkAnnotation.Clickable("spoiler$idx") { onReveal(idx) }) { withStyle(s) { append(r.text) } }
                 }
                 r.link != null -> {
-                    val href = r.link
+                    val href = LinkUtils.cleanUrl(r.link).ifBlank { r.link }
+                    val label = if (
+                        r.text.startsWith("http://", ignoreCase = true) ||
+                        r.text.startsWith("https://", ignoreCase = true) ||
+                        r.text.startsWith("www.", ignoreCase = true)
+                    ) {
+                        LinkUtils.formatDisplayUrl(href)
+                    } else {
+                        r.text
+                    }
                     withLink(
                         LinkAnnotation.Clickable(href, TextLinkStyles(SpanStyle(color = link))) { onLink(href) },
-                    ) { withStyle(s) { append(r.text) } }
+                    ) { withStyle(s) { append(label) } }
                 }
                 else -> withStyle(s) { append(r.text) }
             }

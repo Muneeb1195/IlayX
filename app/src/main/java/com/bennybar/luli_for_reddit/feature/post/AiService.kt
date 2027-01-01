@@ -162,9 +162,10 @@ object AiService {
             put("model", model)
             put("messages", JsonArray(messages.map { (role, content) -> buildJsonObject { put("role", role); put("content", content) } }))
         }.toString()
+        val cleanKey = apiKey.trim()
         val req = try {
             Request.Builder().url(url)
-                .header("Authorization", "Bearer $apiKey")
+                .header("Authorization", "Bearer $cleanKey")
                 .header("Content-Type", "application/json")
                 .post(body.toRequestBody("application/json".toMediaType()))
                 .build()
@@ -204,8 +205,20 @@ object AiService {
         return out
     }
 
-    internal fun replyText(data: JsonElement?): String =
-        data["choices"][0]["message"]["content"].str()?.trim() ?: ""
+    internal fun replyText(data: JsonElement?): String {
+        val content = data["choices"][0]["message"]["content"] ?: return ""
+        content.str()?.let { return it.trim() }
+        if (content is JsonArray) {
+            return content.mapNotNull { part ->
+                when (part) {
+                    is JsonPrimitive -> part.content.takeIf { it.isNotBlank() }
+                    is JsonObject -> part["text"].str()?.takeIf { it.isNotBlank() }
+                    else -> null
+                }
+            }.joinToString("\n").trim()
+        }
+        return ""
+    }
 
     fun failureMessage(code: Int, body: String): String {
         val data = runCatching { AppJson.parseToJsonElement(body) }.getOrNull()

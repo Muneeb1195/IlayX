@@ -1,6 +1,7 @@
 package com.bennybar.luli_for_reddit.core.net
 
 import android.webkit.CookieManager
+import android.webkit.WebStorage
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
@@ -130,8 +131,9 @@ object WebSessionCookies {
                     }
                 }
                 for ((name, value) in parseCookieMap(cookieHeader)) {
-                    set(X_ORIGIN, "$name=$value; Domain=.x.com; Path=/; Secure")
-                    set(TWITTER_ORIGIN, "$name=$value; Domain=.twitter.com; Path=/; Secure")
+                    val attrs = cookieAttributes(name)
+                    set(X_ORIGIN, "$name=$value; Domain=.x.com; $attrs")
+                    set(TWITTER_ORIGIN, "$name=$value; Domain=.twitter.com; $attrs")
                 }
             } else {
                 // Same account already in jar: only top up rotated ct0 if it drifted.
@@ -145,7 +147,7 @@ object WebSessionCookies {
         Unit
     }
 
-    /** Empties the shared WebView cookie jar on sign-out or when adding a new account. */
+    /** Empties the shared WebView cookie jar and site storage on sign-out or when adding a new account. */
     suspend fun clearAll() = withContext(Dispatchers.Main) {
         runCatching {
             val jar = CookieManager.getInstance()
@@ -154,8 +156,15 @@ object WebSessionCookies {
             }
             jar.flush()
         }
+        runCatching {
+            WebStorage.getInstance().deleteAllData()
+        }
         Unit
     }
+
+    /** Returns cookie attributes for WebView injection, adding HttpOnly to sensitive session tokens. */
+    internal fun cookieAttributes(name: String): String =
+        if (name.equals("auth_token", ignoreCase = true)) "Path=/; Secure; HttpOnly" else "Path=/; Secure"
 
     private fun parseCookieMap(header: String): LinkedHashMap<String, String> {
         val map = LinkedHashMap<String, String>()

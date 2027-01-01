@@ -1,6 +1,7 @@
 package com.bennybar.luli_for_reddit.feature.compose
 
 import android.net.Uri
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -19,6 +20,7 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
@@ -26,6 +28,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.Public
@@ -51,6 +54,7 @@ import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -107,12 +111,17 @@ fun ComposerScreen(
         }
     }
 
-    var text by remember { mutableStateOf(app.drafts.get(effectiveDraftKey).orEmpty()) }
+    var text by rememberSaveable(effectiveDraftKey) { mutableStateOf(app.drafts.get(effectiveDraftKey).orEmpty()) }
     var audience by remember { mutableStateOf(ReplyAudience.EVERYONE) }
     var audienceMenu by remember { mutableStateOf(false) }
     var posting by remember { mutableStateOf(false) }
     var uploadStatus by remember { mutableStateOf<String?>(null) }
     val pickedUris = remember { mutableStateListOf<Uri>() }
+
+    // Prevent accidental back dismissal mid-upload/publish so posts aren't orphaned on X.
+    BackHandler(enabled = posting) {
+        nav.showSnackbar("Publishing in progress…")
+    }
 
     // Auto-save draft when leaving composer without posting
     var submitted by remember { mutableStateOf(false) }
@@ -137,7 +146,7 @@ fun ComposerScreen(
     ) { uris ->
         if (uris.isNotEmpty()) {
             val remaining = (4 - pickedUris.size).coerceAtLeast(0)
-            pickedUris.addAll(uris.take(remaining))
+            pickedUris.addAll(uris.filterNot { it in pickedUris }.take(remaining))
         }
     }
 
@@ -196,11 +205,19 @@ fun ComposerScreen(
                                     ).getOrThrow()
                                     submitted = true
                                     app.drafts.clear(effectiveDraftKey)
-                                    if (created != null && replyToTweetId == null) {
-                                        app.feed.following().prependTweet(created)
+                                    if (replyToTweetId != null) {
+                                        app.screenState.invalidateThread(replyToTweetId)
+                                    } else if (created != null) {
+                                        if (!communityId.isNullOrBlank()) {
+                                            app.feed.existingController("community:$communityId")?.prependTweet(created)
+                                        } else {
+                                            app.feed.following().prependTweet(created)
+                                        }
                                     }
                                     nav.showSnackbar(if (replyToTweetId != null) "Reply posted" else "Post published")
                                     nav.pop()
+                                } catch (ce: kotlinx.coroutines.CancellationException) {
+                                    throw ce
                                 } catch (e: Throwable) {
                                     nav.showActionError("publish post", e)
                                 } finally {
@@ -253,6 +270,9 @@ fun ComposerScreen(
                                 ReplyAudience.entries.forEach { option ->
                                     DropdownMenuItem(
                                         text = { Text(option.label) },
+                                        trailingIcon = if (option == audience) {
+                                            { Icon(Icons.Rounded.Check, null, Modifier.size(18.dp)) }
+                                        } else null,
                                         onClick = {
                                             audience = option
                                             audienceMenu = false
@@ -276,14 +296,18 @@ fun ComposerScreen(
             }
         },
     ) { pad ->
-        Column(
-            Modifier
-                .fillMaxSize()
-                .padding(pad)
-                .verticalScroll(rememberScrollState())
-                .padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
+        Box(
+            Modifier.fillMaxSize().padding(pad),
+            contentAlignment = Alignment.TopCenter,
         ) {
+            Column(
+                Modifier
+                    .fillMaxSize()
+                    .widthIn(max = 700.dp)
+                    .verticalScroll(rememberScrollState())
+                    .padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
             if (!uploadStatus.isNullOrBlank()) {
                 Surface(
                     shape = RoundedCornerShape(12.dp),
@@ -332,7 +356,11 @@ fun ComposerScreen(
 
             if (pickedUris.isNotEmpty()) {
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    itemsIndexed(pickedUris) { idx, uri ->
+                    itemsIndexed(
+                        items = pickedUris,
+                        key = { _, uri -> uri.toString() },
+                        contentType = { _, _ -> "attachment" },
+                    ) { idx, uri ->
                         Box(
                             Modifier
                                 .size(116.dp)
@@ -349,12 +377,17 @@ fun ComposerScreen(
                                 onClick = { pickedUris.removeAt(idx) },
                                 modifier = Modifier
                                     .align(Alignment.TopEnd)
-                                    .padding(4.dp)
-                                    .size(30.dp)
-                                    .clip(CircleShape)
-                                    .background(Color.Black.copy(alpha = 0.6f)),
+                                    .testTag("composer_remove_attachment_$idx"),
                             ) {
-                                Icon(Icons.Rounded.Close, "Remove attachment", tint = Color.White, modifier = Modifier.size(16.dp))
+                                Box(
+                                    modifier = Modifier
+                                        .size(28.dp)
+                                        .clip(CircleShape)
+                                        .background(Color.Black.copy(alpha = 0.65f)),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Icon(Icons.Rounded.Close, "Remove attachment", tint = Color.White, modifier = Modifier.size(16.dp))
+                                }
                             }
                         }
                     }
@@ -376,6 +409,7 @@ fun ComposerScreen(
                     )
                 }
             }
+        }
         }
     }
 }

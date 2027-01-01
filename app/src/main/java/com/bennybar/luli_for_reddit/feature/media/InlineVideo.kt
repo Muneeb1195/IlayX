@@ -31,6 +31,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -46,23 +47,29 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.DefaultLifecycleObserver
+import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.ProcessLifecycleOwner
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.compose.currentStateAsState
 import androidx.media3.common.Player
 import androidx.media3.common.VideoSize
 import androidx.media3.exoplayer.ExoPlayer
 import coil3.compose.AsyncImage
 import com.bennybar.luli_for_reddit.app
 import com.bennybar.luli_for_reddit.core.Analytics
+import com.bennybar.luli_for_reddit.feature.home.LocalTabActive
 import androidx.media3.common.PlaybackException
 import com.bennybar.luli_for_reddit.settings.Settings
 import com.bennybar.luli_for_reddit.settings.autoplayAllowed
 import com.bennybar.luli_for_reddit.settings.autoplayMode
 import kotlinx.coroutines.MainScope
 import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 
 /**
@@ -76,22 +83,26 @@ object Unmetered {
 
     fun watch(context: Context) {
         if (watching) return
-        watching = true
         val cm = context.getSystemService(android.net.ConnectivityManager::class.java) ?: return
         fun of(caps: android.net.NetworkCapabilities?) = caps == null ||
             caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_NOT_METERED) ||
             caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_TEMPORARILY_NOT_METERED)
         now = of(cm.getNetworkCapabilities(cm.activeNetwork))
-        runCatching {
+        val registered = runCatching {
             cm.registerDefaultNetworkCallback(
                 object : android.net.ConnectivityManager.NetworkCallback() {
                     override fun onCapabilitiesChanged(network: android.net.Network, caps: android.net.NetworkCapabilities) {
                         now = of(caps)
                     }
+
+                    override fun onLost(network: android.net.Network) {
+                        now = of(cm.getNetworkCapabilities(cm.activeNetwork))
+                    }
                 },
                 android.os.Handler(android.os.Looper.getMainLooper()),
             )
-        }
+        }.isSuccess
+        if (registered) watching = true
     }
 }
 
@@ -102,7 +113,45 @@ fun autoplayNow(s: Settings) = autoplayAllowed(autoplayMode(s.autoplayMedia, s.a
 val LocalMediaCovered = compositionLocalOf { false }
 
 /** A card counts as on screen (and may play) once this much of it is visible. */
-private const val VISIBLE_THRESHOLD = 0.6f
+internal const val INLINE_VIDEO_VISIBLE_THRESHOLD = 0.6f
+internal const val INLINE_VIDEO_HYSTERESIS = 0.05f
+
+/**
+ * Pure, zero-allocation winner selector for inline feed video playback.
+ * - Picks the most visible candidate above [visibleThreshold].
+ * - Applies [hysteresis] to avoid jitter between equally visible adjacent videos.
+ * - While [isFlinging] is true, defers starting or switching to a new decoder (preventing
+ *   mid-fling ExoPlayer prepare/TextureView stalls), while still allowing an off-screen active
+ *   card to stop immediately once its visibility drops to 0.
+ */
+internal fun <K> selectInlineVideoWinner(
+    candidates: Map<K, Float>,
+    currentActive: K?,
+    isFlinging: Boolean,
+    visibleThreshold: Float = INLINE_VIDEO_VISIBLE_THRESHOLD,
+    hysteresis: Float = INLINE_VIDEO_HYSTERESIS,
+): K? {
+    val currentFraction = if (currentActive != null) candidates[currentActive] ?: 0f else 0f
+    if (isFlinging) {
+        return if (currentActive != null && currentFraction > 0f) currentActive else null
+    }
+    var bestKey: K? = null
+    var bestFraction = -1f
+    for ((key, fraction) in candidates) {
+        if (fraction > visibleThreshold && fraction > bestFraction) {
+            bestKey = key
+            bestFraction = fraction
+        }
+    }
+    if (currentActive != null &&
+        bestKey != null &&
+        currentFraction > visibleThreshold &&
+        currentFraction >= bestFraction - hysteresis
+    ) {
+        return currentActive
+    }
+    return bestKey
+}
 
 /**
  * One ExoPlayer shared by every inline feed video. Each [InlineVideo] reports
@@ -118,6 +167,8 @@ class InlineVideoPool(private val context: Context) {
 
     private var player: ExoPlayer? = null
     private val candidates = LinkedHashMap<Any, Candidate>()
+    private val visibilityMap = LinkedHashMap<Any, Float>()
+    private var listScrolling = false
     private val positions = object : LinkedHashMap<String, Long>(32, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Long>?) = size > 64
     }
@@ -194,6 +245,25 @@ class InlineVideoPool(private val context: Context) {
         pl.play()
     }
 
+    /** Releases the pooled ExoPlayer decoder under memory pressure or sign-out; recreated on demand. */
+    fun releasePlayer() {
+        val p = player ?: return
+        activeUrl?.let { url -> positions[url] = p.currentPosition }
+        sound(p, muted = true)
+        p.stop()
+        p.clearMediaItems()
+        p.release()
+        player = null
+        _active.value = null
+        activeUrl = null
+        activeSrc = null
+        activeSilent = false
+        _ready.value = false
+        _firstFrame.value = false
+        _ended.value = false
+        _failed.value = false
+    }
+
     private fun player(): ExoPlayer = player ?: buildPlayer(context, audioFocus = false).also { p ->
         p.repeatMode = resolveRepeatMode(activeSilent, app.settings.value.loopVideos)
         p.volume = 0f
@@ -233,20 +303,29 @@ class InlineVideoPool(private val context: Context) {
         player = p
     }
 
+    fun setListScrolling(scrolling: Boolean) {
+        if (listScrolling == scrolling) return
+        listScrolling = scrolling
+        if (!scrolling) recompute()
+    }
+
     fun report(key: Any, url: String, fraction: Float, muted: Boolean, page: String? = null, silent: Boolean = false) {
         val c = candidates[key]
         if (c == null) {
             candidates[key] = Candidate(url, fraction, muted, page, silent)
+            visibilityMap[key] = fraction
         } else {
             if (c.url == url && c.fraction == fraction && c.silent == silent) return
             c.url = url
             c.fraction = fraction
             c.silent = silent
+            visibilityMap[key] = fraction
         }
         recompute()
     }
 
     fun remove(key: Any) {
+        visibilityMap.remove(key)
         if (candidates.remove(key) != null) recompute()
     }
 
@@ -277,13 +356,13 @@ class InlineVideoPool(private val context: Context) {
 
     private fun recompute() {
         val current = _active.value
-        val eligible = candidates.entries.filter { it.value.fraction > VISIBLE_THRESHOLD }
-        var best = eligible.maxByOrNull { it.value.fraction }
-        // Hysteresis: keep the playing card while it's (about) as visible as the best.
-        val cur = eligible.firstOrNull { it.key == current }
-        if (cur != null && best != null && cur.value.fraction >= best.value.fraction - 0.05f) best = cur
-        val bestKey = best?.key
-        if (bestKey == current && best?.value?.url == activeUrl) return
+        val bestKey = selectInlineVideoWinner(
+            candidates = visibilityMap,
+            currentActive = current,
+            isFlinging = listScrolling,
+        )
+        val best = bestKey?.let { candidates[it] }
+        if (bestKey == current && best?.url == activeUrl) return
 
         val p = player
         activeUrl?.let { url -> p?.let { positions[url] = it.currentPosition } }
@@ -303,7 +382,7 @@ class InlineVideoPool(private val context: Context) {
             }
             return
         }
-        val c = best.value
+        val c = best
         val pl = player()
         _ready.value = false
         _firstFrame.value = false
@@ -324,7 +403,7 @@ class InlineVideoPool(private val context: Context) {
         pl.repeatMode = resolveRepeatMode(activeSilent, app.settings.value.loopVideos)
         pl.setMediaItem(mediaItemFor(src), positions[url] ?: 0L)
         pl.prepare()
-        pl.playWhenReady = foreground && !covered
+        pl.playWhenReady = foreground && !covered && !com.bennybar.luli_for_reddit.core.AppLock.locked
     }
 }
 
@@ -338,20 +417,34 @@ class InlineVideoPool(private val context: Context) {
 internal fun InlineVideoImpl(url: String, height: Dp, onTap: () -> Unit, modifier: Modifier, poster: String?, page: String?, silent: Boolean = false) {
     val settings by remember { app.settings.state }.collectAsStateWithLifecycle()
     val covered = LocalMediaCovered.current
-    val canPlay = autoplayNow(settings) && !covered
+    val tabActive = LocalTabActive.current
+    val lifecycleState by LocalLifecycleOwner.current.lifecycle.currentStateAsState()
+    val screenResumed = lifecycleState.isAtLeast(Lifecycle.State.RESUMED)
+    val canPlay = autoplayNow(settings) && !covered && tabActive && screenResumed
     val pool = remember { app.media.inlinePlayer }
     val key = remember { Any() }
     // Muted unless Settings › Autoplay with sound (re-syncs if user toggles the setting).
     var muted by remember(settings.autoplaySound) { mutableStateOf(!settings.autoplaySound) }
     val currentUrl by rememberUpdatedState(url)
-    val active by pool.active.collectAsStateWithLifecycle()
-    val isActive = active === key
+    val isActive by remember(pool, key) {
+        pool.active.map { it === key }.distinctUntilChanged()
+    }.collectAsStateWithLifecycle(initialValue = pool.active.value === key)
+    val listScrolling = LocalListScrolling.current
+    LaunchedEffect(pool, listScrolling, canPlay) {
+        if (!canPlay) return@LaunchedEffect
+        snapshotFlow { listScrolling() }
+            .distinctUntilChanged()
+            .collect { scrolling -> pool.setListScrolling(scrolling) }
+    }
     LaunchedEffect(muted, isActive) {
         if (isActive) pool.setMuted(key, muted)
     }
-    val poolFailed by pool.failed.collectAsStateWithLifecycle()
-    // It can't be played here: the poster and a play button, as with autoplay off (a tap opens the viewer).
-    val failed = isActive && poolFailed
+    // Only observe failure state when this card actually owns the shared ExoPlayer.
+    val failed = if (isActive) {
+        pool.failed.collectAsStateWithLifecycle().value
+    } else {
+        false
+    }
 
     DisposableEffect(pool, key) { onDispose { pool.remove(key) } }
     LaunchedEffect(canPlay) { if (!canPlay) pool.remove(key) }
@@ -396,13 +489,13 @@ internal fun InlineVideoImpl(url: String, height: Dp, onTap: () -> Unit, modifie
             val ready by pool.ready.collectAsStateWithLifecycle()
             val ended by pool.ended.collectAsStateWithLifecycle()
             val size by pool.videoSize.collectAsStateWithLifecycle()
-            val alpha by animateFloatAsState(if (firstFrame) 1f else 0f, tween(150), label = "inlineFade")
+            val alphaState = animateFloatAsState(if (firstFrame) 1f else 0f, tween(150), label = "inlineFade")
             AndroidView(
                 factory = { ctx -> TextureView(ctx).also(pool::attach) },
                 onRelease = pool::detach,
                 modifier = Modifier
                     .coverLayout(size)
-                    .graphicsLayer { this.alpha = alpha },
+                    .graphicsLayer { alpha = alphaState.value },
             )
             if (!firstFrame && !failed) {
                 // White, as in the full-screen player (#272).

@@ -84,6 +84,8 @@ import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Hd
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.minimumInteractiveComponentSize
+import androidx.compose.material3.ripple
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -204,7 +206,13 @@ internal fun RoundBtn(icon: ImageVector, description: String, onTap: () -> Unit)
     Box(
         Modifier
             .size(48.dp)
-            .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null, onClick = onTap),
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = ripple(bounded = false, radius = 24.dp, color = Color.White),
+                role = Role.Button,
+                onClickLabel = description,
+                onClick = onTap,
+            ),
         contentAlignment = Alignment.Center,
     ) {
         // Shadow under the glyph: the same icon, offset and darkened.
@@ -563,9 +571,15 @@ internal fun GalleryViewer(route: MediaViewer.Gallery, progress: () -> Float = {
                 val scope = rememberCoroutineScope()
                 Box(Modifier.fillMaxSize().then(m).navigationBarsPadding().padding(bottom = 20.dp), contentAlignment = Alignment.BottomCenter) {
                     Row(
-                        Modifier.clip(CircleShape).background(Color(0xD9303030))
-                            .clickable(onClickLabel = "Download all images") { scope.launch { saveAllMedia(downloadUrls, route.title) } }
-                            .padding(horizontal = 18.dp, vertical = 10.dp),
+                        Modifier
+                            .minimumInteractiveComponentSize()
+                            .clip(CircleShape)
+                            .background(Color(0xD9303030))
+                            .clickable(role = Role.Button, onClickLabel = "Download all images") {
+                                scope.launch { saveAllMedia(downloadUrls, route.title) }
+                            }
+                            .padding(horizontal = 18.dp, vertical = 10.dp)
+                            .testTag("gallery_download_all"),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Icon(Icons.Rounded.Download, null, Modifier.size(20.dp), tint = Color.White)

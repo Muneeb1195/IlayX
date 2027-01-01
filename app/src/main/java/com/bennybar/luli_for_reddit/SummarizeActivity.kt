@@ -8,6 +8,7 @@ import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.bennybar.luli_for_reddit.core.AppLock
@@ -26,6 +27,7 @@ class SummarizeActivity : ComponentActivity() {
         val link = xUrlInText(intent.getStringExtra(Intent.EXTRA_TEXT))
         setContent {
             val settings by app.settings.state.collectAsStateWithLifecycle()
+            LaunchedEffect(settings.appLock) { setRecentsScreenshotEnabled(!settings.appLock) }
             IlayTheme(settings) {
                 SharedSummarySheet(
                     link = link,

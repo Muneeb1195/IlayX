@@ -39,6 +39,7 @@ import androidx.compose.material.icons.outlined.ChatBubbleOutline
 import androidx.compose.material.icons.outlined.FavoriteBorder
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Bookmark
+import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
@@ -59,6 +60,7 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -86,7 +88,6 @@ import com.bennybar.luli_for_reddit.core.relativeTime
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.focusable
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Translate
 import androidx.compose.material.icons.rounded.UnfoldLess
@@ -101,6 +102,8 @@ import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.material.icons.rounded.FormatQuote
 import androidx.compose.material.icons.rounded.Forum
+import com.bennybar.luli_for_reddit.core.LinkUtils
+import com.bennybar.luli_for_reddit.core.net.runCatchingCancellable
 import com.bennybar.luli_for_reddit.feature.feed.BloomTopBar
 import com.bennybar.luli_for_reddit.feature.feed.ExpressiveEmptyState
 import com.bennybar.luli_for_reddit.feature.feed.Haptics
@@ -109,10 +112,8 @@ import com.bennybar.luli_for_reddit.feature.feed.SwipeActions
 import com.bennybar.luli_for_reddit.feature.feed.SwipeSpec
 import com.bennybar.luli_for_reddit.feature.feed.ThreadDetailSkeleton
 import com.bennybar.luli_for_reddit.feature.feed.TweetCard
-import com.bennybar.luli_for_reddit.feature.feed.TweetRichText
-import com.bennybar.luli_for_reddit.feature.feed.VerifiedBadge
-import com.bennybar.luli_for_reddit.feature.feed.XAvatar
 import com.bennybar.luli_for_reddit.feature.feed.rememberView
+import com.bennybar.luli_for_reddit.feature.feed.tweetContentType
 import com.bennybar.luli_for_reddit.model.ReplyBranch
 import com.bennybar.luli_for_reddit.model.SearchTab
 import com.bennybar.luli_for_reddit.model.ThreadConversation
@@ -228,7 +229,7 @@ fun ThreadDetailScreen(tweetId: String, authorHandle: String = "") {
                 syncingReplies = true
             }
             error = null
-            runCatching { app.repository.tweetDetail(tweetId, rankingMode = sort.mode, forceRefresh = isRefresh) }
+            runCatchingCancellable { app.repository.tweetDetail(tweetId, rankingMode = sort.mode, forceRefresh = isRefresh) }
                 .onSuccess { conv ->
                     thread = conv
                     app.screenState.putThread(tweetId, conv, quotes = quotes, sortMode = sort.mode)
@@ -247,7 +248,7 @@ fun ThreadDetailScreen(tweetId: String, authorHandle: String = "") {
     fun loadQuotes() {
         if (quotes.isNotEmpty()) return
         scope.launch {
-            runCatching { app.repository.searchTweets("quoted_tweet_id:$tweetId", SearchTab.TOP).getOrThrow() }
+            runCatchingCancellable { app.repository.searchTweets("quoted_tweet_id:$tweetId", SearchTab.TOP).getOrThrow() }
                 .onSuccess {
                     quotes = it.tweets
                     app.screenState.putThreadQuotes(tweetId, it.tweets)
@@ -259,7 +260,7 @@ fun ThreadDetailScreen(tweetId: String, authorHandle: String = "") {
         if (loadingMore) return
         scope.launch {
             loadingMore = true
-            runCatching { app.repository.tweetDetail(tweetId, cursor = cursor, rankingMode = replySort.mode) }
+            runCatchingCancellable { app.repository.tweetDetail(tweetId, cursor = cursor, rankingMode = replySort.mode) }
                 .onSuccess { more ->
                     val current = thread ?: return@onSuccess
                     val existing = current.replyBranches.flatMap { it.tweets }.mapTo(HashSet()) { it.id }
@@ -279,7 +280,7 @@ fun ThreadDetailScreen(tweetId: String, authorHandle: String = "") {
         if (expandingBranchIdx != null) return
         scope.launch {
             expandingBranchIdx = branchIndex
-            runCatching { app.repository.tweetDetail(tweetId, cursor = cursor, rankingMode = replySort.mode) }
+            runCatchingCancellable { app.repository.tweetDetail(tweetId, cursor = cursor, rankingMode = replySort.mode) }
                 .onSuccess { more ->
                     val current = thread ?: return@onSuccess
                     val updated = current.copy(
@@ -303,7 +304,7 @@ fun ThreadDetailScreen(tweetId: String, authorHandle: String = "") {
                 return@LaunchedEffect
             }
         } else {
-            val diskThread = runCatching { app.repository.readCachedThread(tweetId, replySort.mode) }.getOrNull()
+            val diskThread = runCatchingCancellable { app.repository.readCachedThread(tweetId, replySort.mode) }.getOrNull()
             if (diskThread != null) {
                 thread = diskThread
                 app.screenState.putThread(tweetId, diskThread, sortMode = replySort.mode, nowMs = 0L)
@@ -316,8 +317,20 @@ fun ThreadDetailScreen(tweetId: String, authorHandle: String = "") {
 
     val focal = thread?.focalTweet
     val conv = thread
-    val flatNodes = remember(conv?.replyBranches, collapsedIds) {
+    val settings by app.settings.state.collectAsStateWithLifecycle()
+    val overrides by app.tweetOverrides.state.collectAsStateWithLifecycle()
+    val flatNodes = remember(conv?.replyBranches, collapsedIds, overrides) {
         ReplyTree.flatten(conv?.replyBranches.orEmpty(), collapsedIds)
+            .filter { overrides[it.tweet.id]?.deleted != true }
+    }
+    val visibleQuotes = remember(quotes, overrides) {
+        quotes.filter { overrides[it.id]?.deleted != true }
+    }
+
+    LaunchedEffect(overrides[tweetId]?.deleted) {
+        if (overrides[tweetId]?.deleted == true) {
+            nav.pop()
+        }
     }
 
     val ancestorCount = conv?.ancestors?.size ?: 0
@@ -335,8 +348,6 @@ fun ThreadDetailScreen(tweetId: String, authorHandle: String = "") {
         scope.launch { listState.animateScrollToItem(target) }
     }
 
-    val settings by app.settings.state.collectAsStateWithLifecycle()
-    val overrides by app.tweetOverrides.state.collectAsStateWithLifecycle()
     val view = rememberView()
     val railColors = rememberDepthRailColors()
     val focusRequester = remember { FocusRequester() }
@@ -453,7 +464,7 @@ fun ThreadDetailScreen(tweetId: String, authorHandle: String = "") {
                                 val text = quickReply.trim()
                                 scope.launch {
                                     sendingReply = true
-                                    runCatching {
+                                    runCatchingCancellable {
                                         app.repository.createTweet(
                                             text = text,
                                             replyToTweetId = focal.id,
@@ -464,10 +475,13 @@ fun ThreadDetailScreen(tweetId: String, authorHandle: String = "") {
                                         nav.showSnackbar("Reply posted")
                                         val cur = thread
                                         if (cur != null && posted != null) {
-                                            thread = cur.copy(
+                                            val updated = cur.copy(
                                                 replyBranches = listOf(ReplyBranch(listOf(posted))) + cur.replyBranches,
                                             )
+                                            thread = updated
+                                            app.screenState.putThread(tweetId, updated, quotes = quotes, sortMode = replySort.mode)
                                         } else {
+                                            app.screenState.invalidateThread(tweetId)
                                             load(isRefresh = true)
                                         }
                                     }.onFailure {
@@ -501,9 +515,20 @@ fun ThreadDetailScreen(tweetId: String, authorHandle: String = "") {
                         modifier = Modifier.fillMaxSize(),
                     ) {
                         // Ancestor chain with continuous vertical connecting wire
-                        items(conv.ancestors, key = { "anc_${it.id}" }) { anc ->
+                        items(
+                            items = conv.ancestors,
+                            key = { "anc_${it.id}" },
+                            contentType = { tweetContentType(it) },
+                        ) { anc ->
+                            val ancOverride = overrides[anc.id]
+                            val effectiveAnc = remember(anc, ancOverride) { app.tweetOverrides.applySingle(anc, ancOverride) }
                             Column {
-                                TweetCard(tweet = anc, showThreadRailBelow = true)
+                                TweetCard(
+                                    tweet = anc,
+                                    showThreadRailBelow = true,
+                                    settingsOverride = settings,
+                                    effectiveTweetOverride = effectiveAnc,
+                                )
                                 Box(
                                     Modifier
                                         .padding(start = 35.dp)
@@ -516,17 +541,23 @@ fun ThreadDetailScreen(tweetId: String, authorHandle: String = "") {
 
                         // Focal tweet
                         conv.focalTweet?.let { focalTweet ->
-                            item(key = "focal_${focalTweet.id}") {
+                            item(key = "focal_${focalTweet.id}", contentType = "focal_tweet") {
+                                val focalOverride = overrides[focalTweet.id]
+                                val effectiveFocal = remember(focalTweet, focalOverride) {
+                                    app.tweetOverrides.applySingle(focalTweet, focalOverride)
+                                }
                                 TweetCard(
                                     tweet = focalTweet,
                                     isFocal = true,
                                     onClick = {},
+                                    settingsOverride = settings,
+                                    effectiveTweetOverride = effectiveFocal,
                                 )
                             }
                         }
 
                         // Replies / Quotes tab switch + Reply Sort selector
-                        item(key = "thread_tabs") {
+                        item(key = "thread_tabs", contentType = "thread_tabs") {
                             Column(Modifier.fillMaxWidth().padding(top = 10.dp, bottom = 6.dp)) {
                                 Row(
                                     Modifier.fillMaxWidth(),
@@ -571,7 +602,7 @@ fun ThreadDetailScreen(tweetId: String, authorHandle: String = "") {
 
                         if (activeTab == 0) {
                             if (syncingReplies && flatNodes.isEmpty()) {
-                                item(key = "replies_syncing") {
+                                item(key = "replies_syncing", contentType = "loading") {
                                     LinearProgressIndicator(
                                         modifier = Modifier
                                             .fillMaxWidth()
@@ -580,7 +611,7 @@ fun ThreadDetailScreen(tweetId: String, authorHandle: String = "") {
                                     )
                                 }
                             } else if (flatNodes.isEmpty() && !loading) {
-                                item(key = "no_replies") {
+                                item(key = "no_replies", contentType = "empty") {
                                     ExpressiveEmptyState(
                                         icon = Icons.Rounded.Forum,
                                         title = "No replies yet",
@@ -591,9 +622,11 @@ fun ThreadDetailScreen(tweetId: String, authorHandle: String = "") {
                                 itemsIndexed(
                                     items = flatNodes,
                                     key = { _, n -> "rn_${n.tweet.id}" },
+                                    contentType = { _, n -> if (n.isCollapsed) "reply_collapsed" else "reply_node" },
                                 ) { _, node ->
-                                    val resolvedTweet = remember(node.tweet, overrides) {
-                                        app.tweetOverrides.apply(node.tweet)
+                                    val nodeOverride = overrides[node.tweet.id]
+                                    val resolvedTweet = remember(node.tweet, nodeOverride) {
+                                        app.tweetOverrides.applySingle(node.tweet, nodeOverride)
                                     }
                                     ConnectedReplyRow(
                                         node = node,
@@ -614,7 +647,7 @@ fun ThreadDetailScreen(tweetId: String, authorHandle: String = "") {
                                     if (node.isLastInBranch) Spacer(Modifier.height(10.dp))
                                 }
                                 conv.bottomCursor?.let { cursor ->
-                                    item(key = "more_replies") {
+                                    item(key = "more_replies", contentType = "loading_more") {
                                         Box(Modifier.fillMaxWidth().padding(vertical = 8.dp), contentAlignment = Alignment.Center) {
                                             if (loadingMore) {
                                                 CircularProgressIndicator(Modifier.size(24.dp), strokeWidth = 2.dp)
@@ -628,8 +661,8 @@ fun ThreadDetailScreen(tweetId: String, authorHandle: String = "") {
                                 }
                             }
                         } else {
-                            if (quotes.isEmpty()) {
-                                item(key = "no_quotes") {
+                            if (visibleQuotes.isEmpty()) {
+                                item(key = "no_quotes", contentType = "empty") {
                                     ExpressiveEmptyState(
                                         icon = Icons.Rounded.FormatQuote,
                                         title = "No quote posts yet",
@@ -637,12 +670,18 @@ fun ThreadDetailScreen(tweetId: String, authorHandle: String = "") {
                                     )
                                 }
                             } else {
-                                items(quotes, key = { "q_${it.id}" }) { q ->
+                                items(
+                                    items = visibleQuotes,
+                                    key = { "q_${it.id}" },
+                                    contentType = { tweetContentType(it) },
+                                ) { q ->
+                                    val qOverride = overrides[q.id]
+                                    val effectiveQ = remember(q, qOverride) { app.tweetOverrides.applySingle(q, qOverride) }
                                     Box(Modifier.padding(bottom = 8.dp)) {
                                         TweetCard(
                                             tweet = q,
                                             settingsOverride = settings,
-                                            effectiveTweetOverride = app.tweetOverrides.apply(q),
+                                            effectiveTweetOverride = effectiveQ,
                                         )
                                     }
                                 }
@@ -655,348 +694,4 @@ fun ThreadDetailScreen(tweetId: String, authorHandle: String = "") {
     }
 }
 
-@OptIn(ExperimentalFoundationApi::class, androidx.compose.material3.ExperimentalMaterial3Api::class)
-@Composable
-private fun ConnectedReplyRow(
-    node: ReplyNode,
-    tweet: Tweet,
-    settings: Settings,
-    railColors: List<Color>,
-    isOp: Boolean,
-    isExpanding: Boolean,
-    onToggleCollapse: () -> Unit,
-    onShowMore: (String) -> Unit,
-) {
-    val nav = LocalNavigator.current
-    val cs = MaterialTheme.colorScheme
-    val actions = LocalActionColors.current
-    val scope = rememberCoroutineScope()
 
-    val commentCornerFactor = settings.commentCornerRoundness.factor
-    val outerRadius = (20f * commentCornerFactor).dp
-    val calmComments = settings.commentsCalm
-    val shape = RoundedCornerShape(
-        topStart = if (node.isFirstInBranch) outerRadius else 0.dp,
-        topEnd = if (node.isFirstInBranch) outerRadius else 0.dp,
-        bottomStart = if (node.isLastInBranch) outerRadius else 0.dp,
-        bottomEnd = if (node.isLastInBranch) outerRadius else 0.dp,
-    )
-    val railColor = railColors[node.depth % railColors.size].copy(alpha = 0.62f)
-    val rowBg = if (calmComments) cs.surface else cs.surfaceContainerLow
-
-    val openReplyMenu: () -> Unit = {
-        app.scope.launch {
-            Overlays.show<Unit> { done ->
-                ModalBottomSheet(onDismissRequest = { done(null) }) {
-                    Column(Modifier.fillMaxWidth().navigationBarsPadding().padding(bottom = 14.dp)) {
-                        MenuGroup {
-                            item("Reply", Icons.AutoMirrored.Rounded.Reply) {
-                                done(null)
-                                nav.openComposer(replyToTweetId = tweet.id, replyToHandle = tweet.author.handle)
-                            }
-                            item(if (node.isCollapsed) "Expand replies" else "Collapse replies", Icons.Rounded.UnfoldLess) {
-                                done(null)
-                                onToggleCollapse()
-                            }
-                            item("Share as image", Icons.Rounded.Share) {
-                                done(null)
-                                shareTweetAsImage(tweet)
-                            }
-                            item("Open reply as thread", Icons.Rounded.QuestionAnswer) {
-                                done(null)
-                                nav.openTweet(tweet)
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    val rowContent: @Composable () -> Unit = {
-        Surface(
-            shape = shape,
-            color = rowBg,
-            modifier = Modifier
-                .fillMaxWidth()
-                .animateContentSize(spring(dampingRatio = 0.82f, stiffness = 480f))
-                .combinedClickable(
-                    onClick = { if (settings.tapToCollapse) onToggleCollapse() else nav.openTweet(tweet) },
-                    onLongClick = openReplyMenu,
-                )
-                .testTag("reply_node_${tweet.id}"),
-        ) {
-            Column {
-                Row(
-                    Modifier
-                        .fillMaxWidth()
-                        .height(IntrinsicSize.Min)
-                        .padding(start = 12.dp, end = 12.dp, top = 10.dp, bottom = if (node.isLastInBranch) 12.dp else 6.dp),
-                ) {
-                    if (settings.commentAvatars) {
-                        Column(
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            modifier = Modifier.width(34.dp).fillMaxHeight(),
-                        ) {
-                            XAvatar(
-                                user = tweet.author,
-                                size = 32.dp,
-                                onClick = { nav.openUser(tweet.author.handle) },
-                            )
-                            if (!node.isLastInBranch || node.hiddenChildCount > 0) {
-                                Spacer(Modifier.height(4.dp))
-                                Box(
-                                    Modifier
-                                        .width(2.dp)
-                                        .weight(1f)
-                                        .background(railColor),
-                                )
-                            }
-                        }
-                        Spacer(Modifier.width(10.dp))
-                    } else if (!node.isLastInBranch || node.hiddenChildCount > 0) {
-                        Box(
-                            Modifier
-                                .width(2.dp)
-                                .fillMaxHeight()
-                                .background(railColor),
-                        )
-                        Spacer(Modifier.width(10.dp))
-                    }
-                    Column(Modifier.weight(1f)) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text(
-                                tweet.author.displayName.ifBlank { tweet.author.handle },
-                                style = MaterialTheme.typography.labelLarge,
-                                fontWeight = FontWeight.SemiBold,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f, fill = false),
-                            )
-                            VerifiedBadge(tweet.author.verifiedType, tweet.author.isProtected)
-                            if (isOp) {
-                                Spacer(Modifier.width(4.dp))
-                                Text(
-                                    "Author",
-                                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
-                                    fontWeight = FontWeight.Bold,
-                                    color = cs.onPrimaryContainer,
-                                    modifier = Modifier
-                                        .background(cs.primaryContainer, RoundedCornerShape(6.dp))
-                                        .padding(horizontal = 5.dp, vertical = 1.dp),
-                                )
-                            }
-                            Text(
-                                " · ${relativeTime(tweet.createdAtMs / 1000.0)}",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = cs.onSurfaceVariant,
-                                maxLines = 1,
-                            )
-                            if (node.isCollapsed) {
-                                Spacer(Modifier.width(4.dp))
-                                Icon(Icons.Rounded.ExpandMore, "Expand", Modifier.size(16.dp), tint = cs.primary)
-                            }
-                        }
-                        if (node.isCollapsed) {
-                            Text(
-                                if (node.hiddenChildCount > 0) "+${node.hiddenChildCount} replies collapsed · tap to expand"
-                                else "Collapsed · tap to expand",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = cs.primary,
-                                modifier = Modifier.padding(top = 2.dp),
-                            )
-                        } else {
-                            if (tweet.text.isNotBlank()) {
-                                Spacer(Modifier.height(4.dp))
-                                TweetRichText(
-                                    text = tweet.text,
-                                    style = MaterialTheme.typography.bodyMedium.copy(
-                                        fontSize = (14.5f * settings.commentTextScale).sp,
-                                        lineHeight = (20f * settings.commentTextScale).sp,
-                                    ),
-                                    onMentionClick = { nav.openUser(it) },
-                                    onHashtagClick = { nav.openSearch(it) },
-                                    onUrlClick = { nav.openLink(it) },
-                                    onBodyClick = { nav.openTweet(tweet) },
-                                )
-                            }
-                            Spacer(Modifier.height(6.dp))
-                            Row(
-                                horizontalArrangement = Arrangement.spacedBy(16.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                ReplyActionChip(
-                                    icon = Icons.Outlined.ChatBubbleOutline,
-                                    count = tweet.metrics.replies,
-                                    tint = cs.onSurfaceVariant,
-                                    onClick = { nav.openComposer(replyToTweetId = tweet.id, replyToHandle = tweet.author.handle) },
-                                )
-                                ReplyActionChip(
-                                    icon = if (tweet.viewerState.liked) Icons.Rounded.Favorite else Icons.Outlined.FavoriteBorder,
-                                    count = tweet.metrics.likes,
-                                    tint = if (tweet.viewerState.liked) actions.like else cs.onSurfaceVariant,
-                                    onClick = {
-                                        val target = !tweet.viewerState.liked
-                                        app.tweetOverrides.setLiked(tweet, target)
-                                        scope.launch {
-                                            runCatching { app.repository.setLike(tweet.id, target).getOrThrow() }
-                                                .onFailure {
-                                                    app.tweetOverrides.setLiked(tweet, !target)
-                                                    nav.showActionError(if (target) "like reply" else "unlike reply", it)
-                                                }
-                                        }
-                                    },
-                                )
-                                ReplyActionChip(
-                                    icon = Icons.Rounded.Repeat,
-                                    count = tweet.metrics.reposts,
-                                    tint = if (tweet.viewerState.reposted) actions.repost else cs.onSurfaceVariant,
-                                    onClick = {
-                                        val target = !tweet.viewerState.reposted
-                                        app.tweetOverrides.setReposted(tweet, target)
-                                        scope.launch {
-                                            runCatching { app.repository.setRepost(tweet.id, target).getOrThrow() }
-                                                .onFailure {
-                                                    app.tweetOverrides.setReposted(tweet, !target)
-                                                    nav.showActionError("repost reply", it)
-                                                }
-                                        }
-                                    },
-                                )
-                                ReplyActionChip(
-                                    icon = if (tweet.viewerState.bookmarked) Icons.Rounded.Bookmark else Icons.Outlined.BookmarkBorder,
-                                    count = 0,
-                                    tint = if (tweet.viewerState.bookmarked) actions.bookmark else cs.onSurfaceVariant,
-                                    onClick = {
-                                        val target = !tweet.viewerState.bookmarked
-                                        app.tweetOverrides.setBookmarked(tweet, target)
-                                        scope.launch {
-                                            runCatching { app.repository.setBookmark(tweet.id, target).getOrThrow() }
-                                                .onFailure {
-                                                    app.tweetOverrides.setBookmarked(tweet, !target)
-                                                    nav.showActionError("bookmark reply", it)
-                                                }
-                                        }
-                                    },
-                                )
-                            }
-                            if (!node.showMoreCursor.isNullOrBlank()) {
-                                Spacer(Modifier.height(6.dp))
-                                if (isExpanding) {
-                                    CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
-                                } else {
-                                    Text(
-                                        node.showMoreLabel,
-                                        style = MaterialTheme.typography.labelMedium,
-                                        color = cs.primary,
-                                        fontWeight = FontWeight.SemiBold,
-                                        modifier = Modifier.clickable { onShowMore(node.showMoreCursor) },
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
-                if (!node.isLastInBranch) {
-                    HorizontalDivider(
-                        modifier = Modifier.padding(start = 56.dp, end = 12.dp),
-                        color = cs.outlineVariant.copy(alpha = 0.25f),
-                    )
-                }
-            }
-        }
-    }
-
-    fun swipeSpecFor(action: SwipeAction): SwipeSpec? = when (action) {
-        SwipeAction.NONE -> null
-        SwipeAction.LIKE -> SwipeSpec(
-            icon = if (tweet.viewerState.liked) Icons.Rounded.Favorite else Icons.Outlined.FavoriteBorder,
-            color = actions.like,
-            onTrigger = {
-                val target = !tweet.viewerState.liked
-                app.tweetOverrides.setLiked(tweet, target)
-                scope.launch {
-                    runCatching { app.repository.setLike(tweet.id, target).getOrThrow() }
-                        .onFailure {
-                            app.tweetOverrides.setLiked(tweet, !target)
-                            nav.showActionError(if (target) "like reply" else "unlike reply", it)
-                        }
-                }
-            },
-        )
-        SwipeAction.REPOST -> SwipeSpec(
-            icon = Icons.Rounded.Repeat,
-            color = actions.repost,
-            onTrigger = {
-                val target = !tweet.viewerState.reposted
-                app.tweetOverrides.setReposted(tweet, target)
-                scope.launch {
-                    runCatching { app.repository.setRepost(tweet.id, target).getOrThrow() }
-                        .onFailure {
-                            app.tweetOverrides.setReposted(tweet, !target)
-                            nav.showActionError("repost reply", it)
-                        }
-                }
-            },
-        )
-        SwipeAction.BOOKMARK -> SwipeSpec(
-            icon = if (tweet.viewerState.bookmarked) Icons.Rounded.Bookmark else Icons.Outlined.BookmarkBorder,
-            color = actions.bookmark,
-            onTrigger = {
-                val target = !tweet.viewerState.bookmarked
-                app.tweetOverrides.setBookmarked(tweet, target)
-                scope.launch {
-                    runCatching { app.repository.setBookmark(tweet.id, target).getOrThrow() }
-                        .onFailure {
-                            app.tweetOverrides.setBookmarked(tweet, !target)
-                            nav.showActionError("bookmark reply", it)
-                        }
-                }
-            },
-        )
-        SwipeAction.REPLY -> SwipeSpec(
-            icon = Icons.AutoMirrored.Rounded.Reply,
-            color = cs.primary,
-            onTrigger = { nav.openComposer(replyToTweetId = tweet.id, replyToHandle = tweet.author.handle) },
-        )
-        SwipeAction.COLLAPSE -> SwipeSpec(
-            icon = Icons.Rounded.UnfoldLess,
-            color = cs.secondary,
-            onTrigger = onToggleCollapse,
-        )
-        SwipeAction.TRANSLATE -> SwipeSpec(
-            icon = Icons.Rounded.Translate,
-            color = cs.tertiary,
-            onTrigger = openReplyMenu,
-        )
-    }
-
-    if (!settings.swipeActionsEnabled) {
-        rowContent()
-    } else {
-        SwipeActions(
-            start = swipeSpecFor(settings.swipeCommentStart),
-            end = swipeSpecFor(settings.swipeCommentEnd),
-            corner = if (node.isFirstInBranch && node.isLastInBranch) outerRadius else 0.dp,
-        ) {
-            rowContent()
-        }
-    }
-}
-
-@Composable
-private fun ReplyActionChip(icon: androidx.compose.ui.graphics.vector.ImageVector, count: Long, tint: Color, onClick: () -> Unit) {
-    Row(
-        Modifier
-            .clip(CircleShape)
-            .clickable(onClick = onClick)
-            .padding(vertical = 2.dp, horizontal = 2.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(3.dp),
-    ) {
-        Icon(icon, null, Modifier.size(16.dp), tint = tint)
-        if (count > 0) {
-            Text(formatCount(count.toInt()), style = MaterialTheme.typography.labelSmall, color = tint)
-        }
-    }
-}

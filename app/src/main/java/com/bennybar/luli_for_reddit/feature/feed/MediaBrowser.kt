@@ -2,6 +2,7 @@ package com.bennybar.luli_for_reddit.feature.feed
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -17,6 +18,7 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.pager.VerticalPager
 import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
@@ -60,6 +62,7 @@ import com.bennybar.luli_for_reddit.model.MediaType
 import com.bennybar.luli_for_reddit.model.Tweet
 import com.bennybar.luli_for_reddit.nav.LocalNavigator
 import com.bennybar.luli_for_reddit.settings.BrowseMediaKind
+import com.bennybar.luli_for_reddit.ui.theme.LocalActionColors
 import kotlinx.coroutines.launch
 
 /**
@@ -190,24 +193,15 @@ fun MediaBrowserScreen(feedKey: String = "home") {
                                     }
                                 }
                                 Spacer(Modifier.width(12.dp))
+                                val actions = LocalActionColors.current
                                 Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                     MediaOverlayAction(
                                         icon = if (tweet.viewerState.liked) Icons.Rounded.Favorite else Icons.Outlined.FavoriteBorder,
                                         contentDescription = if (tweet.viewerState.liked) "Unlike post" else "Like post",
                                         label = if (tweet.metrics.likes > 0) formatCount(tweet.metrics.likes.toInt()) else null,
-                                        tint = if (tweet.viewerState.liked) Color(0xFFFF4D6D) else Color.White,
+                                        tint = if (tweet.viewerState.liked) actions.like else Color.White,
                                     ) {
-                                        val next = !tweet.viewerState.liked
-                                        app.tweetOverrides.setLiked(tweet, next)
-                                        app.forYou.learner.like(tweet, next)
-                                        scope.launch {
-                                            runCatching { app.repository.setLike(tweet.id, next).getOrThrow() }
-                                                .onFailure {
-                                                    app.tweetOverrides.setLiked(tweet, !next)
-                                                    app.forYou.learner.like(tweet, !next)
-                                                    nav.showActionError(if (next) "like post" else "unlike post", it)
-                                                }
-                                        }
+                                        app.actions.toggleLike(tweet, nav)
                                     }
                                     MediaOverlayAction(
                                         icon = Icons.Outlined.ChatBubbleOutline,
@@ -217,19 +211,9 @@ fun MediaBrowserScreen(feedKey: String = "home") {
                                     MediaOverlayAction(
                                         icon = if (tweet.viewerState.bookmarked) Icons.Rounded.Bookmark else Icons.Outlined.BookmarkBorder,
                                         contentDescription = if (tweet.viewerState.bookmarked) "Remove bookmark" else "Bookmark post",
-                                        tint = if (tweet.viewerState.bookmarked) Color(0xFFFFD166) else Color.White,
+                                        tint = if (tweet.viewerState.bookmarked) actions.bookmark else Color.White,
                                     ) {
-                                        val next = !tweet.viewerState.bookmarked
-                                        app.tweetOverrides.setBookmarked(tweet, next)
-                                        app.forYou.learner.bookmark(tweet, next)
-                                        scope.launch {
-                                            runCatching { app.repository.setBookmark(tweet.id, next).getOrThrow() }
-                                                .onFailure {
-                                                    app.tweetOverrides.setBookmarked(tweet, !next)
-                                                    app.forYou.learner.bookmark(tweet, !next)
-                                                    nav.showActionError("bookmark post", it)
-                                                }
-                                        }
+                                        app.actions.toggleBookmark(tweet, nav)
                                     }
                                     MediaOverlayAction(
                                         icon = Icons.Rounded.Share,
@@ -245,7 +229,7 @@ fun MediaBrowserScreen(feedKey: String = "home") {
             }
         }
 
-        // Top overlay bar with back button & media kind chips
+        // Top overlay bar with back button & horizontally scrollable media kind chips
         Row(
             Modifier
                 .align(Alignment.TopCenter)
@@ -259,18 +243,26 @@ fun MediaBrowserScreen(feedKey: String = "home") {
             IconButton(onClick = { nav.pop() }) {
                 Icon(Icons.AutoMirrored.Rounded.ArrowBack, "Back", tint = Color.White)
             }
-            BrowseMediaKind.entries.forEach { k ->
-                FilterChip(
-                    selected = kind == k,
-                    onClick = { app.settings.setBrowseMediaKind(k) },
-                    label = { Text(k.label, style = MaterialTheme.typography.labelSmall) },
-                    colors = FilterChipDefaults.filterChipColors(
-                        selectedContainerColor = Color.White,
-                        selectedLabelColor = Color.Black,
-                        containerColor = Color.Black.copy(alpha = 0.45f),
-                        labelColor = Color.White,
-                    ),
-                )
+            Row(
+                modifier = Modifier
+                    .weight(1f)
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                BrowseMediaKind.entries.forEach { k ->
+                    FilterChip(
+                        selected = kind == k,
+                        onClick = { app.settings.setBrowseMediaKind(k) },
+                        label = { Text(k.label, style = MaterialTheme.typography.labelSmall) },
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = Color.White,
+                            selectedLabelColor = Color.Black,
+                            containerColor = Color.Black.copy(alpha = 0.45f),
+                            labelColor = Color.White,
+                        ),
+                    )
+                }
             }
         }
     }

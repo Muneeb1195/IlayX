@@ -2,6 +2,8 @@ package com.bennybar.luli_for_reddit.feature.home
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -183,6 +185,7 @@ fun FrontpageTab(bottomBarSpace: Dp) {
 
             // Expressive rounded stadium timeline selector
             val view = rememberView()
+            val resetBottomBar = LocalResetBottomBar.current
             LazyRow(
                 contentPadding = PaddingValues(horizontal = 14.dp, vertical = 2.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -197,6 +200,7 @@ fun FrontpageTab(bottomBarSpace: Dp) {
                             if (idx != safeIdx) {
                                 Haptics.selection(view)
                                 selectedIdx = idx
+                                resetBottomBar?.invoke()
                             }
                         },
                     )
@@ -216,13 +220,23 @@ fun FrontpageTab(bottomBarSpace: Dp) {
         }
 
         if (app.session.isSignedIn) {
+            val bottomBarVisible = LocalBottomBarVisible.current
+            val fabBottomPadding by animateDpAsState(
+                targetValue = if (bottomBarVisible) (bottomBarSpace - 6.dp).coerceAtLeast(16.dp) else 16.dp,
+                animationSpec = spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = 460f),
+                label = "homeFabBottomPad",
+            )
+            val resetBottomBar = LocalResetBottomBar.current
             FeedFab(
                 kind = settings.homeFab,
                 expanded = fabScroll.expanded,
                 hideOnScroll = settings.fabHideOnScroll,
                 onNewPost = { nav.openComposer() },
                 onSearch = { nav.openSearch() },
-                onTop = { scope.launch { listState.animateScrollToItem(0) } },
+                onTop = {
+                    resetBottomBar?.invoke()
+                    scope.launch { listState.animateScrollToItem(0) }
+                },
                 onRefresh = { controller.refresh() },
                 onHideRead = {
                     val next = !settings.hideReadPosts
@@ -233,7 +247,7 @@ fun FrontpageTab(bottomBarSpace: Dp) {
                 modifier = Modifier
                     .align(Alignment.BottomEnd)
                     .navigationBarsPadding()
-                    .padding(end = 18.dp, bottom = bottomBarSpace - 6.dp)
+                    .padding(end = 18.dp, bottom = fabBottomPadding)
                     .testTag("home_compose_fab"),
             )
         }

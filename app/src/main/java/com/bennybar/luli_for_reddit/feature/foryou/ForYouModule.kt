@@ -1,6 +1,7 @@
 package com.bennybar.luli_for_reddit.feature.foryou
 
 import com.bennybar.luli_for_reddit.AppContainer
+import com.bennybar.luli_for_reddit.core.net.runCatchingCancellable
 import com.bennybar.luli_for_reddit.model.TimelinePage
 import com.bennybar.luli_for_reddit.model.Tweet
 import com.bennybar.luli_for_reddit.state.UserScoped
@@ -9,6 +10,8 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
@@ -59,16 +62,24 @@ class ForYouModule(private val c: AppContainer) : UserScoped {
 
     fun metaFor(tweetId: String): ForYouMeta? = _meta.value[tweetId]
 
+    private fun updateMeta(incoming: Map<String, ForYouMeta>, merge: Boolean) {
+        if (!merge) {
+            _meta.value = capMap(incoming, MAX_META_ENTRIES)
+        } else {
+            _meta.update { prev -> capMap(prev + incoming, MAX_META_ENTRIES) }
+        }
+    }
+
     /** Instant cache-first Ilay Mix from in-memory/disk cached Home timelines (zero network wait). */
     suspend fun loadCachedIlayMix(): TimelinePage? {
-        val cachedFollowing = runCatching { c.repository.readCachedHome(following = true) }.getOrNull()
-        val cachedForYou = runCatching { c.repository.readCachedHome(following = false) }.getOrNull()
+        val cachedFollowing = runCatchingCancellable { c.repository.readCachedHome(following = true) }.getOrNull()
+        val cachedForYou = runCatchingCancellable { c.repository.readCachedHome(following = false) }.getOrNull()
         val candidates = ArrayList<XCandidate>()
         cachedFollowing?.tweets.orEmpty().forEach { candidates.add(XCandidate(it, "following")) }
         cachedForYou?.tweets.orEmpty().forEach { candidates.add(XCandidate(it, "foryou")) }
         if (candidates.isEmpty()) return null
         val result = rankCandidates(candidates, pageSize = 60)
-        _meta.value = _meta.value + result.meta
+        updateMeta(result.meta, merge = true)
         val cursor = encodeMixCursor(
             forYou = cachedForYou?.bottomCursor,
             following = cachedFollowing?.bottomCursor,
@@ -90,31 +101,34 @@ class ForYouModule(private val c: AppContainer) : UserScoped {
         onPartial: (TimelinePage) -> Unit = {},
     ): TimelinePage = coroutineScope {
         val pinnedListId = c.settings.value.pinnedListIds.firstOrNull()
-        val lock = kotlinx.coroutines.sync.Mutex()
+        val lock = Mutex()
         var forYouPage: TimelinePage? = null
         var followingPage: TimelinePage? = null
         var listPage: TimelinePage? = null
         var emittedPartial = false
 
         suspend fun buildRankedPage(mergeMeta: Boolean): TimelinePage {
+            val (fySnap, flSnap, lsSnap) = lock.withLock {
+                Triple(forYouPage, followingPage, listPage)
+            }
             val candidates = ArrayList<XCandidate>()
-            followingPage?.tweets.orEmpty().forEach { candidates.add(XCandidate(it, "following")) }
-            listPage?.tweets.orEmpty().forEach { candidates.add(XCandidate(it, "list")) }
-            forYouPage?.tweets.orEmpty().forEach { candidates.add(XCandidate(it, "foryou")) }
+            flSnap?.tweets.orEmpty().forEach { candidates.add(XCandidate(it, "following")) }
+            lsSnap?.tweets.orEmpty().forEach { candidates.add(XCandidate(it, "list")) }
+            fySnap?.tweets.orEmpty().forEach { candidates.add(XCandidate(it, "foryou")) }
             if (candidates.isEmpty()) return TimelinePage(emptyList())
             val result = rankCandidates(candidates, pageSize = 60)
-            _meta.value = if (mergeMeta) _meta.value + result.meta else result.meta
+            updateMeta(result.meta, merge = mergeMeta)
             val cursor = encodeMixCursor(
-                forYou = forYouPage?.bottomCursor,
-                following = followingPage?.bottomCursor,
-                list = listPage?.bottomCursor,
+                forYou = fySnap?.bottomCursor,
+                following = flSnap?.bottomCursor,
+                list = lsSnap?.bottomCursor,
             )
             return TimelinePage(tweets = result.ranked, bottomCursor = cursor)
         }
 
         val forYouJob = async {
             val page = kotlinx.coroutines.withTimeoutOrNull(PRIMARY_SOURCE_TIMEOUT_MS) {
-                runCatching { c.repository.homeTimeline(forYou = true, forceRefresh = forceRefresh) }.getOrNull()
+                runCatchingCancellable { c.repository.homeTimeline(forYou = true, forceRefresh = forceRefresh) }.getOrNull()
             }
             if (page != null && page.tweets.isNotEmpty()) {
                 val partial = lock.withLock {
@@ -131,7 +145,7 @@ class ForYouModule(private val c: AppContainer) : UserScoped {
 
         val followingJob = async {
             val page = kotlinx.coroutines.withTimeoutOrNull(SECONDARY_SOURCE_TIMEOUT_MS) {
-                runCatching { c.repository.homeTimeline(forYou = false, forceRefresh = forceRefresh) }.getOrNull()
+                runCatchingCancellable { c.repository.homeTimeline(forYou = false, forceRefresh = forceRefresh) }.getOrNull()
             }
             if (page != null && page.tweets.isNotEmpty()) {
                 val partial = lock.withLock {
@@ -149,7 +163,7 @@ class ForYouModule(private val c: AppContainer) : UserScoped {
         val listJob = async {
             if (pinnedListId.isNullOrBlank()) null
             else kotlinx.coroutines.withTimeoutOrNull(SECONDARY_SOURCE_TIMEOUT_MS) {
-                runCatching { c.repository.listTimeline(pinnedListId, forceRefresh = forceRefresh) }.getOrNull()
+                runCatchingCancellable { c.repository.listTimeline(pinnedListId, forceRefresh = forceRefresh) }.getOrNull()
             }?.also { page ->
                 if (page.tweets.isNotEmpty()) {
                     lock.withLock { listPage = page }
@@ -173,20 +187,20 @@ class ForYouModule(private val c: AppContainer) : UserScoped {
         val fyDef = async {
             val cur = cursors.forYou ?: return@async null
             kotlinx.coroutines.withTimeoutOrNull(PAGE_SOURCE_TIMEOUT_MS) {
-                runCatching { c.repository.homeTimeline(forYou = true, cursor = cur) }.getOrNull()
+                runCatchingCancellable { c.repository.homeTimeline(forYou = true, cursor = cur) }.getOrNull()
             }
         }
         val flDef = async {
             val cur = cursors.following ?: return@async null
             kotlinx.coroutines.withTimeoutOrNull(PAGE_SOURCE_TIMEOUT_MS) {
-                runCatching { c.repository.homeTimeline(forYou = false, cursor = cur) }.getOrNull()
+                runCatchingCancellable { c.repository.homeTimeline(forYou = false, cursor = cur) }.getOrNull()
             }
         }
         val lsDef = async {
             val cur = cursors.list ?: return@async null
             if (pinnedListId.isNullOrBlank()) return@async null
             kotlinx.coroutines.withTimeoutOrNull(PAGE_SOURCE_TIMEOUT_MS) {
-                runCatching { c.repository.listTimeline(pinnedListId, cursor = cur) }.getOrNull()
+                runCatchingCancellable { c.repository.listTimeline(pinnedListId, cursor = cur) }.getOrNull()
             }
         }
 
@@ -201,7 +215,7 @@ class ForYouModule(private val c: AppContainer) : UserScoped {
         if (candidates.isEmpty()) return@coroutineScope TimelinePage(emptyList())
 
         val result = rankCandidates(candidates, pageSize = 50)
-        _meta.value = _meta.value + result.meta
+        updateMeta(result.meta, merge = true)
         val nextCursor = encodeMixCursor(
             forYou = fyPage?.bottomCursor?.takeIf { it != cursors.forYou },
             following = flPage?.bottomCursor?.takeIf { it != cursors.following },
@@ -233,6 +247,18 @@ class ForYouModule(private val c: AppContainer) : UserScoped {
         private const val PRIMARY_SOURCE_TIMEOUT_MS = 6_000L
         private const val SECONDARY_SOURCE_TIMEOUT_MS = 3_500L
         private const val PAGE_SOURCE_TIMEOUT_MS = 4_500L
+        internal const val MAX_META_ENTRIES = 400
+
+        internal fun <K, V> capMap(source: Map<K, V>, maxEntries: Int): Map<K, V> {
+            if (source.size <= maxEntries) return source
+            val drop = source.size - maxEntries
+            val out = LinkedHashMap<K, V>(maxEntries)
+            var idx = 0
+            for ((k, v) in source) {
+                if (idx++ >= drop) out[k] = v
+            }
+            return out
+        }
     }
 }
 
@@ -260,47 +286,63 @@ internal fun decodeMixCursor(raw: String?): MixCursors {
     )
 }
 
-/** Single place where Ilay Mix learns from user interactions. */
-class ForYouLearner internal constructor(private val m: ForYouModule) {
-    private val seen = HashSet<String>()
-    private val passive = HashSet<String>()
+/** Single place where Ilay Mix learns from user interactions. Thread-safe and bounded. */
+class ForYouLearner internal constructor(
+    private val m: ForYouModule,
+    private val maxSessionEntries: Int = MAX_SESSION_DEDUPE,
+) {
+    private val lock = Any()
+    private val seen = LinkedHashSet<String>()
+    private val passive = LinkedHashSet<String>()
 
-    fun resetSession() {
+    private fun markOnce(set: LinkedHashSet<String>, key: String): Boolean = synchronized(lock) {
+        if (!set.add(key)) return@synchronized false
+        while (set.size > maxSessionEntries) {
+            val oldest = set.firstOrNull() ?: break
+            set.remove(oldest)
+        }
+        true
+    }
+
+    internal fun sessionSeenCount(): Int = synchronized(lock) { seen.size }
+    internal fun sessionPassiveCount(): Int = synchronized(lock) { passive.size }
+
+    fun resetSession() = synchronized(lock) {
         seen.clear()
         passive.clear()
     }
 
     fun impression(tweet: Tweet) {
-        if (!seen.add(tweet.id)) return
+        if (!markOnce(seen, tweet.id)) return
         m.impressions.record(tweet.id)
         m.typeStats.recordSeen(XKeywords.mediaTypeKey(tweet))
     }
 
     fun open(tweet: Tweet) {
-        if (!passive.add("open:${tweet.id}")) return
+        if (!markOnce(passive, "open:${tweet.id}")) return
         bumpAll(tweet, authorDelta = 0.25, keywordDelta = 0.12)
     }
 
     fun dwell(tweet: Tweet) {
-        if (!passive.add("dwell:${tweet.id}")) return
+        if (!markOnce(passive, "dwell:${tweet.id}")) return
         bumpAll(tweet, authorDelta = 0.35, keywordDelta = 0.18)
         m.typeStats.recordEngaged(XKeywords.mediaTypeKey(tweet))
     }
 
     fun read(tweet: Tweet, long: Boolean) {
         val tag = if (long) "longread:${tweet.id}" else "read:${tweet.id}"
-        if (!passive.add(tag)) return
+        if (!markOnce(passive, tag)) return
         val w = if (long) 0.55 else 0.3
         bumpAll(tweet, authorDelta = w, keywordDelta = w * 0.5)
     }
 
     fun bounce(tweet: Tweet) {
-        if (!passive.add("bounce:${tweet.id}")) return
+        if (!markOnce(passive, "bounce:${tweet.id}")) return
         bumpAll(tweet, authorDelta = -0.15, keywordDelta = -0.08)
     }
 
     fun viewMedia(tweet: Tweet) {
-        if (!passive.add("media:${tweet.id}")) return
+        if (!markOnce(passive, "media:${tweet.id}")) return
         bumpAll(tweet, authorDelta = 0.2, keywordDelta = 0.1)
         m.typeStats.recordEngaged(XKeywords.mediaTypeKey(tweet))
     }
@@ -334,5 +376,9 @@ class ForYouLearner internal constructor(private val m: ForYouModule) {
         for (kw in XKeywords.extract(tweet.text, limit = 6)) {
             m.keywordInterest.bump(kw, keywordDelta)
         }
+    }
+
+    companion object {
+        internal const val MAX_SESSION_DEDUPE = 2_000
     }
 }

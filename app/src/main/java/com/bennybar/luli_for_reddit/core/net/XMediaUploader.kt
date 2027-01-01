@@ -2,6 +2,7 @@ package com.bennybar.luli_for_reddit.core.net
 
 import android.content.ContentResolver
 import android.net.Uri
+import android.provider.OpenableColumns
 import com.bennybar.luli_for_reddit.core.XConstants
 import com.bennybar.luli_for_reddit.core.storage.XAccountSession
 import kotlinx.coroutines.Dispatchers
@@ -15,11 +16,13 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONObject
+import java.io.ByteArrayInputStream
+import java.io.InputStream
 
 /**
  * First-party chunked media uploader targeting `https://upload.x.com/i/media/upload.json`.
  * Supports images (`tweet_image`), animated GIFs (`tweet_gif`), videos (`tweet_video`),
- * and DM photos (`dm_image`) via X's INIT -> 2MB chunked APPEND -> FINALIZE -> STATUS flow.
+ * and DM photos (`dm_image`) via X's INIT -> 2MB streaming APPEND -> FINALIZE -> STATUS flow.
  */
 class XMediaUploader(
     private val httpClient: OkHttpClient,
@@ -41,15 +44,21 @@ class XMediaUploader(
     ): Result<String> = withContext(Dispatchers.IO) {
         runCatching {
             val mimeType = resolver.getType(uri)?.takeIf { it.isNotBlank() } ?: "image/jpeg"
-            val bytes = resolver.openInputStream(uri)?.use { it.readBytes() }
-                ?: error("Unable to read selected media file")
             val category = when {
                 forDm -> MediaCategory.DM_IMAGE
                 mimeType.startsWith("video/") -> MediaCategory.TWEET_VIDEO
                 mimeType.equals("image/gif", ignoreCase = true) -> MediaCategory.TWEET_GIF
                 else -> MediaCategory.TWEET_IMAGE
             }
-            uploadBytes(bytes, mimeType, category, account, onProgress).getOrThrow()
+            val totalBytes = resolveContentSize(resolver, uri, maxBytesForCategory(category))
+            uploadStream(
+                totalBytes = totalBytes,
+                mimeType = mimeType,
+                category = category,
+                account = account,
+                onProgress = onProgress,
+                openStream = { resolver.openInputStream(uri) ?: error("Unable to read selected media file") },
+            ).getOrThrow()
         }
     }
 
@@ -59,15 +68,31 @@ class XMediaUploader(
         category: MediaCategory,
         account: XAccountSession,
         onProgress: ((Float) -> Unit)? = null,
+    ): Result<String> = uploadStream(
+        totalBytes = bytes.size.toLong(),
+        mimeType = mimeType,
+        category = category,
+        account = account,
+        onProgress = onProgress,
+        openStream = { ByteArrayInputStream(bytes) },
+    )
+
+    private suspend fun uploadStream(
+        totalBytes: Long,
+        mimeType: String,
+        category: MediaCategory,
+        account: XAccountSession,
+        onProgress: ((Float) -> Unit)?,
+        openStream: () -> InputStream,
     ): Result<String> = withContext(Dispatchers.IO) {
         runCatching {
-            require(bytes.isNotEmpty()) { "Media payload is empty" }
+            validateUploadSize(totalBytes, category)
             onProgress?.invoke(0.05f)
 
             // 1. INIT
             val initBody = FormBody.Builder()
                 .add("command", "INIT")
-                .add("total_bytes", bytes.size.toString())
+                .add("total_bytes", totalBytes.toString())
                 .add("media_type", mimeType)
                 .add("media_category", category.wireValue)
                 .build()
@@ -79,36 +104,46 @@ class XMediaUploader(
             }
             if (mediaId.isBlank()) error("X did not return a media_id")
 
-            // 2. Chunked APPEND (2 MB segments)
-            val totalChunks = ((bytes.size + CHUNK_SIZE_BYTES - 1) / CHUNK_SIZE_BYTES).coerceAtLeast(1)
-            for (segmentIndex in 0 until totalChunks) {
-                val start = segmentIndex * CHUNK_SIZE_BYTES
-                val end = minOf(bytes.size, start + CHUNK_SIZE_BYTES)
-                val slice = bytes.copyOfRange(start, end)
-                val ext = when {
-                    mimeType.contains("png") -> "png"
-                    mimeType.contains("gif") -> "gif"
-                    mimeType.contains("mp4") -> "mp4"
-                    mimeType.contains("webp") -> "webp"
-                    else -> "jpg"
-                }
-                val appendBody = MultipartBody.Builder()
-                    .setType(MultipartBody.FORM)
-                    .addFormDataPart("command", "APPEND")
-                    .addFormDataPart("media_id", mediaId)
-                    .addFormDataPart("segment_index", segmentIndex.toString())
-                    .addFormDataPart(
-                        "media",
-                        "upload_$segmentIndex.$ext",
-                        slice.toRequestBody(mimeType.toMediaType()),
-                    )
-                    .build()
-                val appendReq = baseRequest(account, "POST").post(appendBody).build()
-                httpClient.await(appendReq).use { resp ->
-                    if (!resp.isSuccessful) error("Media APPEND chunk $segmentIndex failed (HTTP ${resp.code})")
-                }
-                onProgress?.invoke(0.1f + 0.7f * ((segmentIndex + 1).toFloat() / totalChunks.toFloat()))
+            // 2. Streaming chunked APPEND (bounded 2 MB segments)
+            val totalChunks = ((totalBytes + CHUNK_SIZE_BYTES - 1L) / CHUNK_SIZE_BYTES).coerceAtLeast(1L)
+            val ext = when {
+                mimeType.contains("png") -> "png"
+                mimeType.contains("gif") -> "gif"
+                mimeType.contains("mp4") -> "mp4"
+                mimeType.contains("webp") -> "webp"
+                else -> "jpg"
             }
+            val chunkBuffer = ByteArray(CHUNK_SIZE_BYTES)
+            var segmentIndex = 0
+            var uploadedBytes = 0L
+            openStream().use { input ->
+                while (true) {
+                    val readCount = readUpTo(input, chunkBuffer)
+                    if (readCount <= 0) break
+                    uploadedBytes += readCount
+                    if (uploadedBytes > maxBytesForCategory(category)) {
+                        error("Selected media exceeds the maximum upload size")
+                    }
+                    val appendBody = MultipartBody.Builder()
+                        .setType(MultipartBody.FORM)
+                        .addFormDataPart("command", "APPEND")
+                        .addFormDataPart("media_id", mediaId)
+                        .addFormDataPart("segment_index", segmentIndex.toString())
+                        .addFormDataPart(
+                            "media",
+                            "upload_$segmentIndex.$ext",
+                            chunkBuffer.toRequestBody(mimeType.toMediaType(), offset = 0, byteCount = readCount),
+                        )
+                        .build()
+                    val appendReq = baseRequest(account, "POST").post(appendBody).build()
+                    httpClient.await(appendReq).use { resp ->
+                        if (!resp.isSuccessful) error("Media APPEND chunk $segmentIndex failed (HTTP ${resp.code})")
+                    }
+                    segmentIndex++
+                    onProgress?.invoke(0.1f + 0.7f * (segmentIndex.toFloat() / totalChunks.toFloat()).coerceIn(0f, 1f))
+                }
+            }
+            if (uploadedBytes <= 0L) error("Media payload is empty")
 
             // 3. FINALIZE
             val finalizeBody = FormBody.Builder()
@@ -152,6 +187,44 @@ class XMediaUploader(
         }
     }
 
+    private fun resolveContentSize(resolver: ContentResolver, uri: Uri, maxAllowedBytes: Long): Long {
+        val afdLen = runCatching { resolver.openAssetFileDescriptor(uri, "r")?.use { it.length } }.getOrNull()
+        if (afdLen != null && afdLen > 0L) return afdLen
+
+        val cursorLen = runCatching {
+            resolver.query(uri, arrayOf(OpenableColumns.SIZE), null, null, null)?.use { c ->
+                val idx = c.getColumnIndex(OpenableColumns.SIZE)
+                if (idx >= 0 && c.moveToFirst() && !c.isNull(idx)) c.getLong(idx) else null
+            }
+        }.getOrNull()
+        if (cursorLen != null && cursorLen > 0L) return cursorLen
+
+        // Fallback for virtual streams without declared size: count bytes safely up to limit + 1.
+        var total = 0L
+        val scratch = ByteArray(64 * 1024)
+        resolver.openInputStream(uri)?.use { input ->
+            while (true) {
+                val n = input.read(scratch)
+                if (n < 0) break
+                total += n
+                if (total > maxAllowedBytes) {
+                    error("Selected media exceeds the maximum upload size")
+                }
+            }
+        } ?: error("Unable to read selected media file")
+        return total
+    }
+
+    private fun readUpTo(input: InputStream, buffer: ByteArray): Int {
+        var total = 0
+        while (total < buffer.size) {
+            val n = input.read(buffer, total, buffer.size - total)
+            if (n < 0) break
+            total += n
+        }
+        return total
+    }
+
     private suspend fun baseRequest(
         account: XAccountSession,
         method: String,
@@ -173,5 +246,23 @@ class XMediaUploader(
 
     companion object {
         private const val CHUNK_SIZE_BYTES = 2 * 1024 * 1024 // 2 MB
+        internal const val MAX_IMAGE_OR_GIF_BYTES = 15L * 1024L * 1024L
+        internal const val MAX_VIDEO_BYTES = 512L * 1024L * 1024L
+
+        internal fun maxBytesForCategory(category: MediaCategory): Long = when (category) {
+            MediaCategory.TWEET_VIDEO -> MAX_VIDEO_BYTES
+            MediaCategory.TWEET_IMAGE,
+            MediaCategory.TWEET_GIF,
+            MediaCategory.DM_IMAGE,
+            -> MAX_IMAGE_OR_GIF_BYTES
+        }
+
+        internal fun validateUploadSize(totalBytes: Long, category: MediaCategory) {
+            require(totalBytes > 0L) { "Media payload is empty" }
+            val max = maxBytesForCategory(category)
+            require(totalBytes <= max) {
+                "Media file is too large (limit ${max / (1024L * 1024L)} MB)"
+            }
+        }
     }
 }

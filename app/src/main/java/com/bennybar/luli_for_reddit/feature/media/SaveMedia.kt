@@ -24,7 +24,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.bennybar.luli_for_reddit.app
+import com.bennybar.luli_for_reddit.core.XDeepLinks
 import com.bennybar.luli_for_reddit.core.net.Http
+import com.bennybar.luli_for_reddit.core.net.LinkPreviewResolver
 import com.bennybar.luli_for_reddit.ui.Overlays
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineStart
@@ -47,7 +49,12 @@ import java.util.concurrent.TimeUnit
 private const val DOWNLOAD_UA =
     "Mozilla/5.0 (Linux; Android 15; Pixel 9) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/135.0.0.0 Mobile Safari/537.36"
 
-private val downloadClient by lazy { Http.client.newBuilder().readTimeout(90, TimeUnit.SECONDS).build() }
+private val downloadClient by lazy {
+    Http.client.newBuilder()
+        .dns(LinkPreviewResolver.SafePublicDns)
+        .readTimeout(90, TimeUnit.SECONDS)
+        .build()
+}
 
 internal fun mimeFor(ext: String, isVideo: Boolean): String = when (ext) {
     "png" -> "image/png"
@@ -58,13 +65,42 @@ internal fun mimeFor(ext: String, isVideo: Boolean): String = when (ext) {
     else -> if (isVideo) "video/mp4" else "image/jpeg"
 }
 
+internal fun inferExtension(url: String, isVideo: Boolean): String {
+    val query = url.substringAfter('?', "")
+    if (query.isNotEmpty()) {
+        val formatParam = query.split('&')
+            .firstOrNull { it.startsWith("format=", ignoreCase = true) }
+            ?.substringAfter('=')
+            ?.substringBefore('#')
+            ?.trim()
+            ?.lowercase()
+        if (!formatParam.isNullOrEmpty() && formatParam in setOf("jpg", "jpeg", "png", "webp", "gif", "mp4")) {
+            return formatParam
+        }
+    }
+    val clean = url.substringBefore('?').substringBefore('#')
+    val lastSegment = clean.substringAfterLast('/')
+    val pathExt = if ('.' in lastSegment) lastSegment.substringAfterLast('.').lowercase() else ""
+    if (pathExt.isNotEmpty() && pathExt.length <= 4 && pathExt != "m3u8") return pathExt
+    return if (isVideo) "mp4" else "jpg"
+}
+
 /**
  * Downloads [url] into [dest], reporting (received, total) every 128 KB.
  * Cancelling the caller aborts a blocked connect or read at once, not at the
  * next chunk or the read timeout.
  */
 internal suspend fun downloadTo(url: String, dest: File, onProgress: (Long, Long) -> Unit) = withContext(Dispatchers.IO) {
-    val req = Request.Builder().url(url).header("User-Agent", DOWNLOAD_UA).build()
+    if (!LinkPreviewResolver.isSafePublicUrl(url)) {
+        throw IOException("Blocked unsafe media URL")
+    }
+    val ua = runCatching { app.browserIdentity.userAgent }.getOrDefault(DOWNLOAD_UA)
+    val reqBuilder = Request.Builder().url(url).header("User-Agent", ua)
+    val host = runCatching { java.net.URI(url).host?.lowercase() }.getOrNull().orEmpty()
+    if (XDeepLinks.isXMediaOrWebHost(host)) {
+        reqBuilder.header("Referer", "https://x.com/")
+    }
+    val req = reqBuilder.build()
     val call = downloadClient.newCall(req)
     // Closes the connection as soon as cancellation starts: the blocked
     // execute()/read() below then throws. (A completion handler would only run
@@ -137,12 +173,9 @@ private suspend fun fetchAndStore(
     onSoundLost: () -> Unit = {},
     onProgress: (Long, Long) -> Unit,
 ): Boolean {
-    val clean = url.substringBefore('?')
-    var ext = if ('.' in clean.substringAfterLast('/')) clean.substringAfterLast('.').lowercase() else ""
-    // An HLS playlist is saved as its mp4 (#261).
-    if (ext.isEmpty() || ext.length > 4 || ext == "m3u8") ext = if (isVideo) "mp4" else "jpg"
+    val ext = inferExtension(url, isVideo)
     val ts = System.currentTimeMillis()
-    val tmp = File(app.context.cacheDir, "ilay_$ts.$ext")
+    val tmp = File.createTempFile("ilay_", ".$ext", app.context.cacheDir)
     try {
         downloadTo(url, tmp, onProgress)
         val mime = mimeFor(ext, isVideo)
@@ -160,23 +193,37 @@ private suspend fun fetchAndStore(
  * Download all (#416): a gallery's images, one after another, in its order, under one
  * dialog counting them, and one message at the end rather than one per image.
  */
-internal suspend fun saveAllMedia(urls: List<String>, title: String? = null) {
-    val nav = app.navigatorOrNull ?: return
+internal suspend fun saveAllMedia(urls: List<String>, title: String? = null) =
+    saveAllMediaItems(urls.map { MediaDownloadItem(url = it, isVideo = false) }, title)
+
+/**
+ * Downloads a mixed list of photos and progressive videos under one progress dialog,
+ * routing each item to the proper MediaStore collection and MIME type.
+ */
+internal suspend fun saveAllMediaItems(items: List<MediaDownloadItem>, title: String? = null) {
+    if (items.isEmpty()) return
     val folder = app.media.folder.value
     val progress = MutableStateFlow(0L to 0L)
     val index = MutableStateFlow(0)
     val finished = MutableStateFlow(false)
+    val noun = when {
+        items.all { !it.isVideo } -> "images"
+        items.all { it.isVideo } -> "videos"
+        else -> "items"
+    }
     val job = app.scope.launch(Dispatchers.IO) {
         var inFolder = 0
         var failed = 0
         try {
-            urls.forEachIndexed { i, url ->
+            items.forEachIndexed { i, item ->
                 index.value = i
                 progress.value = 0L to 0L
                 try {
                     // Numbered: the gallery refuses more than a few dozen files of one name, and
-                    // every image of a post would be saved under its title.
-                    if (fetchAndStore(url, false, title, folder, suffix = " ${i + 1}") { got, total -> progress.value = got to total }) inFolder++
+                    // every media item of a post would be saved under its title.
+                    if (fetchAndStore(item.url, item.isVideo, title, folder, suffix = " ${i + 1}") { got, total -> progress.value = got to total }) {
+                        inFolder++
+                    }
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
@@ -187,15 +234,15 @@ internal suspend fun saveAllMedia(urls: List<String>, title: String? = null) {
                 }
             }
             finished.value = true
-            val saved = urls.size - failed
+            val saved = items.size - failed
             val where = if (inFolder == saved && folder != null) folder.name else "your gallery"
-            nav.showSnackbar(
-                if (failed == 0) "Saved $saved images to $where"
-                else "Saved $saved of ${urls.size} images to $where; $failed couldn't be saved",
+            app.navigatorOrNull?.showSnackbar(
+                if (failed == 0) "Saved $saved $noun to $where"
+                else "Saved $saved of ${items.size} $noun to $where; $failed couldn't be saved",
             )
         } catch (e: CancellationException) {
             finished.value = true
-            nav.showSnackbar("Download cancelled after ${index.value} of ${urls.size}")
+            app.navigatorOrNull?.showSnackbar("Download cancelled after ${index.value} of ${items.size}")
             throw e
         }
     }
@@ -207,7 +254,7 @@ internal suspend fun saveAllMedia(urls: List<String>, title: String? = null) {
                 done(null)
             }
             val i by index.collectAsStateWithLifecycle()
-            SavingDialog(progress, onCancel = { job.cancel() }, verb = "Saving ${i + 1} of ${urls.size}")
+            SavingDialog(progress, onCancel = { job.cancel() }, verb = "Saving ${i + 1} of ${items.size}")
         }
     }
     job.join()
@@ -222,7 +269,6 @@ internal suspend fun saveAllMedia(urls: List<String>, title: String? = null) {
  * screen doesn't abort a save; the dialog's Cancel does.
  */
 internal suspend fun saveMedia(url: String, isVideo: Boolean, title: String? = null) {
-    val nav = app.navigatorOrNull ?: return
     val folder = app.media.folder.value
     val progress = MutableStateFlow(0L to 0L) // (received, total)
     val finished = MutableStateFlow(false)
@@ -234,28 +280,28 @@ internal suspend fun saveMedia(url: String, isVideo: Boolean, title: String? = n
             finished.value = true
             // A Reddit video's sound is a separate file: say so when it couldn't be added.
             val saved = if (soundLost) "Saved without sound" else "Saved"
-            nav.showSnackbar(
+            app.navigatorOrNull?.showSnackbar(
                 if (inFolder) "$saved to ${folder!!.name}"
                 else if (folder == null) "$saved to your gallery"
                 else "Couldn't open ${folder.name}, so ${saved.lowercase()} to your gallery. Pick the folder again in Settings.",
             )
         } catch (e: CancellationException) {
             finished.value = true
-            nav.showSnackbar("Download cancelled")
+            app.navigatorOrNull?.showSnackbar("Download cancelled")
             throw e
         } catch (e: IOException) {
             finished.value = true
-            nav.showSnackbar(if (isActive) "Could not save" else "Download cancelled")
+            app.navigatorOrNull?.showSnackbar(if (isActive) "Could not save" else "Download cancelled")
         } catch (e: Exception) {
             finished.value = true
-            nav.showSnackbar("Could not save: ${e.message ?: e}")
+            app.navigatorOrNull?.showSnackbar("Could not save: ${e.message ?: e}")
         }
     }
 
     // Cancelled before the download even started: the body never ran, so
     // close the dialog (and report) from here.
     job.invokeOnCompletion { cause ->
-        if (!finished.value && cause is CancellationException) nav.showSnackbar("Download cancelled")
+        if (!finished.value && cause is CancellationException) app.navigatorOrNull?.showSnackbar("Download cancelled")
         finished.value = true
     }
     app.scope.launch {
@@ -270,7 +316,7 @@ internal suspend fun saveMedia(url: String, isVideo: Boolean, title: String? = n
     job.join()
 }
 
-/** MediaStore insert into Pictures/Ilay — videos too, like gal did (no storage permission needed). */
+/** MediaStore insert into Pictures/Ilay (falling back to Movies/Ilay for strict OEM video MediaStore). */
 private fun insertIntoGallery(file: File, name: String, mime: String, isVideo: Boolean) {
     val resolver = app.context.contentResolver
     val collection = if (isVideo) {
@@ -278,15 +324,20 @@ private fun insertIntoGallery(file: File, name: String, mime: String, isVideo: B
     } else {
         MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
     }
-    val values = ContentValues().apply {
+    fun buildValues(relativePath: String) = ContentValues().apply {
         put(MediaStore.MediaColumns.DISPLAY_NAME, name)
         put(MediaStore.MediaColumns.MIME_TYPE, mime)
-        put(MediaStore.MediaColumns.RELATIVE_PATH, Environment.DIRECTORY_PICTURES + "/Ilay")
+        put(MediaStore.MediaColumns.RELATIVE_PATH, relativePath)
         put(MediaStore.MediaColumns.IS_PENDING, 1)
     }
-    val uri = resolver.insert(collection, values) ?: throw IOException("The gallery refused the file")
+    val uri = try {
+        resolver.insert(collection, buildValues(Environment.DIRECTORY_PICTURES + "/Ilay"))
+    } catch (_: IllegalArgumentException) {
+        if (isVideo) resolver.insert(collection, buildValues(Environment.DIRECTORY_MOVIES + "/Ilay")) else null
+    } ?: throw IOException("The gallery refused the file")
     try {
-        resolver.openOutputStream(uri)!!.use { out -> file.inputStream().use { it.copyTo(out) } }
+        val output = resolver.openOutputStream(uri) ?: throw IOException("Could not open gallery output stream")
+        output.use { out -> file.inputStream().use { it.copyTo(out) } }
         resolver.update(uri, ContentValues().apply { put(MediaStore.MediaColumns.IS_PENDING, 0) }, null, null)
     } catch (e: Exception) {
         resolver.delete(uri, null, null)

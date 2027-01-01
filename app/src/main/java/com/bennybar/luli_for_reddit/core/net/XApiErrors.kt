@@ -126,6 +126,11 @@ object XErrorClassifier {
             return XApiException.MissingFeatureFlags(operationName, missingFlags, httpCode)
         }
 
+        // Idempotent mutation responses where X confirms the desired state is already applied
+        if (isIdempotentAlreadyApplied(operationName, firstCode, firstMsg)) {
+            return null
+        }
+
         // Rate-limit reported inside HTTP 200 GraphQL error body (code 88)
         if (firstCode == 88) {
             val resetMs = parseResetHeaderMs(headers) ?: (System.currentTimeMillis() + 120_000L)
@@ -206,10 +211,32 @@ object XErrorClassifier {
     }
 
     /**
-     * Returns true when a GraphQL `data` object actually contains populated instructions or
-     * concrete entity data (rather than nested empty `{}` containers next to `errors`).
+     * Returns true when X reports that the requested mutation state is already in effect
+     * (e.g., code 139 already favorited, code 327 already retweeted, or already bookmarked).
      */
-    private fun hasMeaningfulGraphqlPayload(obj: JSONObject?, depth: Int = 0): Boolean {
+    internal fun isIdempotentAlreadyApplied(
+        operationName: String,
+        errorCode: Int?,
+        errorMessage: String,
+    ): Boolean {
+        val op = operationName.lowercase()
+        val msg = errorMessage.lowercase()
+        return when {
+            op == "favoritetweet" && (errorCode == 139 || msg.contains("already favorited")) -> true
+            op == "createretweet" && (errorCode == 327 || msg.contains("already retweeted")) -> true
+            op == "createbookmark" && (msg.contains("already bookmarked") || msg.contains("already exists")) -> true
+            op == "deletebookmark" && (msg.contains("not bookmarked") || msg.contains("does not exist")) -> true
+            op == "joincommunity" && msg.contains("already a member") -> true
+            else -> false
+        }
+    }
+
+    /**
+     * Returns true when a GraphQL `data` object actually contains populated instructions,
+     * concrete entity data, or non-blank scalar mutation confirmations (e.g. `"tweet_bookmark_put": "Done"`)
+     * rather than nested empty `{}` containers next to `errors`.
+     */
+    internal fun hasMeaningfulGraphqlPayload(obj: JSONObject?, depth: Int = 0): Boolean {
         if (obj == null || obj.length() == 0 || depth > 10) return false
         val instructions = obj.optJSONArray("instructions")
         if (instructions != null && instructions.length() > 0) return true
@@ -222,6 +249,8 @@ object XErrorClassifier {
             when (v) {
                 is JSONObject -> if (hasMeaningfulGraphqlPayload(v, depth + 1)) return true
                 is org.json.JSONArray -> if (v.length() > 0) return true
+                is String -> if (v.isNotBlank()) return true
+                is Boolean, is Number -> return true
             }
         }
         return false

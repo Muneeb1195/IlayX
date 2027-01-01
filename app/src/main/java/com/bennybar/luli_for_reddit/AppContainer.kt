@@ -1,11 +1,14 @@
 package com.bennybar.luli_for_reddit
 
 import android.content.Context
+import coil3.SingletonImageLoader
 import com.bennybar.luli_for_reddit.auth.AuthRepository
 import com.bennybar.luli_for_reddit.auth.SessionManager
 import com.bennybar.luli_for_reddit.auth.SessionState
 import com.bennybar.luli_for_reddit.core.LauncherShortcuts
+import com.bennybar.luli_for_reddit.core.Translate
 import com.bennybar.luli_for_reddit.core.net.Http
+import com.bennybar.luli_for_reddit.core.net.LinkPreviewResolver
 import com.bennybar.luli_for_reddit.core.net.RateLimit
 import com.bennybar.luli_for_reddit.core.net.ResponseCache
 import com.bennybar.luli_for_reddit.core.net.XBrowserIdentity
@@ -24,8 +27,11 @@ import com.bennybar.luli_for_reddit.feature.digest.DigestModule
 import com.bennybar.luli_for_reddit.feature.feed.FeedModule
 import com.bennybar.luli_for_reddit.feature.foryou.ForYouModule
 import com.bennybar.luli_for_reddit.feature.inbox.InboxModule
+import com.bennybar.luli_for_reddit.feature.inbox.InboxNotifications
 import com.bennybar.luli_for_reddit.feature.media.MediaModule
+import com.bennybar.luli_for_reddit.feature.media.clearVideoCache
 import com.bennybar.luli_for_reddit.nav.AppNavigator
+import com.bennybar.luli_for_reddit.nav.NavCache
 import com.bennybar.luli_for_reddit.settings.SettingsStore
 import com.bennybar.luli_for_reddit.state.ContentFiltersStore
 import com.bennybar.luli_for_reddit.state.Drafts
@@ -38,6 +44,7 @@ import com.bennybar.luli_for_reddit.state.SummaryStore
 import com.bennybar.luli_for_reddit.state.TweetOverrides
 import com.bennybar.luli_for_reddit.state.UserColors
 import com.bennybar.luli_for_reddit.state.UserScoped
+import com.bennybar.luli_for_reddit.state.XActionCoordinator
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -45,6 +52,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /** Application-wide singleton graph (manual DI) for Ilay for X. */
 class AppContainer(val context: Context) {
@@ -71,6 +79,7 @@ class AppContainer(val context: Context) {
     val txIdProvider = XClientTransactionIdProvider(Http.client, hiddenBrowser, prefs, browserIdentity)
     val rateLimitTracker = XRateLimitTracker()
     val mediaUploader = XMediaUploader(Http.client, txIdProvider)
+    val linkPreviewResolver = LinkPreviewResolver(Http.client)
     val responseCache = ResponseCache(context.cacheDir)
     val updater = InAppUpdateManager(context, prefs, scope)
 
@@ -86,7 +95,27 @@ class AppContainer(val context: Context) {
         onRateLimitUpdate = { rateLimit.value = it },
     )
     val authRepository = AuthRepository(secureStore, client)
-    val session = SessionManager(secureStore, authRepository, client, hiddenBrowser, prefs, scope)
+    val session = SessionManager(
+        store = secureStore,
+        repo = authRepository,
+        xClient = client,
+        hiddenBrowser = hiddenBrowser,
+        prefs = prefs,
+        scope = scope,
+        onSignedOut = {
+            InboxNotifications.cancel(context)
+            withContext(Dispatchers.IO) {
+                runCatching { responseCache.clear() }
+                runCatching { Translate.cache.clear() }
+                runCatching {
+                    val loader = SingletonImageLoader.get(context)
+                    loader.memoryCache?.clear()
+                    loader.diskCache?.clear()
+                }
+                runCatching { clearVideoCache(context) }
+            }
+        },
+    )
     val repository = XRepository(client, session, responseCache)
 
     // Per-account local state stores
@@ -100,38 +129,66 @@ class AppContainer(val context: Context) {
     val userColors = UserColors(prefs)
     val savedSearches = SavedSearches(prefs) { session.handle }
     val screenState = ScreenStateStore()
+    val actions = XActionCoordinator(this)
 
-    // Feature modules
-    val feed by lazy { FeedModule(this) }
-    val forYou by lazy { ForYouModule(this) }
-    val inbox by lazy { InboxModule(this) }
-    val media by lazy { MediaModule(this) }
-    val digest by lazy { DigestModule(this) }
+    @Volatile private var currentUserHandle: String = ""
+
+    // Feature modules (truly lazy — hydrated with currentUserHandle on first access)
+    private val feedLazy = lazy { FeedModule(this).also { it.onUserChanged(currentUserHandle) } }
+    private val forYouLazy = lazy { ForYouModule(this).also { it.onUserChanged(currentUserHandle) } }
+    private val inboxLazy = lazy { InboxModule(this).also { it.onUserChanged(currentUserHandle) } }
+    private val mediaLazy = lazy { MediaModule(this).also { it.onUserChanged(currentUserHandle) } }
+    private val digestLazy = lazy { DigestModule(this).also { it.onUserChanged(currentUserHandle) } }
+
+    val feed: FeedModule get() = feedLazy.value
+    val forYou: ForYouModule get() = forYouLazy.value
+    val inbox: InboxModule get() = inboxLazy.value
+    val media: MediaModule get() = mediaLazy.value
+    val digest: DigestModule get() = digestLazy.value
 
     val loadedIdentity = MutableStateFlow<String?>(null)
 
     @Volatile var navigatorOrNull: AppNavigator? = null
     val navigator: AppNavigator get() = navigatorOrNull ?: error("No active activity")
 
-    private val userScoped: List<UserScoped>
-        get() = listOf(
-            repository,
-            tweetOverrides,
-            recentProfiles,
-            contentFilters,
-            history,
-            offline,
-            summaries,
-            feed,
-            forYou,
-            inbox,
-            media,
-            digest,
-            screenState,
-        )
+    private fun eagerUserScoped(): List<UserScoped> = listOf(
+        repository,
+        tweetOverrides,
+        recentProfiles,
+        contentFilters,
+        history,
+        offline,
+        summaries,
+        screenState,
+        actions,
+    )
+
+    private fun notifyUserChanged(handle: String) {
+        currentUserHandle = handle
+        NavCache.clear()
+        eagerUserScoped().forEach { it.onUserChanged(handle) }
+        if (feedLazy.isInitialized()) feedLazy.value.onUserChanged(handle)
+        if (forYouLazy.isInitialized()) forYouLazy.value.onUserChanged(handle)
+        if (inboxLazy.isInitialized()) inboxLazy.value.onUserChanged(handle)
+        if (mediaLazy.isInitialized()) mediaLazy.value.onUserChanged(handle)
+        if (digestLazy.isInitialized()) digestLazy.value.onUserChanged(handle)
+    }
+
+    /** Trims non-essential in-memory caches and releases idle video decoders under OS memory pressure. */
+    fun onTrimMemory(level: Int) {
+        @Suppress("DEPRECATION")
+        val backgroundOrModerate = level >= android.content.ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN ||
+            level >= android.content.ComponentCallbacks2.TRIM_MEMORY_BACKGROUND
+        if (backgroundOrModerate) {
+            if (mediaLazy.isInitialized()) mediaLazy.value.releaseIdlePlayer()
+            NavCache.clear()
+            if (feedLazy.isInitialized()) feedLazy.value.trimNonCoreCaches()
+            repository.clearCaches()
+        }
+    }
 
     fun start() {
-        userScoped.forEach { it.onUserChanged("") }
+        notifyUserChanged("")
         LauncherShortcuts.start(context, scope, recentProfiles.favorites)
 
         endpointRegistry.setDomSnapshotListener { dom ->
@@ -168,7 +225,7 @@ class AppContainer(val context: Context) {
                     client.invalidateSession()
                     val handle = (s as? SessionState.LoggedIn)?.session?.handle ?: ""
                     if (!(first && identity.isEmpty())) {
-                        userScoped.forEach { it.onUserChanged(handle) }
+                        notifyUserChanged(handle)
                         if (identity.isEmpty()) {
                             scope.launch(Dispatchers.IO) { repository.clearAllDiskCaches() }
                         }

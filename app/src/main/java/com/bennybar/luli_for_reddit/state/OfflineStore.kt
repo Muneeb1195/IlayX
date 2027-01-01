@@ -5,6 +5,7 @@ import androidx.compose.runtime.Immutable
 import coil3.SingletonImageLoader
 import coil3.request.ImageRequest
 import com.bennybar.luli_for_reddit.core.AppJson
+import com.bennybar.luli_for_reddit.core.SafeFiles
 import com.bennybar.luli_for_reddit.core.arr
 import com.bennybar.luli_for_reddit.core.get
 import com.bennybar.luli_for_reddit.core.long
@@ -45,8 +46,11 @@ class OfflineStore(
     val state: StateFlow<List<OfflineThread>> = _state
 
     private fun root(): File = File(context.filesDir, "x_offline_threads").apply { if (!exists()) mkdirs() }
-    private fun threadFile(owner: String, tweetId: String): File =
-        File(root(), "u_" + owner.lowercase().ifEmpty { "_" }).apply { if (!exists()) mkdirs() }.let { File(it, "$tweetId.json") }
+    private fun threadFile(owner: String, tweetId: String): File {
+        val ownerSegment = "u_" + SafeFiles.safePathSegment(owner.lowercase(), fallback = "_")
+        val ownerDir = SafeFiles.childFile(root(), ownerSegment, fallback = "u_").apply { if (!exists()) mkdirs() }
+        return SafeFiles.childFile(ownerDir, tweetId, ".json", fallback = "tweet")
+    }
 
     override fun onUserChanged(username: String) {
         user = username

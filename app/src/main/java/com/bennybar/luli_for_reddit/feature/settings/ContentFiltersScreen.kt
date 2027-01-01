@@ -12,6 +12,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Close
@@ -33,12 +35,13 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.bennybar.luli_for_reddit.app
 import com.bennybar.luli_for_reddit.feature.feed.BloomTopBar
 
-/** Manage muted keywords, muted @accounts, muted #hashtags, and promoted-post filtering. */
+/** Manage muted keywords, muted @accounts, blocked @accounts, muted #hashtags, and promoted-post filtering. */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun ContentFiltersScreen() {
@@ -47,6 +50,7 @@ fun ContentFiltersScreen() {
 
     var wordInput by remember { mutableStateOf("") }
     var accountInput by remember { mutableStateOf("") }
+    var blockedInput by remember { mutableStateOf("") }
     var hashtagInput by remember { mutableStateOf("") }
 
     Scaffold(topBar = { BloomTopBar("Content Filters") }) { pad ->
@@ -113,6 +117,21 @@ fun ContentFiltersScreen() {
                 )
             }
 
+            item(key = "blocked_accounts") {
+                FilterChipSection(
+                    title = "Blocked @accounts",
+                    placeholder = "Add handle to block locally…",
+                    input = blockedInput,
+                    onInputChange = { blockedInput = it },
+                    items = filters.blockedHandles.map { "@$it" },
+                    onAdd = {
+                        app.contentFilters.add("blocked", blockedInput)
+                        blockedInput = ""
+                    },
+                    onRemove = { app.contentFilters.remove("blocked", it.removePrefix("@")) },
+                )
+            }
+
             item(key = "muted_hashtags") {
                 FilterChipSection(
                     title = "Muted #hashtags",
@@ -155,6 +174,8 @@ private fun FilterChipSection(
                     onValueChange = onInputChange,
                     placeholder = { Text(placeholder) },
                     singleLine = true,
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                    keyboardActions = KeyboardActions(onDone = { if (input.isNotBlank()) onAdd() }),
                     shape = RoundedCornerShape(16.dp),
                     modifier = Modifier.weight(1f),
                 )

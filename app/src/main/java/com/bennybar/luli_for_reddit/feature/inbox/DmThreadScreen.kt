@@ -49,13 +49,18 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import coil3.compose.AsyncImage
 import com.bennybar.luli_for_reddit.app
+import com.bennybar.luli_for_reddit.core.LinkUtils
+import com.bennybar.luli_for_reddit.core.net.runCatchingCancellable
 import com.bennybar.luli_for_reddit.core.relativeTime
 import com.bennybar.luli_for_reddit.feature.feed.BloomTopBar
+import com.bennybar.luli_for_reddit.feature.feed.TweetLinkPreviewCard
 import com.bennybar.luli_for_reddit.feature.feed.TweetRichText
 import com.bennybar.luli_for_reddit.model.DmMessage
+import com.bennybar.luli_for_reddit.model.LinkPreview
 import com.bennybar.luli_for_reddit.nav.LocalNavigator
 import com.bennybar.luli_for_reddit.ui.ErrorView
 import com.bennybar.luli_for_reddit.ui.rememberPersistentLazyListState
@@ -84,12 +89,13 @@ fun DmThreadScreen(conversationId: String, title: String) {
         scope.launch {
             if (isRefresh) refreshing = true else loading = messages.isEmpty()
             error = null
-            runCatching { app.repository.dmConversation(conversationId) }
+            runCatchingCancellable { app.repository.dmConversation(conversationId) }
                 .onSuccess { list ->
                     messages = list
                     canLoadOlder = list.size >= 15
+                    app.inbox.markConversationRead(conversationId)
                     list.lastOrNull()?.id?.let { lastId ->
-                        runCatching { app.repository.markDmRead(conversationId, lastId) }
+                        runCatchingCancellable { app.repository.markDmRead(conversationId, lastId) }
                     }
                 }
                 .onFailure { error = it }
@@ -103,7 +109,7 @@ fun DmThreadScreen(conversationId: String, title: String) {
         if (loadingOlder || !canLoadOlder) return
         scope.launch {
             loadingOlder = true
-            runCatching { app.repository.dmConversation(conversationId, maxId = oldestId) }
+            runCatchingCancellable { app.repository.dmConversation(conversationId, maxId = oldestId) }
                 .onSuccess { older ->
                     val existing = messages.mapTo(HashSet()) { it.id }
                     val fresh = older.filter { it.id !in existing }
@@ -115,15 +121,20 @@ fun DmThreadScreen(conversationId: String, title: String) {
     }
 
     LaunchedEffect(conversationId) { load() }
-    LaunchedEffect(messages.size) {
-        if (messages.isNotEmpty()) listState.scrollToItem(messages.lastIndex)
+    val newestMessageId = messages.lastOrNull()?.id
+    LaunchedEffect(newestMessageId) {
+        // Only jump to the bottom on initial load or when a newer tail message arrives,
+        // never when prepending older messages via "Load older messages".
+        if (newestMessageId != null && messages.isNotEmpty()) {
+            listState.scrollToItem(messages.lastIndex)
+        }
     }
 
     val imagePicker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
         if (uri == null) return@rememberLauncherForActivityResult
         scope.launch {
             sending = true
-            runCatching {
+            runCatchingCancellable {
                 val mediaId = app.repository.uploadMediaUri(ctx.contentResolver, uri, forDm = true).getOrThrow()
                 app.repository.sendDm(conversationId, text = draft.trim(), mediaId = mediaId)
                 draft = ""
@@ -141,45 +152,50 @@ fun DmThreadScreen(conversationId: String, title: String) {
                 color = MaterialTheme.colorScheme.surfaceContainer,
                 modifier = Modifier.fillMaxWidth().imePadding().navigationBarsPadding(),
             ) {
-                Row(
-                    Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                ) {
-                    IconButton(
-                        enabled = !sending,
-                        onClick = { imagePicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
-                        modifier = Modifier.testTag("dm_pick_image"),
+                Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .widthIn(max = 720.dp)
+                            .padding(horizontal = 8.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
-                        Icon(Icons.Rounded.Image, "Attach photo", tint = MaterialTheme.colorScheme.primary)
-                    }
-                    OutlinedTextField(
-                        value = draft,
-                        onValueChange = { draft = it },
-                        placeholder = { Text("Start a message…") },
-                        maxLines = 4,
-                        shape = RoundedCornerShape(24.dp),
-                        modifier = Modifier.weight(1f).testTag("dm_input"),
-                    )
-                    IconButton(
-                        enabled = draft.isNotBlank() && !sending,
-                        onClick = {
-                            val text = draft.trim()
-                            scope.launch {
-                                sending = true
-                                runCatching { app.repository.sendDm(conversationId, text = text) }
-                                    .onSuccess {
-                                        draft = ""
-                                        load()
-                                    }
-                                    .onFailure { nav.showActionError("send message", it) }
-                                sending = false
-                            }
-                        },
-                        modifier = Modifier.testTag("dm_send_button"),
-                    ) {
-                        if (sending) CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
-                        else Icon(Icons.AutoMirrored.Rounded.Send, "Send message")
+                        IconButton(
+                            enabled = !sending,
+                            onClick = { imagePicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
+                            modifier = Modifier.testTag("dm_pick_image"),
+                        ) {
+                            Icon(Icons.Rounded.Image, "Attach photo", tint = MaterialTheme.colorScheme.primary)
+                        }
+                        OutlinedTextField(
+                            value = draft,
+                            onValueChange = { draft = it },
+                            placeholder = { Text("Start a message…") },
+                            maxLines = 4,
+                            shape = RoundedCornerShape(24.dp),
+                            modifier = Modifier.weight(1f).testTag("dm_input"),
+                        )
+                        IconButton(
+                            enabled = draft.isNotBlank() && !sending,
+                            onClick = {
+                                val text = draft.trim()
+                                scope.launch {
+                                    sending = true
+                                    runCatchingCancellable { app.repository.sendDm(conversationId, text = text) }
+                                        .onSuccess {
+                                            draft = ""
+                                            load()
+                                        }
+                                        .onFailure { nav.showActionError("send message", it) }
+                                    sending = false
+                                }
+                            },
+                            modifier = Modifier.testTag("dm_send_button"),
+                        ) {
+                            if (sending) CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
+                            else Icon(Icons.AutoMirrored.Rounded.Send, "Send message")
+                        }
                     }
                 }
             }
@@ -198,30 +214,36 @@ fun DmThreadScreen(conversationId: String, title: String) {
                 messages.isEmpty() -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                     Text("No messages in this conversation yet.", color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
-                else -> LazyColumn(
-                    state = listState,
-                    contentPadding = PaddingValues(14.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                    modifier = Modifier.fillMaxSize(),
-                ) {
-                    if (canLoadOlder) {
-                        item(key = "_load_older") {
-                            Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-                                if (loadingOlder) {
-                                    CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
-                                } else {
-                                    TextButton(onClick = ::loadOlder) { Text("Load older messages") }
+                else -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
+                    LazyColumn(
+                        state = listState,
+                        contentPadding = PaddingValues(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.fillMaxSize().widthIn(max = 720.dp),
+                    ) {
+                        if (canLoadOlder) {
+                            item(key = "_load_older", contentType = "load_older") {
+                                Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                                    if (loadingOlder) {
+                                        CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
+                                    } else {
+                                        TextButton(onClick = ::loadOlder) { Text("Load older messages") }
+                                    }
                                 }
                             }
                         }
-                    }
-                    items(messages, key = { it.id }) { msg ->
-                        val mine = myUserId.isNotEmpty() && msg.senderId == myUserId
-                        DmBubble(
-                            msg = msg,
-                            mine = mine,
-                            onOpenImage = { url -> nav.openImage(url, title) },
-                        )
+                        items(
+                            messages,
+                            key = { it.id },
+                            contentType = { if (myUserId.isNotEmpty() && it.senderId == myUserId) "dm_mine" else "dm_other" },
+                        ) { msg ->
+                            val mine = myUserId.isNotEmpty() && msg.senderId == myUserId
+                            DmBubble(
+                                msg = msg,
+                                mine = mine,
+                                onOpenImage = { url -> nav.openImage(url, title) },
+                            )
+                        }
                     }
                 }
             }
@@ -256,20 +278,43 @@ private fun DmBubble(msg: DmMessage, mine: Boolean, onOpenImage: (String) -> Uni
                             .fillMaxWidth()
                             .height(160.dp)
                             .clip(RoundedCornerShape(12.dp))
-                            .clickable { onOpenImage(msg.mediaUrl) },
+                            .clickable(role = Role.Image, onClickLabel = "Open image") { onOpenImage(msg.mediaUrl) },
                     )
                     if (msg.text.isNotBlank()) Spacer(Modifier.height(6.dp))
                 }
-                if (msg.text.isNotBlank()) {
-                    val nav = LocalNavigator.current
+                val nav = LocalNavigator.current
+                val preview = remember(msg.linkPreview, msg.text) {
+                    msg.linkPreview ?: LinkUtils.extractFirstExternalUrl(msg.text)?.let { url ->
+                        LinkPreview(
+                            url = url,
+                            displayUrl = LinkUtils.formatDisplayUrl(url),
+                            domain = LinkUtils.extractHost(url),
+                        )
+                    }
+                }
+                val displayText = remember(msg.text, preview?.url) {
+                    LinkUtils.stripTrailingDuplicateUrl(msg.text, preview?.url, shouldStrip = preview != null)
+                }
+                if (displayText.isNotBlank()) {
                     TweetRichText(
-                        text = msg.text,
+                        text = displayText,
                         style = MaterialTheme.typography.bodyMedium,
                         color = if (mine) cs.onPrimaryContainer else cs.onSurface,
-                        linkColor = if (mine) cs.primary else cs.primary,
+                        linkColor = if (mine) cs.onPrimaryContainer else cs.primary,
+                        underlineLinks = mine,
                         onMentionClick = { nav.openUser(it) },
                         onHashtagClick = { nav.openSearch(it) },
                         onUrlClick = { nav.openLink(it) },
+                        onUrlLongClick = { nav.showLinkActionsSheet(it) },
+                    )
+                }
+                if (preview != null) {
+                    if (displayText.isNotBlank()) Spacer(Modifier.height(8.dp))
+                    TweetLinkPreviewCard(
+                        preview = preview,
+                        compact = true,
+                        onClick = { nav.openLink(it) },
+                        onLongClick = { nav.showLinkActionsSheet(it) },
                     )
                 }
             }

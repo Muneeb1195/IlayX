@@ -160,14 +160,23 @@ class IlayActivity : ComponentActivity() {
             pendingLink.value = HOME_SHORTCUT
             return
         }
+        if (intent.action == LauncherShortcuts.ACTION_COMPOSE) {
+            pendingLink.value = COMPOSE_SHORTCUT
+            return
+        }
         val shared = intent.action == Intent.ACTION_SEND
-        val uri = if (shared) xUrlInText(intent.getStringExtra(Intent.EXTRA_TEXT))?.let(Uri::parse) else intent.data
-        if (uri == null) {
+        val rawUri = if (shared) xUrlInText(intent.getStringExtra(Intent.EXTRA_TEXT))?.let(Uri::parse) else intent.data
+        if (rawUri == null) {
             if (shared) window.decorView.post { app.navigatorOrNull?.showSnackbar("No X link found in shared text") }
             return
         }
         if (!shared && intent.action != Intent.ACTION_VIEW) return
-        if (!isXHost(uri.host) && !isTcoLink(uri)) return
+        if (!isXHost(rawUri.host) && !isTcoLink(rawUri)) return
+        val uri = if (rawUri.scheme.equals("http", ignoreCase = true)) {
+            rawUri.buildUpon().scheme("https").build()
+        } else {
+            rawUri
+        }
         val now = System.currentTimeMillis()
         if (uri.toString() == lastLink && now - lastLinkAt < 2_000) return
         lastLink = uri.toString()
@@ -240,6 +249,10 @@ private fun AppRoot(pendingLink: MutableStateFlow<Uri?>) {
         pendingLink.value = null
         if (uri == HOME_SHORTCUT) {
             navigator.resetTo(Route.Home)
+            return@LaunchedEffect
+        }
+        if (uri == COMPOSE_SHORTCUT) {
+            navigator.push(Route.Compose())
             return@LaunchedEffect
         }
         navigator.scope.launch {
@@ -442,3 +455,4 @@ private fun BackWhileOpening(controller: NavController, navigator: AppNavigator)
 }
 
 private val HOME_SHORTCUT: Uri = Uri.parse("ilay-shortcut://home")
+private val COMPOSE_SHORTCUT: Uri = Uri.parse("ilay-shortcut://compose")

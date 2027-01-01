@@ -7,6 +7,9 @@ import com.bennybar.luli_for_reddit.model.Tweet
 import com.bennybar.luli_for_reddit.model.UniversalSearchSuggestions
 import com.bennybar.luli_for_reddit.model.XList
 import com.bennybar.luli_for_reddit.model.XUser
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 
 /** Saved vertical scroll anchor for any LazyColumn/LazyList. */
 data class ScrollAnchor(
@@ -70,7 +73,13 @@ class ScreenStateStore(
 
     private var cachedCommunitiesHub: CommunitiesHubData = CommunitiesHubData()
     private var communitiesFetchedAtMs: Long = 0L
-    private val communityMemberships = LinkedHashMap<String, Boolean>()
+    private val communityMemberships = lruMap<String, Boolean>(128)
+    private val _communityMembershipsFlow = MutableStateFlow<Map<String, Boolean>>(emptyMap())
+    val communityMembershipsFlow: StateFlow<Map<String, Boolean>> = _communityMembershipsFlow.asStateFlow()
+
+    private val listMemberships = lruMap<String, LinkedHashSet<String>>(128)
+    private val _listMembershipsFlow = MutableStateFlow<Map<String, Set<String>>>(emptyMap())
+    val listMembershipsFlow: StateFlow<Map<String, Set<String>>> = _listMembershipsFlow.asStateFlow()
 
     // ── Scroll anchors ───────────────────────────────────────────────────────────
 
@@ -134,6 +143,10 @@ class ScreenStateStore(
         threads[tweetId] = prev.copy(quotes = quotes)
     }
 
+    fun invalidateThread(tweetId: String) = synchronized(lock) {
+        if (tweetId.isNotBlank()) threads.remove(tweetId)
+    }
+
     // ── Search side state (people header, People tab, suggestions) ───────────────
 
     fun getSearch(query: String): SearchQuerySnapshot? = synchronized(lock) {
@@ -170,6 +183,21 @@ class ScreenStateStore(
         listsFetchedAtMs = nowMs
     }
 
+    fun invalidateLists() = synchronized(lock) {
+        listsFetchedAtMs = 0L
+    }
+
+    fun getListMemberships(userId: String): Set<String> = synchronized(lock) {
+        listMemberships[userId]?.toSet().orEmpty()
+    }
+
+    fun setListMembership(userId: String, listId: String, isMember: Boolean) = synchronized(lock) {
+        if (userId.isBlank() || listId.isBlank()) return@synchronized
+        val set = listMemberships.getOrPut(userId) { LinkedHashSet() }
+        if (isMember) set.add(listId) else set.remove(listId)
+        _listMembershipsFlow.value = listMemberships.mapValues { it.value.toSet() }
+    }
+
     // ── Communities hub ──────────────────────────────────────────────────────────
 
     fun getCommunitiesHub(): Pair<CommunitiesHubData, Long> = synchronized(lock) {
@@ -186,7 +214,9 @@ class ScreenStateStore(
     }
 
     fun putCommunityMembership(communityId: String, joined: Boolean) = synchronized(lock) {
+        if (communityId.isBlank()) return@synchronized
         communityMemberships[communityId] = joined
+        _communityMembershipsFlow.value = communityMemberships.toMap()
     }
 
     // ── Account switch cleanup ───────────────────────────────────────────────────
@@ -203,6 +233,9 @@ class ScreenStateStore(
         cachedCommunitiesHub = CommunitiesHubData()
         communitiesFetchedAtMs = 0L
         communityMemberships.clear()
+        _communityMembershipsFlow.value = emptyMap()
+        listMemberships.clear()
+        _listMembershipsFlow.value = emptyMap()
     }
 
     private fun <K, V> lruMap(maxSize: Int): LinkedHashMap<K, V> =

@@ -16,19 +16,30 @@ import coil3.request.crossfade
 import coil3.video.VideoFrameDecoder
 import com.bennybar.luli_for_reddit.core.Analytics
 import com.bennybar.luli_for_reddit.core.AppLock
+import com.bennybar.luli_for_reddit.core.XDeepLinks
 import com.bennybar.luli_for_reddit.core.net.Http
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 
 class IlayApp : Application(), SingletonImageLoader.Factory {
+    @Volatile private var containerReady = false
+
     override fun onCreate() {
         super.onCreate()
         appInstance = AppContainer(this)
+        containerReady = true
         app.settings.reload()
         app.start()
         app.session.reload()
         AppLock.start()
         Analytics.init(this)
         app.inbox.onAppStart()
+    }
+
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        if (containerReady) {
+            app.onTrimMemory(level)
+        }
     }
 
     override fun newImageLoader(context: Context): ImageLoader {
@@ -48,7 +59,7 @@ class IlayApp : Application(), SingletonImageLoader.Factory {
                     builder.header("Accept", "image/avif,image/webp,image/apng,image/*,*/*;q=0.8")
                 }
                 if (orig.header("Referer").isNullOrBlank() &&
-                    (host.endsWith("twimg.com") || host.endsWith("x.com") || host.endsWith("twitter.com"))
+                    XDeepLinks.isXMediaOrWebHost(host)
                 ) {
                     builder.header("Referer", "https://x.com/")
                 }

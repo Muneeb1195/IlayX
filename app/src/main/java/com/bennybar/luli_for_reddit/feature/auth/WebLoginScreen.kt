@@ -12,6 +12,7 @@ import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
@@ -136,6 +137,17 @@ fun WebLoginScreen(
     var diagnosticsExpanded by remember { mutableStateOf(false) }
     var bannerDismissed by remember { mutableStateOf(false) }
     var renderCrashCount by remember { mutableIntStateOf(0) }
+    var canGoBack by remember { mutableStateOf(false) }
+
+    BackHandler(enabled = selectedTab == 0 && canGoBack) {
+        val view = web
+        if (view != null && view.canGoBack()) {
+            view.goBack()
+            canGoBack = view.canGoBack()
+        } else {
+            canGoBack = false
+        }
+    }
 
     // Import tab state
     var rawCookieInput by remember { mutableStateOf("") }
@@ -459,7 +471,11 @@ fun WebLoginScreen(
                                                 resultMsg: Message?,
                                             ): Boolean {
                                                 val parent = view ?: return false
-                                                return XWebViewSupport.handlePopupWindow(parent, resultMsg)
+                                                return XWebViewSupport.handlePopupWindow(
+                                                    parentView = parent,
+                                                    resultMsg = resultMsg,
+                                                    onUntrustedUrl = { nav.openInAppBrowser(it) },
+                                                )
                                             }
 
                                             override fun onConsoleMessage(consoleMessage: ConsoleMessage?): Boolean {
@@ -479,6 +495,7 @@ fun WebLoginScreen(
                                                 favicon: android.graphics.Bitmap?,
                                             ) {
                                                 if (!url.isNullOrBlank()) currentUrl = url
+                                                canGoBack = view?.canGoBack() == true
                                                 hydrated = false
                                                 stallDetected = false
                                                 probeSnapshot = null
@@ -489,12 +506,22 @@ fun WebLoginScreen(
                                                 request: WebResourceRequest?,
                                             ): Boolean {
                                                 checkWebCookies(manual = false)
-                                                return XWebViewSupport.shouldBlockExternalScheme(request?.url?.scheme)
+                                                val target = request?.url ?: return true
+                                                if (XWebViewSupport.shouldBlockExternalScheme(target.scheme)) return true
+                                                val targetStr = target.toString()
+                                                if (!XWebViewSupport.isTrustedInteractiveXUrl(targetStr)) {
+                                                    if (targetStr.startsWith("https://", ignoreCase = true)) {
+                                                        nav.openInAppBrowser(targetStr)
+                                                    }
+                                                    return true
+                                                }
+                                                return false
                                             }
 
                                             override fun onPageFinished(view: WebView?, url: String?) {
                                                 if (!url.isNullOrBlank()) currentUrl = url
                                                 loadProgress = 100
+                                                canGoBack = view?.canGoBack() == true
                                                 checkWebCookies(manual = false)
                                                 pageFinishedToken++
                                             }
@@ -841,7 +868,7 @@ private fun WebLoginDiagnosticsCard(
                         overflow = TextOverflow.Ellipsis,
                     )
                     Text(
-                        text = "URL: $currentUrl",
+                        text = "URL: ${XWebViewSupport.sanitizeUrlForDisplay(currentUrl)}",
                         style = MaterialTheme.typography.labelSmall,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,

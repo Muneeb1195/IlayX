@@ -62,9 +62,10 @@ import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.runtime.Immutable
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
@@ -89,6 +90,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
 /** Lightweight image item used by the gallery carousel and full-screen gallery viewer. */
+@Immutable
 data class GalleryImage(
     val url: String,
     val caption: String? = null,
@@ -96,6 +98,35 @@ data class GalleryImage(
     val height: Int? = null,
     val fullUrl: String = url,
 )
+
+/** Concrete downloadable media entry resolved from a tweet attachment (photos or progressive MP4/GIF). */
+@Immutable
+internal data class MediaDownloadItem(
+    val url: String,
+    val isVideo: Boolean,
+)
+
+/**
+ * Resolves all directly downloadable attachments on [tweet], choosing full-resolution URLs for
+ * photos and non-HLS progressive MP4 URLs for videos/GIFs (falling back to [MediaAttachment.dataSaverVideoUrl]
+ * when [MediaAttachment.videoUrl] is blank or an `.m3u8` manifest).
+ */
+internal fun resolveDownloadableMedia(tweet: Tweet): List<MediaDownloadItem> =
+    tweet.media.mapNotNull { m ->
+        when (m.type) {
+            MediaType.PHOTO -> m.url.takeIf { it.isNotBlank() }?.let { raw ->
+                MediaDownloadItem(
+                    url = AdaptiveImageQualitySelector.imageUrlFor(raw, fullScreen = true),
+                    isVideo = false,
+                )
+            }
+            MediaType.VIDEO, MediaType.GIF -> {
+                val progressive = listOf(m.videoUrl, m.dataSaverVideoUrl)
+                    .firstOrNull { it.isNotBlank() && !it.contains(".m3u8", ignoreCase = true) }
+                progressive?.let { MediaDownloadItem(url = it, isVideo = true) }
+            }
+        }
+    }
 
 fun MediaAttachment.toGalleryImage(fullScreen: Boolean = true, dataSaver: Boolean = false): GalleryImage =
     GalleryImage(
@@ -136,36 +167,21 @@ fun openTweetVideo(nav: AppNavigator, tweet: Tweet, attachment: MediaAttachment,
     )
 }
 
-/** Downloads all media attached to a tweet (photos, GIFs, videos) to the gallery. */
+/** Downloads all media attached to a tweet (photos, GIFs, progressive MP4 videos) to the gallery. */
 suspend fun downloadTweetMedia(tweet: Tweet) {
     val media = tweet.media
     if (media.isEmpty()) return
+    val items = resolveDownloadableMedia(tweet)
+    if (items.isEmpty()) {
+        app.navigatorOrNull?.showSnackbar("This video stream can't be saved directly")
+        return
+    }
     val label = "${tweet.author.handle}_${tweet.id}"
-    if (media.size == 1) {
-        val m = media.first()
-        when (m.type) {
-            MediaType.PHOTO -> saveMediaToGallery(
-                AdaptiveImageQualitySelector.imageUrlFor(m.url, fullScreen = true),
-                isVideo = false,
-                title = label,
-            )
-            MediaType.VIDEO, MediaType.GIF -> {
-                val url = m.videoUrl ?: m.hlsUrl
-                if (url == null || ".m3u8" in url) {
-                    app.navigatorOrNull?.showSnackbar("This video stream can't be saved directly")
-                    return
-                }
-                saveMediaToGallery(url, isVideo = true, title = label)
-            }
-        }
+    if (items.size == 1) {
+        val item = items.first()
+        saveMediaToGallery(item.url, isVideo = item.isVideo, title = label)
     } else {
-        val urls = media.mapNotNull { m ->
-            when (m.type) {
-                MediaType.PHOTO -> AdaptiveImageQualitySelector.imageUrlFor(m.url, fullScreen = true)
-                MediaType.VIDEO, MediaType.GIF -> m.videoUrl
-            }
-        }
-        if (urls.isNotEmpty()) saveAllMedia(urls, label)
+        saveAllMediaItems(items, label)
     }
 }
 
@@ -174,8 +190,10 @@ suspend fun saveMediaToGallery(url: String, isVideo: Boolean, title: String? = n
 @Composable
 fun feedDecodeWidth(): Int {
     val density = LocalDensity.current
-    val widthDp = LocalConfiguration.current.screenWidthDp.coerceAtLeast(320)
-    return with(density) { widthDp.dp.roundToPx() }.coerceAtMost(1440)
+    val containerWidthPx = LocalWindowInfo.current.containerSize.width
+    val fallbackPx = with(density) { 360.dp.roundToPx() }
+    val minPx = with(density) { 320.dp.roundToPx() }
+    return (if (containerWidthPx > 0) containerWidthPx else fallbackPx).coerceIn(minPx, 1440)
 }
 
 @Composable
@@ -411,10 +429,12 @@ fun MediaViewerHost(stack: ViewerStack) {
                 if (!moving) MediaSources.away = null
                 else snapshotFlow { growth.page }.collect { MediaSources.away = growth.spotKey() }
             }
-            DisposableEffect(Unit) {
+            DisposableEffect(entry.id) {
                 onDispose {
-                    MediaSources.away = null
-                    MediaSources.awayProgress = { 1f }
+                    if (stack.entries.none { it.id != entry.id && !it.closing }) {
+                        MediaSources.away = null
+                        MediaSources.awayProgress = { 1f }
+                    }
                 }
             }
             AnimatedVisibility(

@@ -98,10 +98,11 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalLifecycleOwner
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -202,20 +203,33 @@ private val prewarmedVideoUrls = Collections.synchronizedMap(
 internal suspend fun prewarmVideoPrefix(context: Context, url: String) {
     if (url.isBlank() || prewarmedVideoUrls.put(url, true) != null) return
     withContext(Dispatchers.IO) {
-        runCatching {
-            val ua = runCatching { app.browserIdentity.userAgent }.getOrDefault(XConstants.DESKTOP_USER_AGENT)
-            val upstream = OkHttpDataSource.Factory(Http.client).setUserAgent(ua)
-            val dataSource = CacheDataSource.Factory()
-                .setCache(videoCache(context))
-                .setUpstreamDataSourceFactory(upstream)
-                .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
-                .createDataSource()
-            val spec = DataSpec.Builder()
-                .setUri(Uri.parse(url))
-                .setPosition(0L)
-                .setLength(VIDEO_PREWARM_BYTES)
-                .build()
-            CacheWriter(dataSource, spec, null, null).cache()
+        val ua = runCatching { app.browserIdentity.userAgent }.getOrDefault(XConstants.DESKTOP_USER_AGENT)
+        val upstream = OkHttpDataSource.Factory(Http.client).setUserAgent(ua)
+        val dataSource = CacheDataSource.Factory()
+            .setCache(videoCache(context))
+            .setUpstreamDataSourceFactory(upstream)
+            .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
+            .createDataSource()
+        val spec = DataSpec.Builder()
+            .setUri(Uri.parse(url))
+            .setPosition(0L)
+            .setLength(VIDEO_PREWARM_BYTES)
+            .build()
+        val writer = CacheWriter(dataSource, spec, null, null)
+        val cancelHandle = coroutineContext[kotlinx.coroutines.Job]?.invokeOnCompletion { cause ->
+            if (cause != null) writer.cancel()
+        }
+        try {
+            writer.cache()
+        } catch (ce: kotlinx.coroutines.CancellationException) {
+            writer.cancel()
+            prewarmedVideoUrls.remove(url)
+            throw ce
+        } catch (_: Throwable) {
+            // Best-effort prefetch; allow retry later if this attempt failed transiently.
+            prewarmedVideoUrls.remove(url)
+        } finally {
+            cancelHandle?.dispose()
         }
     }
 }
@@ -226,10 +240,11 @@ internal suspend fun prewarmVideoPrefix(context: Context, url: String) {
 /** Played video, up to Settings → Video cache size (least recently used goes first). */
 @OptIn(UnstableApi::class)
 private fun videoCache(context: Context): SimpleCache = sharedVideoCache ?: synchronized(VideoCacheLock) {
+    val appCtx = context.applicationContext
     sharedVideoCache ?: SimpleCache(
-        File(context.cacheDir, "video"),
+        File(appCtx.cacheDir, "video"),
         LeastRecentlyUsedCacheEvictor(app.settings.value.videoCacheMb.toLong() shl 20),
-        StandaloneDatabaseProvider(context),
+        StandaloneDatabaseProvider(appCtx),
     ).also { sharedVideoCache = it }
 }
 
@@ -387,10 +402,13 @@ internal fun VideoViewer(route: MediaViewer.Video, progress: () -> Float = { 1f 
             override fun onPlayerError(e: PlaybackException) {
                 Analytics.mediaError(player.currentMediaItem?.localConfiguration?.uri?.host, "video")
                 if (hdLoading && playingSrc != route.url) {
+                    val resumePos = player.currentPosition.coerceAtLeast(0L)
+                    val wasPlaying = player.playWhenReady
                     hdLoading = false
                     hdRequested = false
                     playingSrc = route.url
-                    player.setMediaItem(mediaItemFor(route.url), player.currentPosition.coerceAtLeast(0L))
+                    player.setMediaItem(mediaItemFor(route.url), resumePos)
+                    player.playWhenReady = wasPlaying
                     player.prepare()
                     nav.showSnackbar("Couldn't load HD video stream")
                     return
@@ -683,10 +701,13 @@ internal fun VideoViewer(route: MediaViewer.Video, progress: () -> Float = { 1f 
                         }
                     }
                     // A GIF has no sound to turn on (#323).
-                    if (!route.gif) IconButton(onClick = {
-                        muted = !muted
-                        hideTick++
-                    }) {
+                    if (!route.gif) IconButton(
+                        onClick = {
+                            muted = !muted
+                            hideTick++
+                        },
+                        modifier = Modifier.testTag("video_mute_button"),
+                    ) {
                         Icon(
                             if (muted) Icons.AutoMirrored.Rounded.VolumeOff else Icons.AutoMirrored.Rounded.VolumeUp,
                             if (muted) "Unmute" else "Mute",
@@ -776,6 +797,7 @@ internal fun RotateButton(rotation: VideoRotation, onTap: () -> Unit = {}) {
             onTap()
         },
         colors = IconButtonDefaults.iconButtonColors(contentColor = Color.White),
+        modifier = Modifier.testTag("video_rotate_button"),
     ) {
         Icon(
             if (landscape) Icons.Rounded.StayCurrentPortrait else Icons.Rounded.ScreenRotation,
@@ -800,15 +822,19 @@ internal fun speedLabel(speed: Float): String =
 internal fun SpeedButton(speed: Float, onOpenChange: (Boolean) -> Unit = {}, onPick: (Float) -> Unit) {
     var open by remember { mutableStateOf(false) }
     LaunchedEffect(open) { onOpenChange(open) }
-    Box {
+    Box(
+        modifier = Modifier
+            .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
+            .clickable(onClickLabel = "Playback speed") { open = true }
+            .semantics { contentDescription = "Playback speed ${speedLabel(speed)}" },
+        contentAlignment = Alignment.Center,
+    ) {
         Text(
             speedLabel(speed),
             Modifier
                 .clip(CircleShape)
                 .background(Color.Black.copy(alpha = 0.45f))
-                .clickable(onClickLabel = "Playback speed") { open = true }
-                .padding(horizontal = 12.dp, vertical = 6.dp)
-                .semantics { contentDescription = "Playback speed ${speedLabel(speed)}" },
+                .padding(horizontal = 12.dp, vertical = 6.dp),
             color = Color.White,
             fontSize = 14.sp,
             fontWeight = FontWeight.SemiBold,
@@ -835,14 +861,14 @@ private fun CircleBtn(icon: ImageVector, description: String, big: Boolean = fal
             .size(if (big) 72.dp else 56.dp)
             .clip(CircleShape)
             .background(Color.Black.copy(alpha = 0.45f))
-            .clickable(onClick = onTap),
+            .clickable(role = androidx.compose.ui.semantics.Role.Button, onClickLabel = description, onClick = onTap),
         contentAlignment = Alignment.Center,
     ) {
         Icon(icon, description, Modifier.size(if (big) 40.dp else 28.dp), tint = Color.White)
     }
 }
 
-/** An ~8dp thick progress bar you can tap or drag to seek. */
+/** An ~8dp thick progress bar with a 48dp touch hit area you can tap or drag to seek. */
 @Composable
 internal fun Scrubber(position: Long, duration: Long, buffered: Long, onSeek: (Long) -> Unit, modifier: Modifier) {
     var dragFraction by remember { mutableStateOf<Float?>(null) }
@@ -851,7 +877,7 @@ internal fun Scrubber(position: Long, duration: Long, buffered: Long, onSeek: (L
     Canvas(
         modifier
             .fillMaxWidth()
-            .height(26.dp)
+            .height(48.dp)
             // A seek bar for screen readers: position read out, and swipe up /
             // down (or "set progress") to seek.
             .semantics {

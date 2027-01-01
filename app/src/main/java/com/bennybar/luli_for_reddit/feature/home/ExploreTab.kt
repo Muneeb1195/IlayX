@@ -188,7 +188,7 @@ fun ExploreTab(bottomBarSpace: Dp) {
                         (section == ExploreSection.COMMUNITIES && next == ExploreSection.LISTS)
                     ) {
                         val firstLists = section == ExploreSection.LISTS
-                        item(key = "quick_tiles_pair") {
+                        item(key = "quick_tiles_pair", contentType = "quick_tiles_pair") {
                             Row(Modifier.fillMaxWidth().animateItem(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                                 if (firstLists) {
                                     ExploreQuickTile(
@@ -228,7 +228,7 @@ fun ExploreTab(bottomBarSpace: Dp) {
                     }
 
                     when (section) {
-                        ExploreSection.LISTS -> item(key = "section_lists") {
+                        ExploreSection.LISTS -> item(key = "section_lists", contentType = "quick_tile") {
                             ExploreQuickTile(
                                 title = "Lists",
                                 subtitle = "Curated feeds",
@@ -237,7 +237,7 @@ fun ExploreTab(bottomBarSpace: Dp) {
                                 onClick = { nav.push(Route.Lists) },
                             )
                         }
-                        ExploreSection.COMMUNITIES -> item(key = "section_communities") {
+                        ExploreSection.COMMUNITIES -> item(key = "section_communities", contentType = "quick_tile") {
                             ExploreQuickTile(
                                 title = "Communities",
                                 subtitle = "Your groups",
@@ -249,7 +249,7 @@ fun ExploreTab(bottomBarSpace: Dp) {
                         ExploreSection.FAVORITE_ACCOUNTS -> {
                             val favList = favorites.map { it.handle }.distinctBy { it.lowercase() }.take(12)
                             if (favList.isNotEmpty()) {
-                                item(key = "section_favorites") {
+                                item(key = "section_favorites", contentType = "favorites_row") {
                                     Column(Modifier.animateItem(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                         Text(
                                             section.label,
@@ -258,7 +258,7 @@ fun ExploreTab(bottomBarSpace: Dp) {
                                             modifier = Modifier.padding(top = 4.dp, start = 4.dp),
                                         )
                                         LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                            items(favList, key = { "fav_${it.lowercase()}" }) { handle ->
+                                            items(favList, key = { "fav_${it.lowercase()}" }, contentType = { "favorite_chip" }) { handle ->
                                                 AssistChip(
                                                     onClick = { nav.openUser(handle) },
                                                     label = { Text("@$handle") },
@@ -273,7 +273,7 @@ fun ExploreTab(bottomBarSpace: Dp) {
                         ExploreSection.RECENT_PROFILES -> {
                             val recentList = recents.map { it.handle }.distinctBy { it.lowercase() }.take(12)
                             if (recentList.isNotEmpty()) {
-                                item(key = "section_recents") {
+                                item(key = "section_recents", contentType = "recents_row") {
                                     Column(Modifier.animateItem(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                         Row(
                                             Modifier.fillMaxWidth().padding(top = 4.dp, start = 4.dp),
@@ -298,7 +298,7 @@ fun ExploreTab(bottomBarSpace: Dp) {
                                             }
                                         }
                                         LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                            items(recentList, key = { "rec_${it.lowercase()}" }) { handle ->
+                                            items(recentList, key = { "rec_${it.lowercase()}" }, contentType = { "recent_chip" }) { handle ->
                                                 Surface(
                                                     shape = RoundedCornerShape(12.dp),
                                                     color = MaterialTheme.colorScheme.surfaceContainerLow,
@@ -338,7 +338,7 @@ fun ExploreTab(bottomBarSpace: Dp) {
                             }
                         }
                         ExploreSection.TRENDS -> {
-                            item(key = "trends_header") {
+                            item(key = "trends_header", contentType = "section_header") {
                                 Row(
                                     Modifier.padding(top = 6.dp, start = 4.dp).animateItem(),
                                     verticalAlignment = Alignment.CenterVertically,
@@ -349,15 +349,15 @@ fun ExploreTab(bottomBarSpace: Dp) {
                                 }
                             }
                             when {
-                                loading -> item(key = "trends_loading") {
+                                loading -> item(key = "trends_loading", contentType = "loading") {
                                     Box(Modifier.fillMaxWidth().padding(32.dp), contentAlignment = Alignment.Center) {
                                         CircularProgressIndicator()
                                     }
                                 }
-                                error != null && trends.isEmpty() -> item(key = "trends_error") {
+                                error != null && trends.isEmpty() -> item(key = "trends_error", contentType = "error") {
                                     ErrorView(error, onRetry = { load() })
                                 }
-                                trends.isEmpty() -> item(key = "trends_empty") {
+                                trends.isEmpty() -> item(key = "trends_empty", contentType = "empty") {
                                     Text(
                                         "No trends available right now. Pull to refresh.",
                                         style = MaterialTheme.typography.bodyMedium,
@@ -365,7 +365,7 @@ fun ExploreTab(bottomBarSpace: Dp) {
                                         modifier = Modifier.padding(12.dp),
                                     )
                                 }
-                                else -> items(trends, key = { "${it.name}_${it.query}" }) { trend ->
+                                else -> items(trends, key = { "${it.name}_${it.query}" }, contentType = { "trend_card" }) { trend ->
                                     Box(Modifier.animateItem()) {
                                         TrendCard(trend) { nav.openSearch(trend.query.ifBlank { trend.name }) }
                                     }

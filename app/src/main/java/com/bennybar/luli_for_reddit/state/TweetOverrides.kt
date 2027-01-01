@@ -1,5 +1,6 @@
 package com.bennybar.luli_for_reddit.state
 
+import androidx.compose.runtime.Immutable
 import com.bennybar.luli_for_reddit.model.Poll
 import com.bennybar.luli_for_reddit.model.Tweet
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -10,6 +11,7 @@ import kotlinx.coroutines.flow.update
  * Optimistic local state overrides for likes, reposts, bookmarks, polls, and deletions
  * so every screen (Home, Thread, Profile, Search, Bookmarks, Lists) reflects actions instantly.
  */
+@Immutable
 data class TweetOverride(
     val isLiked: Boolean? = null,
     val likeDelta: Long = 0L,
@@ -23,7 +25,9 @@ data class TweetOverride(
 
 typealias TweetOverrides = TweetOverridesStore
 
-class TweetOverridesStore : UserScoped {
+class TweetOverridesStore(
+    private val maxEntries: Int = MAX_ENTRIES,
+) : UserScoped {
     private val _overrides = MutableStateFlow<Map<String, TweetOverride>>(emptyMap())
     val overrides: StateFlow<Map<String, TweetOverride>> = _overrides
     val state: StateFlow<Map<String, TweetOverride>> get() = _overrides
@@ -34,8 +38,13 @@ class TweetOverridesStore : UserScoped {
 
     fun apply(tweet: Tweet): Tweet = applyTo(tweet) ?: tweet
 
-    fun applyTo(tweet: Tweet, map: Map<String, TweetOverride> = _overrides.value): Tweet? {
-        val ov = map[tweet.id] ?: return tweet
+    fun applySingle(tweet: Tweet, ov: TweetOverride?): Tweet = applyOverrideOrNull(tweet, ov) ?: tweet
+
+    fun applyTo(tweet: Tweet, map: Map<String, TweetOverride> = _overrides.value): Tweet? =
+        applyOverrideOrNull(tweet, map[tweet.id])
+
+    internal fun applyOverrideOrNull(tweet: Tweet, ov: TweetOverride?): Tweet? {
+        if (ov == null) return tweet
         if (ov.deleted) return null
         val liked = ov.isLiked ?: tweet.viewerState.isLiked
         val reposted = ov.isReposted ?: tweet.viewerState.isReposted
@@ -56,50 +65,70 @@ class TweetOverridesStore : UserScoped {
     }
 
     fun setLiked(tweet: Tweet, liked: Boolean) {
-        val was = (_overrides.value[tweet.id]?.isLiked) ?: tweet.viewerState.isLiked
-        if (was == liked) return
-        val delta = if (liked) 1L else -1L
         _overrides.update { m ->
             val cur = m[tweet.id] ?: TweetOverride()
-            m + (tweet.id to cur.copy(isLiked = liked, likeDelta = cur.likeDelta + delta))
+            val was = cur.isLiked ?: tweet.viewerState.isLiked
+            if (was == liked) return@update m
+            val delta = if (liked) 1L else -1L
+            putBounded(m, tweet.id, cur.copy(isLiked = liked, likeDelta = cur.likeDelta + delta))
         }
     }
 
     fun setReposted(tweet: Tweet, reposted: Boolean) {
-        val was = (_overrides.value[tweet.id]?.isReposted) ?: tweet.viewerState.isReposted
-        if (was == reposted) return
-        val delta = if (reposted) 1L else -1L
         _overrides.update { m ->
             val cur = m[tweet.id] ?: TweetOverride()
-            m + (tweet.id to cur.copy(isReposted = reposted, repostDelta = cur.repostDelta + delta))
+            val was = cur.isReposted ?: tweet.viewerState.isReposted
+            if (was == reposted) return@update m
+            val delta = if (reposted) 1L else -1L
+            putBounded(m, tweet.id, cur.copy(isReposted = reposted, repostDelta = cur.repostDelta + delta))
         }
     }
 
     fun setBookmarked(tweet: Tweet, bookmarked: Boolean) {
-        val was = (_overrides.value[tweet.id]?.isBookmarked) ?: tweet.viewerState.isBookmarked
-        if (was == bookmarked) return
-        val delta = if (bookmarked) 1L else -1L
         _overrides.update { m ->
             val cur = m[tweet.id] ?: TweetOverride()
-            m + (tweet.id to cur.copy(isBookmarked = bookmarked, bookmarkDelta = cur.bookmarkDelta + delta))
+            val was = cur.isBookmarked ?: tweet.viewerState.isBookmarked
+            if (was == bookmarked) return@update m
+            val delta = if (bookmarked) 1L else -1L
+            putBounded(m, tweet.id, cur.copy(isBookmarked = bookmarked, bookmarkDelta = cur.bookmarkDelta + delta))
         }
     }
 
     fun setPoll(tweetId: String, poll: Poll) {
         _overrides.update { m ->
             val cur = m[tweetId] ?: TweetOverride()
-            m + (tweetId to cur.copy(poll = poll))
+            putBounded(m, tweetId, cur.copy(poll = poll))
         }
     }
 
     fun markDeleted(tweetId: String) {
         _overrides.update { m ->
             val cur = m[tweetId] ?: TweetOverride()
-            m + (tweetId to cur.copy(deleted = true))
+            putBounded(m, tweetId, cur.copy(deleted = true))
         }
     }
 
     fun clear() {
         _overrides.value = emptyMap()
+    }
+
+    private fun putBounded(
+        map: Map<String, TweetOverride>,
+        key: String,
+        value: TweetOverride,
+    ): Map<String, TweetOverride> {
+        val next = LinkedHashMap<String, TweetOverride>(map.size + 1)
+        next.putAll(map)
+        next.remove(key)
+        next[key] = value
+        while (next.size > maxEntries) {
+            val oldest = next.keys.firstOrNull() ?: break
+            next.remove(oldest)
+        }
+        return next
+    }
+
+    companion object {
+        internal const val MAX_ENTRIES = 500
     }
 }

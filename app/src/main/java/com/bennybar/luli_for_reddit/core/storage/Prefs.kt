@@ -20,8 +20,8 @@ import com.bennybar.luli_for_reddit.core.AppJson
  * stored as tagged strings ([DOUBLE_TAG] / [LIST_TAG]); [all] decodes the
  * tags so callers (backup) see the real types.
  */
-class Prefs(context: Context) {
-    val sp: SharedPreferences = context.getSharedPreferences(FILE, Context.MODE_PRIVATE)
+class Prefs internal constructor(val sp: SharedPreferences) {
+    constructor(context: Context) : this(context.getSharedPreferences(FILE, Context.MODE_PRIVATE))
 
     private val _changes = MutableSharedFlow<String>(extraBufferCapacity = 64)
 

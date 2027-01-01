@@ -1,9 +1,50 @@
 package com.bennybar.luli_for_reddit.core.net
 
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.async
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+
+/**
+ * Cancellation-safe variant of [runCatching] that always rethrows [CancellationException]
+ * so Kotlin structured concurrency is never broken by broad error boundaries.
+ */
+inline fun <T> runCatchingCancellable(block: () -> T): Result<T> = try {
+    Result.success(block())
+} catch (ce: CancellationException) {
+    throw ce
+} catch (t: Throwable) {
+    Result.failure(t)
+}
+
+/**
+ * Cancellation-safe variant of [Result.mapCatching] that rethrows [CancellationException]
+ * instead of wrapping it as a failed [Result].
+ */
+inline fun <T, R> Result<T>.mapCatchingCancellable(transform: (T) -> R): Result<R> = fold(
+    onSuccess = { value -> runCatchingCancellable { transform(value) } },
+    onFailure = { err ->
+        if (err is CancellationException) throw err
+        Result.failure(err)
+    },
+)
+
+/**
+ * Cancellation-safe variant of [Result.recoverCatching] that rethrows [CancellationException].
+ */
+inline fun <T> Result<T>.recoverCatchingCancellable(transform: (Throwable) -> T): Result<T> = fold(
+    onSuccess = { Result.success(it) },
+    onFailure = { err ->
+        if (err is CancellationException) throw err
+        runCatchingCancellable { transform(err) }
+    },
+)
 
 /**
  * Thread-safe bounded LRU cache with per-entry TTL expiration.
@@ -51,46 +92,78 @@ class BoundedTtlCache<K, V>(
 }
 
 /**
- * Single-flight coroutine request coalescer.
- * Deduplicates concurrent in-flight network requests sharing the same key so multiple UI
- * observers share one network round-trip.
+ * Waiter-isolated single-flight coroutine request coalescer.
+ *
+ * - Deduplicates concurrent in-flight requests sharing the same key so multiple UI observers
+ *   share one network round-trip.
+ * - Isolates individual caller cancellation: if one observer navigates away and cancels,
+ *   active sibling waiters still receive the result.
+ * - Cancels the shared upstream task immediately once the *last* active waiter cancels.
+ * - Runs all map cleanup under [NonCancellable] so cancelled calls never leak entries.
  */
 class RequestCoalescer<K, V> {
+    private class InFlightEntry<V>(
+        val workJob: Job,
+        val deferred: Deferred<Result<V>>,
+        var waiters: Int = 1,
+    )
+
     private val mutex = Mutex()
-    private val inFlight = HashMap<K, CompletableDeferred<Result<V>>>()
+    private val inFlight = HashMap<K, InFlightEntry<V>>()
+
+    internal suspend fun inFlightSize(): Int = mutex.withLock { inFlight.size }
 
     suspend fun run(key: K, block: suspend () -> Result<V>): Result<V> {
-        val existing: CompletableDeferred<Result<V>>?
-        val created: CompletableDeferred<Result<V>>?
-        mutex.withLock {
+        val callerContext = currentCoroutineContext().minusKey(Job)
+        val entry = mutex.withLock {
             val current = inFlight[key]
-            if (current != null && !current.isCompleted) {
-                existing = current
-                created = null
+            if (current != null && !current.deferred.isCompleted && !current.deferred.isCancelled) {
+                current.waiters++
+                current
             } else {
-                val d = CompletableDeferred<Result<V>>()
-                inFlight[key] = d
-                existing = null
-                created = d
+                val workJob = Job()
+                lateinit var created: InFlightEntry<V>
+                val deferred = CoroutineScope(callerContext + workJob).async {
+                    try {
+                        block()
+                    } catch (ce: CancellationException) {
+                        throw ce
+                    } catch (t: Throwable) {
+                        Result.failure(t)
+                    } finally {
+                        withContext(NonCancellable) {
+                            mutex.withLock {
+                                if (inFlight[key] === created) {
+                                    inFlight.remove(key)
+                                }
+                            }
+                        }
+                    }
+                }
+                created = InFlightEntry(workJob = workJob, deferred = deferred, waiters = 1)
+                workJob.complete()
+                inFlight[key] = created
+                created
             }
         }
-        if (existing != null) return existing.await()
 
-        val deferred = created!!
         return try {
-            val res = block()
-            deferred.complete(res)
-            res
-        } catch (ce: CancellationException) {
-            deferred.cancel(ce)
-            throw ce
-        } catch (t: Throwable) {
-            val failure = Result.failure<V>(t)
-            deferred.complete(failure)
-            failure
+            entry.deferred.await()
         } finally {
-            mutex.withLock {
-                if (inFlight[key] === deferred) inFlight.remove(key)
+            withContext(NonCancellable) {
+                var shouldCancelUpstream = false
+                mutex.withLock {
+                    entry.waiters = (entry.waiters - 1).coerceAtLeast(0)
+                    if (entry.waiters == 0 && !entry.deferred.isCompleted) {
+                        if (inFlight[key] === entry) {
+                            inFlight.remove(key)
+                        }
+                        shouldCancelUpstream = true
+                    }
+                }
+                if (shouldCancelUpstream) {
+                    entry.workJob.cancel()
+                }
             }
         }
     }

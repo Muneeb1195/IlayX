@@ -1,7 +1,9 @@
 package com.bennybar.luli_for_reddit.feature.feed
 
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -26,8 +28,9 @@ import androidx.compose.material.icons.rounded.LocationOn
 import androidx.compose.material.icons.rounded.Mail
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.automirrored.rounded.VolumeOff
+import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.Star
-import androidx.compose.material.icons.rounded.VolumeOff
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
@@ -70,11 +73,16 @@ import androidx.compose.material.icons.rounded.PlaylistAdd
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.style.TextOverflow
 import com.bennybar.luli_for_reddit.app
+import com.bennybar.luli_for_reddit.core.LinkUtils
 import com.bennybar.luli_for_reddit.core.XConstants
 import com.bennybar.luli_for_reddit.core.formatCount
+import com.bennybar.luli_for_reddit.core.net.runCatchingCancellable
 import com.bennybar.luli_for_reddit.model.VerifiedType
 import com.bennybar.luli_for_reddit.model.XList
 import com.bennybar.luli_for_reddit.model.XUser
@@ -119,7 +127,11 @@ fun UserProfileScreen(handle: String) {
     val scope = rememberCoroutineScope()
     val favorites by app.recentProfiles.favorites.collectAsStateWithLifecycle()
     val settings by app.settings.state.collectAsStateWithLifecycle()
-    val isFavorite = cleanHandle.lowercase() in favorites.map { it.handle.lowercase() }
+    val contentFilters by app.contentFilters.state.collectAsStateWithLifecycle()
+    val normalizedHandle = cleanHandle.lowercase()
+    val isFavorite = normalizedHandle in favorites.map { it.handle.lowercase() }
+    val isMuted = normalizedHandle in contentFilters.mutedHandles
+    val isBlocked = normalizedHandle in contentFilters.blockedHandles
 
     val initialSnap = remember(cleanHandle) { app.screenState.getProfile(cleanHandle) }
     var user by remember(cleanHandle) { mutableStateOf(initialSnap?.user) }
@@ -134,7 +146,7 @@ fun UserProfileScreen(handle: String) {
         scope.launch {
             loading = user == null
             error = null
-            runCatching { app.repository.userByHandle(cleanHandle) }
+            runCatchingCancellable { app.repository.userByHandle(cleanHandle) }
                 .onSuccess { u ->
                     user = u
                     following = u.isFollowing
@@ -154,7 +166,7 @@ fun UserProfileScreen(handle: String) {
             loading = false
             if (System.currentTimeMillis() - warm.fetchedAtMs < 90_000L) return@LaunchedEffect
         } else {
-            val cached = runCatching { app.repository.readCachedUserProfile(cleanHandle) }.getOrNull()
+            val cached = runCatchingCancellable { app.repository.readCachedUserProfile(cleanHandle) }.getOrNull()
             if (cached != null) {
                 user = cached
                 following = cached.isFollowing
@@ -187,13 +199,13 @@ fun UserProfileScreen(handle: String) {
         else app.feed.controllerForce(
             key = "profile:${u.id}:${activeTab.name}",
             cacheProvider = { app.repository.readCachedUserTimeline(u.id, activeTab.name.lowercase()) },
-        ) { cursor, _ ->
+        ) { cursor, force ->
             when (activeTab) {
-                ProfileTab.POSTS -> app.repository.userTweets(u.id, cursor, handle = u.handle)
-                ProfileTab.REPLIES -> app.repository.userReplies(u.id, cursor, handle = u.handle)
-                ProfileTab.MEDIA -> app.repository.userMedia(u.id, cursor, handle = u.handle)
-                ProfileTab.LIKES -> app.repository.userLikes(u.id, cursor, handle = u.handle)
-                ProfileTab.HIGHLIGHTS -> app.repository.userHighlights(u.id, cursor, handle = u.handle)
+                ProfileTab.POSTS -> app.repository.userTweets(u.id, cursor, handle = u.handle, forceRefresh = force)
+                ProfileTab.REPLIES -> app.repository.userReplies(u.id, cursor, handle = u.handle, forceRefresh = force)
+                ProfileTab.MEDIA -> app.repository.userMedia(u.id, cursor, handle = u.handle, forceRefresh = force)
+                ProfileTab.LIKES -> app.repository.userLikes(u.id, cursor, handle = u.handle, forceRefresh = force)
+                ProfileTab.HIGHLIGHTS -> app.repository.userHighlights(u.id, cursor, handle = u.handle, forceRefresh = force)
             }
         }
     }
@@ -240,26 +252,31 @@ fun UserProfileScreen(handle: String) {
                                     modifier = Modifier.testTag("profile_manage_lists_menu_item"),
                                 )
                             }
-                            DropdownMenuItem(
-                                text = { Text("Mute @$cleanHandle") },
-                                leadingIcon = { Icon(Icons.Rounded.VolumeOff, null) },
-                                onClick = {
-                                    menuOpen = false
-                                    app.contentFilters.muteAccount(cleanHandle)
-                                    user?.id?.let { uid -> scope.launch { runCatching { app.repository.muteUser(uid, true) } } }
-                                    nav.showSnackbar("Muted @$cleanHandle")
-                                },
-                            )
-                            DropdownMenuItem(
-                                text = { Text("Block @$cleanHandle") },
-                                leadingIcon = { Icon(Icons.Rounded.Block, null) },
-                                onClick = {
-                                    menuOpen = false
-                                    app.contentFilters.add("blocked", cleanHandle)
-                                    user?.id?.let { uid -> scope.launch { runCatching { app.repository.blockUser(uid, true) } } }
-                                    nav.showSnackbar("Blocked @$cleanHandle")
-                                },
-                            )
+                            if (!isSelf) {
+                                DropdownMenuItem(
+                                    text = { Text(if (isMuted) "Unmute @$cleanHandle" else "Mute @$cleanHandle") },
+                                    leadingIcon = {
+                                        Icon(
+                                            if (isMuted) Icons.AutoMirrored.Rounded.VolumeUp else Icons.AutoMirrored.Rounded.VolumeOff,
+                                            null,
+                                        )
+                                    },
+                                    onClick = {
+                                        menuOpen = false
+                                        app.actions.setMuteUser(user?.id.orEmpty(), cleanHandle, mute = !isMuted, nav = nav)
+                                    },
+                                    modifier = Modifier.testTag("profile_mute_menu_item"),
+                                )
+                                DropdownMenuItem(
+                                    text = { Text(if (isBlocked) "Unblock @$cleanHandle" else "Block @$cleanHandle") },
+                                    leadingIcon = { Icon(Icons.Rounded.Block, null) },
+                                    onClick = {
+                                        menuOpen = false
+                                        app.actions.setBlockUser(user?.id.orEmpty(), cleanHandle, block = !isBlocked, nav = nav)
+                                    },
+                                    modifier = Modifier.testTag("profile_block_menu_item"),
+                                )
+                            }
                             DropdownMenuItem(
                                 text = { Text("Open on x.com") },
                                 leadingIcon = { Icon(Icons.Rounded.Link, null) },
@@ -295,6 +312,7 @@ fun UserProfileScreen(handle: String) {
                     modifier = Modifier.padding(pad),
                     contentPadding = PaddingValues(start = 12.dp, end = 12.dp, bottom = 24.dp),
                     emptyMessage = "No ${activeTab.label.lowercase()} to show.",
+                    viewingHandle = cleanHandle,
                     header = {
                         Column(Modifier.fillMaxWidth().padding(bottom = 10.dp)) {
                             ProfileHeaderCard(
@@ -303,17 +321,13 @@ fun UserProfileScreen(handle: String) {
                                 isSelf = isSelf,
                                 following = following,
                                 onToggleFollow = {
-                                    val next = !following
-                                    following = next
-                                    app.screenState.updateProfileFollowing(cleanHandle, next)
-                                    scope.launch {
-                                        runCatching { app.repository.setFollow(profile.id, next).getOrThrow() }
-                                            .onFailure {
-                                                following = !next
-                                                app.screenState.updateProfileFollowing(cleanHandle, !next)
-                                                nav.showActionError(if (next) "follow" else "unfollow", it)
-                                            }
-                                    }
+                                    app.actions.setFollow(
+                                        userId = profile.id,
+                                        handle = cleanHandle,
+                                        follow = !following,
+                                        onStateChange = { following = it },
+                                        nav = nav,
+                                    )
                                 },
                                 onMessage = if (!isSelf && myId.isNotBlank() && profile.id.isNotBlank()) {
                                     { nav.openDm(buildDmConversationId(myId, profile.id), profile.displayName) }
@@ -365,19 +379,19 @@ private fun AddToListsSheet(
     onOpenLists: () -> Unit,
 ) {
     val nav = LocalNavigator.current
-    val scope = rememberCoroutineScope()
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val allMemberships by app.screenState.listMembershipsFlow.collectAsStateWithLifecycle()
+    val addedIds = allMemberships[targetUser.id].orEmpty()
     var lists by remember { mutableStateOf<List<XList>>(emptyList()) }
     var loading by remember { mutableStateOf(true) }
     var error by remember { mutableStateOf<String?>(null) }
     var busyIds by remember { mutableStateOf(emptySet<String>()) }
-    var addedIds by remember { mutableStateOf(emptySet<String>()) }
 
     LaunchedEffect(targetUser.id) {
         loading = true
         error = null
         val myHandle = app.session.handle.trim().removePrefix("@")
-        runCatching { app.repository.myLists() }
+        runCatchingCancellable { app.repository.myLists() }
             .onSuccess { all ->
                 val owned = all.filter { l ->
                     l.ownerHandle.isBlank() || myHandle.isBlank() || l.ownerHandle.equals(myHandle, ignoreCase = true)
@@ -492,15 +506,14 @@ private fun AddToListsSheet(
                                             OutlinedButton(
                                                 onClick = {
                                                     busyIds = busyIds + list.id
-                                                    scope.launch {
-                                                        app.repository.setListMember(list.id, targetUser.id, add = false)
-                                                            .onSuccess {
-                                                                addedIds = addedIds - list.id
-                                                                nav.showSnackbar("Removed @${targetUser.handle} from ${list.name}")
-                                                            }
-                                                            .onFailure { nav.showActionError("remove from list", it) }
-                                                        busyIds = busyIds - list.id
-                                                    }
+                                                    app.actions.setListMember(
+                                                        listId = list.id,
+                                                        listName = list.name,
+                                                        userId = targetUser.id,
+                                                        handle = targetUser.handle,
+                                                        add = false,
+                                                        nav = nav,
+                                                    ) { busyIds = busyIds - list.id }
                                                 },
                                                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
                                                 modifier = Modifier.testTag("list_remove_member_${list.id}"),
@@ -513,15 +526,14 @@ private fun AddToListsSheet(
                                             FilledTonalButton(
                                                 onClick = {
                                                     busyIds = busyIds + list.id
-                                                    scope.launch {
-                                                        app.repository.setListMember(list.id, targetUser.id, add = true)
-                                                            .onSuccess {
-                                                                addedIds = addedIds + list.id
-                                                                nav.showSnackbar("Added @${targetUser.handle} to ${list.name}")
-                                                            }
-                                                            .onFailure { nav.showActionError("add to list", it) }
-                                                        busyIds = busyIds - list.id
-                                                    }
+                                                    app.actions.setListMember(
+                                                        listId = list.id,
+                                                        listName = list.name,
+                                                        userId = targetUser.id,
+                                                        handle = targetUser.handle,
+                                                        add = true,
+                                                        nav = nav,
+                                                    ) { busyIds = busyIds - list.id }
                                                 },
                                                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
                                                 modifier = Modifier.testTag("list_add_member_${list.id}"),
@@ -533,14 +545,14 @@ private fun AddToListsSheet(
                                             IconButton(
                                                 onClick = {
                                                     busyIds = busyIds + list.id
-                                                    scope.launch {
-                                                        app.repository.setListMember(list.id, targetUser.id, add = false)
-                                                            .onSuccess {
-                                                                nav.showSnackbar("Removed @${targetUser.handle} from ${list.name}")
-                                                            }
-                                                            .onFailure { nav.showActionError("remove from list", it) }
-                                                        busyIds = busyIds - list.id
-                                                    }
+                                                    app.actions.setListMember(
+                                                        listId = list.id,
+                                                        listName = list.name,
+                                                        userId = targetUser.id,
+                                                        handle = targetUser.handle,
+                                                        add = false,
+                                                        nav = nav,
+                                                    ) { busyIds = busyIds - list.id }
                                                 },
                                                 modifier = Modifier.testTag("list_remove_existing_${list.id}"),
                                             ) {
@@ -628,15 +640,17 @@ private fun ProfileHeaderCard(
                     style = MaterialTheme.typography.bodyMedium,
                     color = cs.onSurfaceVariant,
                 )
+                val nav = LocalNavigator.current
+                val haptic = LocalHapticFeedback.current
                 if (user.bio.isNotBlank()) {
                     Spacer(Modifier.height(8.dp))
-                    val nav = LocalNavigator.current
                     TweetRichText(
                         text = user.bio,
                         style = MaterialTheme.typography.bodyMedium,
                         onMentionClick = { nav.openUser(it) },
                         onHashtagClick = { nav.openSearch(it) },
                         onUrlClick = { nav.openLink(it) },
+                        onUrlLongClick = { nav.showLinkActionsSheet(it) },
                     )
                 }
                 Spacer(Modifier.height(8.dp))
@@ -651,16 +665,30 @@ private fun ProfileHeaderCard(
                         }
                     }
                     if (!user.website.isNullOrBlank()) {
+                        val websiteUrl = user.website
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(3.dp),
-                            modifier = Modifier.clickable { onOpenWebsite(user.website) },
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .clip(RoundedCornerShape(8.dp))
+                                .combinedClickable(
+                                    onClick = { onOpenWebsite(websiteUrl) },
+                                    onLongClick = {
+                                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                        nav.showLinkActionsSheet(websiteUrl)
+                                    },
+                                )
+                                .padding(horizontal = 4.dp, vertical = 4.dp)
+                                .testTag("profile_website_link"),
                         ) {
-                            Icon(Icons.Rounded.Link, null, Modifier.size(14.dp), tint = cs.primary)
+                            Icon(Icons.Rounded.Link, "Website", Modifier.size(14.dp), tint = cs.primary)
                             Text(
-                                user.website.removePrefix("https://").removePrefix("http://").take(26),
+                                LinkUtils.formatDisplayUrl(websiteUrl, maxLength = 30),
                                 style = MaterialTheme.typography.labelMedium,
                                 color = cs.primary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
                             )
                         }
                     }

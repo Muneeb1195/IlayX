@@ -13,6 +13,7 @@ import androidx.core.view.WindowCompat
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.runtime.SideEffect
 import android.app.Activity
+import android.content.ContextWrapper
 import android.os.Build
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -328,7 +329,7 @@ fun IlayTheme(settings: Settings, content: @Composable () -> Unit) {
     // different they'd be dark on dark, or light on light (#71).
     val view = LocalView.current
     SideEffect {
-        (view.context as? Activity)?.window?.let { window ->
+        view.context.unwrapActivity()?.window?.let { window ->
             WindowCompat.getInsetsController(window, view).apply {
                 isAppearanceLightStatusBars = !dark
                 isAppearanceLightNavigationBars = !dark
@@ -449,4 +450,10 @@ fun postTitleWeight(choice: Int, own: FontWeight): FontWeight = when (choice) {
     1 -> if (own >= FontWeight.SemiBold) own else FontWeight.SemiBold
     2 -> FontWeight.Normal
     else -> own
+}
+
+private tailrec fun Context.unwrapActivity(): Activity? = when (this) {
+    is Activity -> this
+    is ContextWrapper -> baseContext.unwrapActivity()
+    else -> null
 }

@@ -12,11 +12,15 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DeleteSweep
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -24,8 +28,8 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -48,34 +52,9 @@ fun BookmarksScreen() {
     val controller = remember { app.feed.bookmarks() }
     val state by controller.state.collectAsStateWithLifecycle()
     val overrides by app.tweetOverrides.state.collectAsStateWithLifecycle()
-    val nav = LocalNavigator.current
-    val scope = rememberCoroutineScope()
+    val contentFilters by app.contentFilters.state.collectAsStateWithLifecycle()
+    val settings by app.settings.state.collectAsStateWithLifecycle()
     var filterQuery by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf("") }
-
-    // Optimistically remove tweets that get unbookmarked while viewing Bookmarks, with Undo.
-    LaunchedEffect(overrides, state.tweets) {
-        val unbookmarked = state.tweets.firstOrNull { t ->
-            val ov = overrides[t.id]
-            ov != null && ov.isBookmarked == false
-        } ?: return@LaunchedEffect
-        val removed = controller.removeTweet(unbookmarked.id) ?: return@LaunchedEffect
-        nav.showSnackbar(
-            message = "Removed from Bookmarks",
-            actionLabel = "Undo",
-            onAction = {
-                app.tweetOverrides.setBookmarked(removed.first, true)
-                controller.restoreTweet(removed.first, removed.second)
-                scope.launch {
-                    runCatching { app.repository.setBookmark(removed.first.id, true).getOrThrow() }
-                        .onFailure {
-                            app.tweetOverrides.setBookmarked(removed.first, false)
-                            controller.removeTweet(removed.first.id)
-                            nav.showActionError("restore bookmark", it)
-                        }
-                }
-            },
-        )
-    }
 
     val listState = com.bennybar.luli_for_reddit.ui.rememberPersistentLazyListState("bookmarks:all", itemCount = state.tweets.size)
     val collapsing = rememberPageHeader(listState)
@@ -107,11 +86,16 @@ fun BookmarksScreen() {
             }
             val needle = filterQuery.trim().lowercase()
             if (needle.isNotBlank()) {
-                val filtered = remember(state.tweets, needle) {
-                    state.tweets.filter { t ->
-                        t.text.lowercase().contains(needle) ||
-                            t.author.handle.lowercase().contains(needle) ||
-                            t.author.displayName.lowercase().contains(needle)
+                val filtered = remember(state.tweets, overrides, contentFilters, needle) {
+                    state.tweets.mapNotNull { raw ->
+                        val ov = overrides[raw.id]
+                        if (ov?.deleted == true || ov?.isBookmarked == false) return@mapNotNull null
+                        if (contentFilters.hides(raw)) return@mapNotNull null
+                        val applied = app.tweetOverrides.applySingle(raw, ov)
+                        val matches = applied.text.lowercase().contains(needle) ||
+                            applied.author.handle.lowercase().contains(needle) ||
+                            applied.author.displayName.lowercase().contains(needle)
+                        if (matches) applied else null
                     }
                 }
                 if (filtered.isEmpty()) {
@@ -119,19 +103,24 @@ fun BookmarksScreen() {
                         Text("No bookmarks match \"$filterQuery\".", color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 } else {
-                    val filteredListState = com.bennybar.luli_for_reddit.ui.rememberPersistentLazyListState(
-                        key = "bookmarks:filtered:$needle",
-                        itemCount = filtered.size,
-                    )
+                    val filteredListState = rememberLazyListState()
                     LazyColumn(
                         state = filteredListState,
                         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
                         verticalArrangement = Arrangement.spacedBy(10.dp),
                         modifier = Modifier.fillMaxSize(),
                     ) {
-                        items(filtered, key = { it.id }) { tweet ->
+                        items(
+                            items = filtered,
+                            key = { it.id },
+                            contentType = { tweetContentType(it) },
+                        ) { tweet ->
                             Box(Modifier.animateItem()) {
-                                TweetCard(tweet = tweet)
+                                TweetCard(
+                                    tweet = tweet,
+                                    settingsOverride = settings,
+                                    effectiveTweetOverride = tweet,
+                                )
                             }
                         }
                     }
@@ -151,6 +140,7 @@ fun BookmarksScreen() {
 fun HistoryScreen() {
     val entries by app.history.state.collectAsStateWithLifecycle()
     val nav = LocalNavigator.current
+    var showClearDialog by remember { mutableStateOf(false) }
     val listState = com.bennybar.luli_for_reddit.ui.rememberPersistentLazyListState("history", itemCount = entries.size)
     val collapsing = rememberPageHeader(listState)
     Scaffold(
@@ -161,10 +151,7 @@ fun HistoryScreen() {
                 actions = {
                     if (entries.isNotEmpty()) {
                         IconButton(
-                            onClick = {
-                                app.history.clear()
-                                nav.showSnackbar("History cleared")
-                            },
+                            onClick = { showClearDialog = true },
                             modifier = Modifier.testTag("clear_history_button"),
                         ) {
                             Icon(Icons.Rounded.DeleteSweep, "Clear history")
@@ -186,7 +173,7 @@ fun HistoryScreen() {
                 verticalArrangement = Arrangement.spacedBy(10.dp),
                 modifier = Modifier.fillMaxSize().padding(pad),
             ) {
-                items(entries, key = { it.id }) { entry ->
+                items(entries, key = { it.id }, contentType = { "saved_entry" }) { entry ->
                     Box(Modifier.animateItem()) {
                         SavedEntryCard(
                             handle = entry.authorHandle,
@@ -201,6 +188,31 @@ fun HistoryScreen() {
             }
         }
     }
+
+    if (showClearDialog) {
+        AlertDialog(
+            onDismissRequest = { showClearDialog = false },
+            title = { Text("Clear reading history?") },
+            text = { Text("This removes all ${entries.size} recently viewed posts from your device.") },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showClearDialog = false
+                        app.history.clear()
+                        nav.showSnackbar("History cleared")
+                    },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.error,
+                        contentColor = MaterialTheme.colorScheme.onError,
+                    ),
+                    modifier = Modifier.testTag("confirm_clear_history"),
+                ) { Text("Clear") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showClearDialog = false }) { Text("Cancel") }
+            },
+        )
+    }
 }
 
 @Composable
@@ -208,6 +220,7 @@ fun OfflineScreen() {
     val saved by app.offline.state.collectAsStateWithLifecycle()
     val nav = LocalNavigator.current
     val scope = rememberCoroutineScope()
+    var showClearDialog by remember { mutableStateOf(false) }
     val listState = com.bennybar.luli_for_reddit.ui.rememberPersistentLazyListState("offline", itemCount = saved.size)
     val collapsing = rememberPageHeader(listState)
     Scaffold(
@@ -218,12 +231,7 @@ fun OfflineScreen() {
                 actions = {
                     if (saved.isNotEmpty()) {
                         IconButton(
-                            onClick = {
-                                scope.launch {
-                                    app.offline.clearAll()
-                                    nav.showSnackbar("Offline cache cleared")
-                                }
-                            },
+                            onClick = { showClearDialog = true },
                             modifier = Modifier.testTag("clear_offline_button"),
                         ) {
                             Icon(Icons.Rounded.DeleteSweep, "Clear offline posts")
@@ -248,7 +256,7 @@ fun OfflineScreen() {
                 verticalArrangement = Arrangement.spacedBy(10.dp),
                 modifier = Modifier.fillMaxSize().padding(pad),
             ) {
-                items(saved, key = { it.id }) { entry ->
+                items(saved, key = { it.id }, contentType = { "saved_entry" }) { entry ->
                     Box(Modifier.animateItem()) {
                         SavedEntryCard(
                             handle = entry.authorHandle,
@@ -262,6 +270,33 @@ fun OfflineScreen() {
                 }
             }
         }
+    }
+
+    if (showClearDialog) {
+        AlertDialog(
+            onDismissRequest = { showClearDialog = false },
+            title = { Text("Clear saved offline posts?") },
+            text = { Text("This deletes all ${saved.size} threads saved for offline reading on this device.") },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showClearDialog = false
+                        scope.launch {
+                            app.offline.clearAll()
+                            nav.showSnackbar("Offline cache cleared")
+                        }
+                    },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.error,
+                        contentColor = MaterialTheme.colorScheme.onError,
+                    ),
+                    modifier = Modifier.testTag("confirm_clear_offline"),
+                ) { Text("Clear") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showClearDialog = false }) { Text("Cancel") }
+            },
+        )
     }
 }
 

@@ -42,6 +42,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
@@ -51,6 +52,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.bennybar.luli_for_reddit.app
+import com.bennybar.luli_for_reddit.core.LinkUtils
 import com.bennybar.luli_for_reddit.core.relativeTime
 import com.bennybar.luli_for_reddit.feature.feed.BloomTopBar
 import com.bennybar.luli_for_reddit.feature.feed.CollapsingTitleBar
@@ -68,6 +70,7 @@ import androidx.compose.runtime.key
 import com.bennybar.luli_for_reddit.ui.ErrorView
 import com.bennybar.luli_for_reddit.ui.rememberPersistentLazyListState
 import com.bennybar.luli_for_reddit.ui.theme.LocalActionColors
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 
 private val INBOX_TABS = listOf("All", "Mentions", "Verified", "Messages")
@@ -124,6 +127,18 @@ fun InboxScreen(
         rememberCollapsingTitle { listState.firstVisibleItemIndex == 0 && listState.firstVisibleItemScrollOffset == 0 }
     } else null
 
+    // Single scroll-position pagination observer for notification tabs (avoids per-item LaunchedEffects).
+    LaunchedEffect(listState, activeTab, currentTabCount) {
+        if (activeTab == 3 || currentTabCount <= 0) return@LaunchedEffect
+        snapshotFlow { listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1 }
+            .distinctUntilChanged()
+            .collect { lastIdx ->
+                if (lastIdx >= (currentTabCount - 4).coerceAtLeast(0) && app.inbox.canLoadMore(activeTab)) {
+                    app.inbox.loadMore(activeTab)
+                }
+            }
+    }
+
     val body: @Composable (Modifier) -> Unit = { mod ->
         Column(mod.fillMaxSize().collapsingHeader(collapsing)) {
             if (collapsing != null) {
@@ -139,7 +154,7 @@ fun InboxScreen(
                 contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                itemsIndexed(INBOX_TABS) { idx, label ->
+                itemsIndexed(INBOX_TABS, key = { _, label -> label }, contentType = { _, _ -> "inbox_tab" }) { idx, label ->
                     FilterChip(
                         selected = activeTab == idx,
                         onClick = { activeTab = idx },
@@ -170,7 +185,7 @@ fun InboxScreen(
                             verticalArrangement = Arrangement.spacedBy(8.dp),
                             modifier = Modifier.fillMaxSize(),
                         ) {
-                            items(dmConversations, key = { it.id }) { convo ->
+                            items(dmConversations, key = { it.id }, contentType = { "dm_conversation" }) { convo ->
                                 Box(Modifier.animateItem()) {
                                     DmConversationCard(convo) { nav.openDm(convo.id, convo.title) }
                                 }
@@ -197,10 +212,11 @@ fun InboxScreen(
                             verticalArrangement = Arrangement.spacedBy(8.dp),
                             modifier = Modifier.fillMaxSize(),
                         ) {
-                            itemsIndexed(items, key = { _, item -> item.id }) { idx, item ->
-                                if (idx >= items.size - 4 && app.inbox.canLoadMore(activeTab)) {
-                                    LaunchedEffect(items.size) { app.inbox.loadMore(activeTab) }
-                                }
+                            itemsIndexed(
+                                items = items,
+                                key = { _, item -> item.id },
+                                contentType = { _, _ -> "notification" },
+                            ) { _, item ->
                                 Box(Modifier.animateItem()) {
                                     NotificationCard(item) {
                                         when {
@@ -211,7 +227,7 @@ fun InboxScreen(
                                 }
                             }
                             if (loadingMore) {
-                                item(key = "_notif_loading_more") {
+                                item(key = "_notif_loading_more", contentType = "loading_more") {
                                     Box(Modifier.fillMaxWidth().padding(vertical = 14.dp), contentAlignment = Alignment.Center) {
                                         CircularProgressIndicator(Modifier.size(22.dp), strokeWidth = 2.dp)
                                     }
@@ -264,7 +280,7 @@ private fun NotificationCard(item: XNotification, onClick: () -> Unit) {
                 )
                 if (!item.previewText.isNullOrBlank()) {
                     Text(
-                        item.previewText,
+                        formatSnippetUrls(item.previewText),
                         style = MaterialTheme.typography.bodySmall,
                         color = cs.onSurfaceVariant,
                         maxLines = 3,
@@ -325,7 +341,7 @@ private fun DmConversationCard(convo: DmConversation, onClick: () -> Unit) {
                 }
                 Spacer(Modifier.height(2.dp))
                 Text(
-                    convo.lastMessagePreview.ifBlank { "Open conversation" },
+                    formatSnippetUrls(convo.lastMessagePreview.ifBlank { "Open conversation" }),
                     style = MaterialTheme.typography.bodySmall,
                     color = cs.onSurfaceVariant,
                     maxLines = 2,
@@ -335,3 +351,11 @@ private fun DmConversationCard(convo: DmConversation, onClick: () -> Unit) {
         }
     }
 }
+
+private val SNIPPET_URL_REGEX = Regex("""(?:https?://|www\.)[^\s<>"]+""", RegexOption.IGNORE_CASE)
+
+private fun formatSnippetUrls(text: String): String =
+    SNIPPET_URL_REGEX.replace(text) { m ->
+        val (url, trail) = LinkUtils.trimUrlTrailingPunctuation(m.value)
+        LinkUtils.formatDisplayUrl(url, maxLength = 30) + trail
+    }

@@ -1,5 +1,9 @@
 package com.bennybar.luli_for_reddit.feature.post
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.widget.Toast
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -8,11 +12,13 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -35,6 +41,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -42,10 +49,13 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.bennybar.luli_for_reddit.app
 import com.bennybar.luli_for_reddit.core.XDeepLinks
+import com.bennybar.luli_for_reddit.core.net.runCatchingCancellable
 import com.bennybar.luli_for_reddit.feature.markdown.RedditMarkdown
 import com.bennybar.luli_for_reddit.model.ThreadConversation
 import com.bennybar.luli_for_reddit.model.Tweet
@@ -56,7 +66,7 @@ import kotlinx.coroutines.launch
 /** Opens the Bloom AI summary bottom sheet for a tweet/thread. */
 @OptIn(ExperimentalMaterial3Api::class)
 fun showSummarySheet(tweet: Tweet, initialThread: ThreadConversation? = null) {
-    val nav = app.navigatorOrNull ?: return
+    if (app.navigatorOrNull == null) return
     app.scope.launch {
         Overlays.show<Unit> { done ->
             ModalBottomSheet(onDismissRequest = { done(null) }) {
@@ -65,9 +75,9 @@ fun showSummarySheet(tweet: Tweet, initialThread: ThreadConversation? = null) {
                     initialThread = initialThread,
                     onConfigure = {
                         done(null)
-                        nav.push(Route.Settings)
+                        app.navigatorOrNull?.push(Route.Settings)
                     },
-                    onCopy = { nav.copyToClipboard(it, "Summary copied") },
+                    onCopy = { app.navigatorOrNull?.copyToClipboard(it, "Summary copied") },
                 )
             }
         }
@@ -82,7 +92,7 @@ private fun SummarySheetContent(
     onCopy: (String) -> Unit,
 ) {
     val settings = app.settings.value
-    var apiKey by remember { mutableStateOf("") }
+    var apiKey by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(Unit) { apiKey = app.secureStore.getOpenAiApiKey().orEmpty() }
     val prompt = remember(settings) {
         val custom = SummaryPrompts.parse(app.prefs.getString(SummaryPrompts.PREFS_KEY))
@@ -93,18 +103,21 @@ private fun SummarySheetContent(
     var summary by remember(tweet.id) { mutableStateOf(app.summaries.get(tweet.id)?.summary) }
     var loading by remember(tweet.id) { mutableStateOf(false) }
     var error by remember(tweet.id) { mutableStateOf<String?>(null) }
+    var generation by remember(tweet.id) { mutableIntStateOf(0) }
 
     fun generate() {
-        if (apiKey.isBlank()) return
+        val key = apiKey.orEmpty()
+        if (key.isBlank() || loading) return
+        val myGen = ++generation
         scope.launch {
             loading = true
             error = null
-            runCatching {
-                val thread = initialThread ?: runCatching { app.repository.tweetDetail(tweet.id) }.getOrNull()
+            runCatchingCancellable {
+                val thread = initialThread ?: runCatchingCancellable { app.repository.tweetDetail(tweet.id) }.getOrNull()
                 val text = AiService.buildThreadText(tweet, thread, settings.aiMaxChars)
                 val out = AiService.summarize(
                     baseUrl = settings.aiBaseUrl,
-                    apiKey = apiKey,
+                    apiKey = key,
                     model = settings.aiModel,
                     style = prompt,
                     threadText = text,
@@ -112,14 +125,17 @@ private fun SummarySheetContent(
                 )
                 app.summaries.save(tweet, prompt.name, out)
                 out
-            }.onSuccess { summary = it }
-                .onFailure { error = it.message ?: "Failed to summarize" }
-            loading = false
+            }.onSuccess {
+                if (generation == myGen) summary = it
+            }.onFailure {
+                if (generation == myGen) error = it.message ?: "Failed to summarize"
+            }
+            if (generation == myGen) loading = false
         }
     }
 
     LaunchedEffect(tweet.id, apiKey) {
-        if (summary == null && apiKey.isNotBlank()) generate()
+        if (summary == null && !apiKey.isNullOrBlank()) generate()
     }
 
     Column(
@@ -140,14 +156,24 @@ private fun SummarySheetContent(
             }
             if (!summary.isNullOrBlank()) {
                 Row {
-                    IconButton(onClick = { onCopy(summary!!) }) { Icon(Icons.Rounded.ContentCopy, "Copy summary") }
-                    IconButton(onClick = { generate() }) { Icon(Icons.Rounded.Refresh, "Regenerate summary") }
+                    IconButton(
+                        onClick = { onCopy(summary!!) },
+                        modifier = Modifier.testTag("ai_summary_copy"),
+                    ) { Icon(Icons.Rounded.ContentCopy, "Copy summary") }
+                    IconButton(
+                        enabled = !loading,
+                        onClick = { generate() },
+                        modifier = Modifier.testTag("ai_summary_regenerate"),
+                    ) { Icon(Icons.Rounded.Refresh, "Regenerate summary") }
                 }
             }
         }
 
         when {
-            apiKey.isBlank() -> {
+            apiKey == null -> Box(Modifier.fillMaxWidth().padding(32.dp), contentAlignment = Alignment.Center) {
+                CircularProgressIndicator()
+            }
+            apiKey!!.isBlank() -> {
                 Text(
                     "Add your OpenAI-compatible API key in Settings › AI to summarize X threads.",
                     style = MaterialTheme.typography.bodyMedium,
@@ -175,12 +201,12 @@ private fun SummarySheetContent(
 /** Opens the interactive "Ask about this X thread" chat sheet. */
 @OptIn(ExperimentalMaterial3Api::class)
 fun showAskSheet(tweet: Tweet, thread: ThreadConversation?) {
-    val nav = app.navigatorOrNull ?: return
+    if (app.navigatorOrNull == null) return
     app.scope.launch {
         val apiKey = app.secureStore.getOpenAiApiKey().orEmpty()
         if (apiKey.isBlank()) {
-            nav.showSnackbar("Add an AI API key in Settings first", actionLabel = "Settings") {
-                nav.push(Route.Settings)
+            app.navigatorOrNull?.showSnackbar("Add an AI API key in Settings first", actionLabel = "Settings") {
+                app.navigatorOrNull?.push(Route.Settings)
             }
             return@launch
         }
@@ -189,14 +215,22 @@ fun showAskSheet(tweet: Tweet, thread: ThreadConversation?) {
 
         Overlays.show<Unit> { done ->
             val messages = remember { mutableStateListOf<AiMessage>() }
+            val listState = rememberLazyListState()
             var question by remember { mutableStateOf("") }
             var asking by remember { mutableStateOf(false) }
             val scope = rememberCoroutineScope()
+
+            LaunchedEffect(messages.size) {
+                if (messages.isNotEmpty()) {
+                    listState.animateScrollToItem(messages.lastIndex)
+                }
+            }
 
             ModalBottomSheet(onDismissRequest = { done(null) }) {
                 Column(
                     Modifier
                         .fillMaxWidth()
+                        .imePadding()
                         .navigationBarsPadding()
                         .padding(horizontal = 16.dp, vertical = 8.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -208,10 +242,15 @@ fun showAskSheet(tweet: Tweet, thread: ThreadConversation?) {
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                     LazyColumn(
-                        Modifier.fillMaxWidth().heightIn(min = 120.dp, max = 340.dp),
+                        state = listState,
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 120.dp, max = 340.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        itemsIndexed(messages) { _, msg ->
+                        itemsIndexed(
+                            items = messages,
+                            key = { idx, msg -> "${idx}_${msg.fromUser}" },
+                            contentType = { _, msg -> if (msg.fromUser) "user" else "assistant" },
+                        ) { _, msg ->
                             Surface(
                                 shape = RoundedCornerShape(16.dp),
                                 color = if (msg.fromUser) MaterialTheme.colorScheme.primaryContainer
@@ -227,9 +266,9 @@ fun showAskSheet(tweet: Tweet, thread: ThreadConversation?) {
                                             onLinkClick = { url ->
                                                 if (url.startsWith(AiService.TWEET_LINK)) {
                                                     done(null)
-                                                    nav.openTweetId(url.removePrefix(AiService.TWEET_LINK))
+                                                    app.navigatorOrNull?.openTweetId(url.removePrefix(AiService.TWEET_LINK))
                                                 } else {
-                                                    nav.openLink(url)
+                                                    app.navigatorOrNull?.openLink(url)
                                                 }
                                             },
                                         )
@@ -248,7 +287,7 @@ fun showAskSheet(tweet: Tweet, thread: ThreadConversation?) {
                             onValueChange = { question = it },
                             placeholder = { Text("Ask a question…") },
                             shape = RoundedCornerShape(24.dp),
-                            modifier = Modifier.weight(1f),
+                            modifier = Modifier.weight(1f).testTag("ai_ask_input"),
                         )
                         IconButton(
                             enabled = question.isNotBlank() && !asking,
@@ -259,7 +298,7 @@ fun showAskSheet(tweet: Tweet, thread: ThreadConversation?) {
                                 messages += AiMessage(true, q)
                                 scope.launch {
                                     asking = true
-                                    runCatching {
+                                    runCatchingCancellable {
                                         val raw = AiService.ask(
                                             baseUrl = settings.aiBaseUrl,
                                             apiKey = apiKey,
@@ -274,6 +313,7 @@ fun showAskSheet(tweet: Tweet, thread: ThreadConversation?) {
                                     asking = false
                                 }
                             },
+                            modifier = Modifier.testTag("ai_ask_send"),
                         ) {
                             if (asking) CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
                             else Icon(Icons.AutoMirrored.Rounded.Send, "Send question")
@@ -294,6 +334,7 @@ fun SharedSummarySheet(
     onOpen: (Tweet) -> Unit,
     done: () -> Unit,
 ) {
+    val ctx = LocalContext.current
     var tweet by remember { mutableStateOf<Tweet?>(null) }
     var thread by remember { mutableStateOf<ThreadConversation?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
@@ -307,10 +348,13 @@ fun SharedSummarySheet(
             loading = false
             return@LaunchedEffect
         }
-        runCatching { app.repository.tweetDetail(id) }
+        runCatchingCancellable { app.repository.tweetDetail(id) }
             .onSuccess { conv ->
                 thread = conv
                 tweet = conv.focalTweet
+                if (conv.focalTweet == null) {
+                    error = "This post is unavailable or has been deleted."
+                }
             }
             .onFailure { error = it.message ?: "Could not load X post." }
         loading = false
@@ -330,7 +374,11 @@ fun SharedSummarySheet(
                     tweet = tweet!!,
                     initialThread = thread,
                     onConfigure = done,
-                    onCopy = {},
+                    onCopy = { summaryText ->
+                        val cm = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                        cm?.setPrimaryClip(ClipData.newPlainText("Ilay for X", summaryText))
+                        Toast.makeText(ctx, "Summary copied", Toast.LENGTH_SHORT).show()
+                    },
                 )
                 Box(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 8.dp)) {
                     OutlinedButton(onClick = { onOpen(tweet!!) }, modifier = Modifier.fillMaxWidth()) {

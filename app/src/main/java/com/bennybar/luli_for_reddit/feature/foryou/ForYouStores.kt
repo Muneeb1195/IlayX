@@ -48,30 +48,38 @@ data class ExplicitPrefs(
     val keywords: Map<String, Int> = emptyMap(), // keyword -> +1 or -1
 )
 
-/** On-device per-account affinity score map (e.g., author `@handle` or keyword). */
+/** On-device per-account affinity score map (e.g., author `@handle` or keyword). Thread-safe. */
 class WeightedMapStore(
     private val prefs: Prefs,
     private val baseKey: String,
     private val track: () -> Boolean,
     private val maxEntries: Int = 250,
 ) {
+    private val lock = Any()
     private var key = baseKey
     private val data = LinkedHashMap<String, Double>()
 
-    fun snapshot(): Map<String, Double> = data.toMap()
+    fun snapshot(): Map<String, Double> = synchronized(lock) { data.toMap() }
 
     fun load(username: String) {
-        key = userScopedKey(prefs, username, baseKey)
-        data.clear()
-        val raw = prefs.getString(key) ?: return
-        runCatching {
-            val obj = JSONObject(raw)
-            val keys = obj.keys()
-            while (keys.hasNext()) {
-                val k = keys.next()
-                val v = obj.optDouble(k, 0.0)
-                if (v.isFinite() && v != 0.0) data[k] = v
+        val nextKey = userScopedKey(prefs, username, baseKey)
+        val raw = prefs.getString(nextKey)
+        val parsed = LinkedHashMap<String, Double>()
+        if (raw != null) {
+            runCatching {
+                val obj = JSONObject(raw)
+                val keys = obj.keys()
+                while (keys.hasNext()) {
+                    val k = keys.next()
+                    val v = obj.optDouble(k, 0.0)
+                    if (v.isFinite() && v != 0.0) parsed[k] = v
+                }
             }
+        }
+        synchronized(lock) {
+            key = nextKey
+            data.clear()
+            data.putAll(parsed)
         }
     }
 
@@ -79,168 +87,231 @@ class WeightedMapStore(
         if (!track()) return
         val k = item.trim().lowercase().removePrefix("@")
         if (k.isBlank()) return
-        val next = ((data[k] ?: 0.0) + delta).coerceIn(-6.0, 12.0)
-        if (next == 0.0) data.remove(k) else data[k] = next
-        if (data.size > maxEntries) {
-            val weakest = data.entries.minByOrNull { kotlin.math.abs(it.value) }?.key
-            if (weakest != null) data.remove(weakest)
+        synchronized(lock) {
+            val next = ((data[k] ?: 0.0) + delta).coerceIn(-6.0, 12.0)
+            if (next == 0.0) data.remove(k) else data[k] = next
+            if (data.size > maxEntries) {
+                val weakest = data.entries.minByOrNull { kotlin.math.abs(it.value) }?.key
+                if (weakest != null) data.remove(weakest)
+            }
         }
     }
 
     fun flush() {
-        val obj = JSONObject()
-        data.forEach { (k, v) -> obj.put(k, v) }
-        prefs.setString(key, obj.toString())
+        val (targetKey, serialized) = synchronized(lock) {
+            val obj = JSONObject()
+            data.forEach { (k, v) -> obj.put(k, v) }
+            key to obj.toString()
+        }
+        prefs.setString(targetKey, serialized)
     }
 
     fun clear() {
-        data.clear()
-        prefs.remove(key)
+        val targetKey = synchronized(lock) {
+            data.clear()
+            key
+        }
+        prefs.remove(targetKey)
     }
 }
 
-/** Tracks impression count vs. engagement count per key (e.g., media type). */
+/** Tracks impression count vs. engagement count per key (e.g., media type). Thread-safe. */
 class TypeStatsStore(
     private val prefs: Prefs,
     private val track: () -> Boolean,
 ) {
+    private val lock = Any()
     private var key = "x_fy_typestats"
     private val data = LinkedHashMap<String, Pair<Double, Double>>() // type -> (seen, engaged)
 
-    fun snapshot(): Map<String, Pair<Double, Double>> = data.toMap()
+    fun snapshot(): Map<String, Pair<Double, Double>> = synchronized(lock) { data.toMap() }
 
     fun load(username: String) {
-        key = userScopedKey(prefs, username, "x_fy_typestats")
-        data.clear()
-        val raw = prefs.getString(key) ?: return
-        runCatching {
-            val obj = JSONObject(raw)
-            val keys = obj.keys()
-            while (keys.hasNext()) {
-                val k = keys.next()
-                val arr = obj.optJSONArray(k) ?: continue
-                if (arr.length() >= 2) data[k] = arr.optDouble(0, 0.0) to arr.optDouble(1, 0.0)
+        val nextKey = userScopedKey(prefs, username, "x_fy_typestats")
+        val raw = prefs.getString(nextKey)
+        val parsed = LinkedHashMap<String, Pair<Double, Double>>()
+        if (raw != null) {
+            runCatching {
+                val obj = JSONObject(raw)
+                val keys = obj.keys()
+                while (keys.hasNext()) {
+                    val k = keys.next()
+                    val arr = obj.optJSONArray(k) ?: continue
+                    if (arr.length() >= 2) parsed[k] = arr.optDouble(0, 0.0) to arr.optDouble(1, 0.0)
+                }
             }
+        }
+        synchronized(lock) {
+            key = nextKey
+            data.clear()
+            data.putAll(parsed)
         }
     }
 
     fun recordSeen(type: String) {
         if (!track()) return
-        val cur = data[type] ?: (0.0 to 0.0)
-        data[type] = (cur.first + 1.0) to cur.second
+        synchronized(lock) {
+            val cur = data[type] ?: (0.0 to 0.0)
+            data[type] = (cur.first + 1.0) to cur.second
+        }
     }
 
     fun recordEngaged(type: String) {
         if (!track()) return
-        val cur = data[type] ?: (0.0 to 0.0)
-        data[type] = cur.first to (cur.second + 1.0)
+        synchronized(lock) {
+            val cur = data[type] ?: (0.0 to 0.0)
+            data[type] = cur.first to (cur.second + 1.0)
+        }
     }
 
     fun flush() {
-        val obj = JSONObject()
-        data.forEach { (k, v) -> obj.put(k, JSONArray().put(v.first).put(v.second)) }
-        prefs.setString(key, obj.toString())
+        val (targetKey, serialized) = synchronized(lock) {
+            val obj = JSONObject()
+            data.forEach { (k, v) -> obj.put(k, JSONArray().put(v.first).put(v.second)) }
+            key to obj.toString()
+        }
+        prefs.setString(targetKey, serialized)
     }
 
     fun clear() {
-        data.clear()
-        prefs.remove(key)
+        val targetKey = synchronized(lock) {
+            data.clear()
+            key
+        }
+        prefs.remove(targetKey)
     }
 }
 
-/** Tracks tweet IDs shown without engagement so they naturally decay in future rankings. */
+/** Tracks tweet IDs shown without engagement so they naturally decay in future rankings. Thread-safe. */
 class ImpressionStore(
     private val prefs: Prefs,
     private val track: () -> Boolean,
     private val maxEntries: Int = 500,
 ) {
+    private val lock = Any()
     private var key = "x_fy_impressions"
     private val counts = LinkedHashMap<String, Int>()
 
-    fun snapshot(): Map<String, Int> = counts.toMap()
+    fun snapshot(): Map<String, Int> = synchronized(lock) { counts.toMap() }
 
     fun load(username: String) {
-        key = userScopedKey(prefs, username, "x_fy_impressions")
-        counts.clear()
-        val raw = prefs.getString(key) ?: return
-        runCatching {
-            val obj = JSONObject(raw)
-            val keys = obj.keys()
-            while (keys.hasNext()) {
-                val k = keys.next()
-                counts[k] = obj.optInt(k, 1)
+        val nextKey = userScopedKey(prefs, username, "x_fy_impressions")
+        val raw = prefs.getString(nextKey)
+        val parsed = LinkedHashMap<String, Int>()
+        if (raw != null) {
+            runCatching {
+                val obj = JSONObject(raw)
+                val keys = obj.keys()
+                while (keys.hasNext()) {
+                    val k = keys.next()
+                    parsed[k] = obj.optInt(k, 1)
+                }
             }
+        }
+        synchronized(lock) {
+            key = nextKey
+            counts.clear()
+            counts.putAll(parsed)
         }
     }
 
     fun record(tweetId: String) {
         if (!track() || tweetId.isBlank()) return
-        counts[tweetId] = (counts[tweetId] ?: 0) + 1
-        while (counts.size > maxEntries) {
-            val first = counts.keys.firstOrNull() ?: break
-            counts.remove(first)
+        synchronized(lock) {
+            counts[tweetId] = (counts[tweetId] ?: 0) + 1
+            while (counts.size > maxEntries) {
+                val first = counts.keys.firstOrNull() ?: break
+                counts.remove(first)
+            }
         }
     }
 
     fun flush() {
-        val obj = JSONObject()
-        counts.forEach { (k, v) -> obj.put(k, v) }
-        prefs.setString(key, obj.toString())
+        val (targetKey, serialized) = synchronized(lock) {
+            val obj = JSONObject()
+            counts.forEach { (k, v) -> obj.put(k, v) }
+            key to obj.toString()
+        }
+        prefs.setString(targetKey, serialized)
     }
 
     fun clear() {
-        counts.clear()
-        prefs.remove(key)
+        val targetKey = synchronized(lock) {
+            counts.clear()
+            key
+        }
+        prefs.remove(targetKey)
     }
 }
 
-/** Stores explicit user "More / Less" tuning choices (always honored even if history tracking is off). */
+/** Stores explicit user "More / Less" tuning choices (always honored even if history tracking is off). Thread-safe. */
 class ExplicitPrefsStore(private val prefs: Prefs) {
+    private val lock = Any()
     private var key = "x_fy_explicit"
+    @Volatile
     var value: ExplicitPrefs = ExplicitPrefs()
         private set
 
     fun load(username: String) {
-        key = userScopedKey(prefs, username, "x_fy_explicit")
-        val raw = prefs.getString(key) ?: run { value = ExplicitPrefs(); return }
-        value = runCatching {
-            val obj = JSONObject(raw)
-            val authors = readIntMap(obj.optJSONObject("authors"))
-            val keywords = readIntMap(obj.optJSONObject("keywords"))
-            ExplicitPrefs(authors, keywords)
-        }.getOrDefault(ExplicitPrefs())
+        val nextKey = userScopedKey(prefs, username, "x_fy_explicit")
+        val raw = prefs.getString(nextKey)
+        val loaded = if (raw == null) {
+            ExplicitPrefs()
+        } else {
+            runCatching {
+                val obj = JSONObject(raw)
+                val authors = readIntMap(obj.optJSONObject("authors"))
+                val keywords = readIntMap(obj.optJSONObject("keywords"))
+                ExplicitPrefs(authors, keywords)
+            }.getOrDefault(ExplicitPrefs())
+        }
+        synchronized(lock) {
+            key = nextKey
+            value = loaded
+        }
     }
 
     fun setAuthor(handle: String, pref: Int) {
         val k = handle.trim().lowercase().removePrefix("@")
         if (k.isBlank()) return
-        val next = value.authors.toMutableMap().apply {
-            if (pref == 0) remove(k) else put(k, pref.coerceIn(-1, 1))
+        val (targetKey, snapshot) = synchronized(lock) {
+            val next = value.authors.toMutableMap().apply {
+                if (pref == 0) remove(k) else put(k, pref.coerceIn(-1, 1))
+            }
+            val updated = value.copy(authors = next)
+            value = updated
+            key to updated
         }
-        value = value.copy(authors = next)
-        persist()
+        persist(targetKey, snapshot)
     }
 
     fun setKeyword(keyword: String, pref: Int) {
         val k = keyword.trim().lowercase().removePrefix("#")
         if (k.isBlank()) return
-        val next = value.keywords.toMutableMap().apply {
-            if (pref == 0) remove(k) else put(k, pref.coerceIn(-1, 1))
+        val (targetKey, snapshot) = synchronized(lock) {
+            val next = value.keywords.toMutableMap().apply {
+                if (pref == 0) remove(k) else put(k, pref.coerceIn(-1, 1))
+            }
+            val updated = value.copy(keywords = next)
+            value = updated
+            key to updated
         }
-        value = value.copy(keywords = next)
-        persist()
+        persist(targetKey, snapshot)
     }
 
     fun clear() {
-        value = ExplicitPrefs()
-        prefs.remove(key)
+        val targetKey = synchronized(lock) {
+            value = ExplicitPrefs()
+            key
+        }
+        prefs.remove(targetKey)
     }
 
-    private fun persist() {
+    private fun persist(targetKey: String, snapshot: ExplicitPrefs) {
         val obj = JSONObject()
-            .put("authors", JSONObject().apply { value.authors.forEach { (k, v) -> put(k, v) } })
-            .put("keywords", JSONObject().apply { value.keywords.forEach { (k, v) -> put(k, v) } })
-        prefs.setString(key, obj.toString())
+            .put("authors", JSONObject().apply { snapshot.authors.forEach { (k, v) -> put(k, v) } })
+            .put("keywords", JSONObject().apply { snapshot.keywords.forEach { (k, v) -> put(k, v) } })
+        prefs.setString(targetKey, obj.toString())
     }
 
     private fun readIntMap(obj: JSONObject?): Map<String, Int> {

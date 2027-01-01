@@ -45,6 +45,7 @@ class SessionManager(
     private val hiddenBrowser: XHiddenBrowser,
     private val prefs: Prefs,
     private val scope: CoroutineScope,
+    private val onSignedOut: (suspend () -> Unit)? = null,
 ) {
     private val _state = MutableStateFlow<SessionState>(SessionState.Loading)
     val state: StateFlow<SessionState> = _state
@@ -192,6 +193,7 @@ class SessionManager(
             hiddenBrowser.destroy()
             xClient.setActiveAccount(null)
             setHasAccount(false)
+            runCatching { onSignedOut?.invoke() }
             _state.value = SessionState.LoggedOut
         } else {
             val next = store.activateAccount(remaining.first().handle)
@@ -202,6 +204,7 @@ class SessionManager(
             } else {
                 xClient.setActiveAccount(null)
                 setHasAccount(false)
+                runCatching { onSignedOut?.invoke() }
                 _state.value = SessionState.LoggedOut
             }
         }
@@ -216,6 +219,7 @@ class SessionManager(
         xClient.setActiveAccount(null)
         setHasAccount(false)
         cachedAccounts = emptyList()
+        runCatching { onSignedOut?.invoke() }
         _state.value = SessionState.LoggedOut
         _accountsVersion.value++
     }

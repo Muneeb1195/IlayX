@@ -3,17 +3,24 @@ package com.bennybar.luli_for_reddit.core
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import com.bennybar.luli_for_reddit.core.net.BoundedTtlCache
 import com.bennybar.luli_for_reddit.core.net.Http
+import com.bennybar.luli_for_reddit.core.net.LinkPreviewResolver
+import com.bennybar.luli_for_reddit.core.net.RequestCoalescer
+import com.bennybar.luli_for_reddit.core.net.await
 import com.bennybar.luli_for_reddit.nav.Route
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.Request
 import java.net.URI
+import java.net.URLDecoder
+import java.util.concurrent.TimeUnit
 
 /**
  * Pure JVM + Android deep-link parser for X links.
- * Handles `x.com`, `twitter.com`, `mobile.x.com`, `t.co`, and locally extracts tweet IDs
- * from `fxtwitter.com` / `fixupx.com` / `vxtwitter.com` links without making any third-party API calls.
+ * Handles `x.com`, `twitter.com`, `mobile.x.com`, `t.co`, `/i/articles/...`, `/i/redirect?url=...`,
+ * bare `www.` URLs, and locally extracts tweet IDs from `fxtwitter.com` / `fixupx.com` / `vxtwitter.com`
+ * without making any third-party API calls.
  */
 object XDeepLinks {
     private val X_HOSTS = setOf(
@@ -31,12 +38,12 @@ object XDeepLinks {
     )
 
     private val SAFE_EXTERNAL_SCHEMES = setOf("https", "http", "mailto")
-    private val URL_IN_TEXT_REGEX = Regex("""https?://[^\s<>"]+""")
+    private val URL_IN_TEXT_REGEX = Regex("""(?:https?://|www\.)[^\s<>"]+""", RegexOption.IGNORE_CASE)
     private val HANDLE_REGEX = Regex("""^[A-Za-z0-9_]{1,15}$""")
 
     /** Returns true only for safe user-facing external schemes (`https`, `http`, `mailto`). */
     fun isSafeExternalUrl(rawUrl: String?): Boolean {
-        val trimmed = rawUrl?.trim() ?: return false
+        val trimmed = LinkUtils.normalizeUrl(rawUrl)
         if (trimmed.isEmpty()) return false
         val colon = trimmed.indexOf(':')
         if (colon <= 0) return false
@@ -47,26 +54,43 @@ object XDeepLinks {
         return !uri.host.isNullOrBlank()
     }
 
+    /** True only when [host] equals [domain] or is a strict subdomain of [domain]. */
+    fun matchesDomain(host: String?, domain: String): Boolean {
+        val h = host?.lowercase()?.trim()?.trimEnd('.') ?: return false
+        val d = domain.lowercase().trim().trimEnd('.')
+        if (h.isEmpty() || d.isEmpty()) return false
+        return h == d || h.endsWith(".$d")
+    }
+
+    /** True for official X/Twitter web and `twimg.com` media CDN hosts (never substring lookalikes). */
+    fun isXMediaOrWebHost(host: String?): Boolean =
+        matchesDomain(host, "twimg.com") ||
+            matchesDomain(host, "x.com") ||
+            matchesDomain(host, "twitter.com")
+
     fun isXHost(host: String?): Boolean {
-        val h = host?.lowercase()?.trim() ?: return false
-        return h in X_HOSTS || h.endsWith(".x.com") || h.endsWith(".twitter.com")
+        val h = host?.lowercase()?.trim()?.trimEnd('.') ?: return false
+        return h in X_HOSTS || matchesDomain(h, "x.com") || matchesDomain(h, "twitter.com")
     }
 
     fun isTcoShortLink(url: String?): Boolean {
-        val host = runCatching { URI(url ?: return false).host?.lowercase() }.getOrNull()
+        val normalized = LinkUtils.normalizeUrl(url)
+        if (normalized.isEmpty()) return false
+        val host = runCatching { URI(normalized).host?.lowercase()?.trimEnd('.') }.getOrNull()
         return host == "t.co"
     }
 
     /** Extracts the first X/Twitter URL from shared plain text. */
     fun xUrlInText(text: String?): String? =
         URL_IN_TEXT_REGEX.findAll(text ?: return null)
-            .map { it.value.trimEnd('.', ',', ')', '!', '?') }
+            .map { LinkUtils.cleanUrl(LinkUtils.trimUrlTrailingPunctuation(it.value).first) }
             .firstOrNull { isXHost(runCatching { URI(it).host }.getOrNull()) }
 
     /** Pure JVM route resolver from a raw URL string (unit-testable without android.net.Uri). */
     fun routeForUrlString(rawUrl: String): Route? {
-        val uri = runCatching { URI(rawUrl.trim()) }.getOrNull() ?: return null
-        val host = uri.host?.lowercase() ?: return null
+        val cleaned = LinkUtils.cleanUrl(rawUrl)
+        val uri = runCatching { URI(cleaned) }.getOrNull() ?: return null
+        val host = uri.host?.lowercase()?.trimEnd('.') ?: return null
         if (!isXHost(host) || host == "t.co") return null
 
         val segs = (uri.path ?: "").split('/').filter { it.isNotBlank() }
@@ -77,21 +101,28 @@ object XDeepLinks {
         if (statusIdx >= 0 && statusIdx + 1 < segs.size) {
             val tweetId = segs[statusIdx + 1].takeWhile(Char::isDigit)
             if (tweetId.isNotBlank()) {
-                val handle = if (statusIdx >= 1 && segs[0] != "i") segs[0] else ""
+                val handle = if (statusIdx >= 1 && !segs[0].equals("i", ignoreCase = true)) segs[0] else ""
                 return Route.Thread(tweetId = tweetId, authorHandle = handle)
             }
         }
 
-        // X List: /i/lists/{listId}
-        if (segs.size >= 3 && segs[0] == "i" && segs[1] == "lists") {
-            val listId = segs[2].takeWhile(Char::isDigit)
-            if (listId.isNotBlank()) return Route.ListFeed(listId = listId, listName = "List")
+        // X Article: /i/articles/{id} or /{handle}/article/{id}
+        val articleIdx = segs.indexOfFirst { it.equals("articles", ignoreCase = true) || it.equals("article", ignoreCase = true) }
+        if (articleIdx >= 0 && articleIdx + 1 < segs.size) {
+            val articleId = segs[articleIdx + 1].takeWhile(Char::isDigit)
+            if (articleId.isNotBlank()) return Route.Article(tweetId = articleId, title = "")
         }
 
-        // X Community: /i/communities/{communityId}
-        if (segs.size >= 3 && segs[0] == "i" && segs[1] == "communities") {
-            val cid = segs[2].takeWhile(Char::isDigit)
-            if (cid.isNotBlank()) return Route.CommunityFeed(communityId = cid, communityName = "Community")
+        // X List: /i/lists/{listId} or /i/lists
+        if (segs.size >= 2 && segs[0].equals("i", ignoreCase = true) && segs[1].equals("lists", ignoreCase = true)) {
+            val listId = segs.getOrNull(2)?.takeWhile(Char::isDigit).orEmpty()
+            return if (listId.isNotBlank()) Route.ListFeed(listId = listId, listName = "List") else Route.Lists
+        }
+
+        // X Community: /i/communities/{communityId} or /i/communities
+        if (segs.size >= 2 && segs[0].equals("i", ignoreCase = true) && segs[1].equals("communities", ignoreCase = true)) {
+            val cid = segs.getOrNull(2)?.takeWhile(Char::isDigit).orEmpty()
+            return if (cid.isNotBlank()) Route.CommunityFeed(communityId = cid, communityName = "Community") else Route.Communities
         }
 
         // Search: /search?q=...
@@ -102,13 +133,16 @@ object XDeepLinks {
 
         // Hashtag: /hashtag/{tag}
         if (segs.size >= 2 && segs[0].equals("hashtag", ignoreCase = true)) {
-            return Route.Search(query = "#${segs[1]}")
+            val tag = runCatching { URLDecoder.decode(segs[1], "UTF-8") }.getOrDefault(segs[1])
+            return Route.Search(query = "#${tag.removePrefix("#")}")
         }
 
         // Messages / Notifications / Bookmarks
         if (segs[0].equals("messages", ignoreCase = true)) return Route.Inbox(initialTab = 3)
         if (segs[0].equals("notifications", ignoreCase = true)) return Route.Inbox(initialTab = 0)
-        if (segs.size >= 2 && segs[0] == "i" && segs[1] == "bookmarks") return Route.Bookmarks
+        if (segs.size >= 2 && segs[0].equals("i", ignoreCase = true) && segs[1].equals("bookmarks", ignoreCase = true)) {
+            return Route.Bookmarks
+        }
 
         // Profile: /{handle}
         val first = segs[0]
@@ -124,10 +158,24 @@ object XDeepLinks {
             val eq = pair.indexOf('=')
             if (eq <= 0) continue
             if (pair.substring(0, eq) == key) {
-                return runCatching { java.net.URLDecoder.decode(pair.substring(eq + 1), "UTF-8") }.getOrNull()
+                return runCatching { URLDecoder.decode(pair.substring(eq + 1), "UTF-8") }.getOrNull()
             }
         }
         return null
+    }
+}
+
+private object ShortLinkResolverCache {
+    val cache = BoundedTtlCache<String, String>(maxEntries = 256, ttlMs = 30 * 60 * 1000L)
+    val coalescer = RequestCoalescer<String, String>()
+    val client by lazy {
+        Http.client.newBuilder()
+            .dns(LinkPreviewResolver.SafePublicDns)
+            .followRedirects(false)
+            .followSslRedirects(false)
+            .connectTimeout(6, TimeUnit.SECONDS)
+            .readTimeout(6, TimeUnit.SECONDS)
+            .build()
     }
 }
 
@@ -143,23 +191,84 @@ fun xUrlInText(text: String?): String? = XDeepLinks.xUrlInText(text)
 
 fun routeForXUrl(uri: Uri): Route? = XDeepLinks.routeForUrlString(uri.toString())
 
-/** Resolves a `t.co` short link redirect target without fetching its full page body. */
+/** Resolves a `t.co` short link redirect target (HTTP Location + HTML meta-refresh fallback), cached and cleaned. */
 suspend fun resolveTcoLink(uri: Uri): Uri? = resolveShortLink(uri)
 
-suspend fun resolveShortLink(uri: Uri): Uri? = withContext(Dispatchers.IO) {
-    if (!XDeepLinks.isTcoShortLink(uri.toString())) return@withContext uri
-    val client = Http.client.newBuilder().followRedirects(false).followSslRedirects(false).build()
-    var url = uri.toString()
-    repeat(3) {
-        val next = runCatching {
-            val req = Request.Builder().url(url).header("User-Agent", XConstants.WEB_USER_AGENT).head().build()
-            client.newCall(req).execute().use { it.header("location") }
-        }.getOrNull() ?: return@withContext null
-        val parsed = Uri.parse(next)
-        if (!XDeepLinks.isTcoShortLink(next)) return@withContext parsed
-        url = next
+suspend fun resolveAndCleanUrl(rawUrl: String): String {
+    val normalized = LinkUtils.cleanUrl(rawUrl)
+    if (!XDeepLinks.isTcoShortLink(normalized)) return normalized
+    ShortLinkResolverCache.cache.get(normalized)?.let { return it }
+
+    val res = ShortLinkResolverCache.coalescer.run(normalized) {
+        withContext(Dispatchers.IO) {
+            runCatching {
+                var current = normalized
+                repeat(4) {
+                    if (!LinkPreviewResolver.isSafePublicUrl(current) ||
+                        !LinkPreviewResolver.resolvesToPublicAddressesOnly(current)
+                    ) {
+                        return@runCatching current
+                    }
+                    // Try lightweight HEAD first, then bounded GET if t.co answers 200 OK with HTML meta-refresh.
+                    val nextFromHead = runCatching {
+                        val req = Request.Builder()
+                            .url(current)
+                            .header("User-Agent", XConstants.WEB_USER_AGENT)
+                            .head()
+                            .build()
+                        ShortLinkResolverCache.client.await(req).use { resp ->
+                            resp.header("Location")?.trim()?.takeIf { it.isNotBlank() }
+                        }
+                    }.getOrNull()
+
+                    val nextRaw = nextFromHead ?: runCatching {
+                        val req = Request.Builder()
+                            .url(current)
+                            .header("User-Agent", XConstants.WEB_USER_AGENT)
+                            .header("Accept", "text/html,*/*")
+                            .get()
+                            .build()
+                        ShortLinkResolverCache.client.await(req).use { resp ->
+                            resp.header("Location")?.trim()?.takeIf { it.isNotBlank() }
+                                ?: if (resp.isSuccessful) {
+                                    val html = resp.body.source().let { src ->
+                                        src.request(16_384L)
+                                        src.buffer.clone().readUtf8(minOf(src.buffer.size, 16_384L))
+                                    }
+                                    LinkUtils.extractHtmlRedirectUrl(html)
+                                } else {
+                                    null
+                                }
+                        }
+                    }.getOrNull()
+
+                    if (nextRaw.isNullOrBlank()) return@runCatching LinkUtils.cleanUrl(current)
+                    val resolvedHop = runCatching { URI(current).resolve(nextRaw).toString() }.getOrNull()
+                        ?: return@runCatching LinkUtils.cleanUrl(current)
+                    if (!LinkPreviewResolver.isSafePublicUrl(resolvedHop)) {
+                        return@runCatching LinkUtils.cleanUrl(current)
+                    }
+                    val cleanedHop = LinkUtils.cleanUrl(resolvedHop)
+                    if (!XDeepLinks.isTcoShortLink(cleanedHop)) {
+                        ShortLinkResolverCache.cache.put(normalized, cleanedHop)
+                        return@runCatching cleanedHop
+                    }
+                    current = cleanedHop
+                }
+                val finalClean = LinkUtils.cleanUrl(current)
+                ShortLinkResolverCache.cache.put(normalized, finalClean)
+                finalClean
+            }
+        }
     }
-    null
+    return res.getOrDefault(normalized)
+}
+
+suspend fun resolveShortLink(uri: Uri): Uri? {
+    val raw = uri.toString()
+    if (!XDeepLinks.isTcoShortLink(raw)) return Uri.parse(LinkUtils.cleanUrl(raw))
+    val resolved = resolveAndCleanUrl(raw)
+    return if (resolved.isNotBlank() && resolved != raw) Uri.parse(resolved) else null
 }
 
 /** Opens [uri] in the system browser, explicitly avoiding routing back into Ilay for X links. */

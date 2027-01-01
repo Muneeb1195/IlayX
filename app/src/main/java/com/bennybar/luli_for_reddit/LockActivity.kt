@@ -30,18 +30,23 @@ import com.bennybar.luli_for_reddit.core.AppLock
 import com.bennybar.luli_for_reddit.ui.theme.IlayTheme
 
 /** Asks for the phone's fingerprint, face or PIN; [onResult] says whether it was given. */
-fun Activity.askToUnlock(title: String, onResult: (Boolean) -> Unit) {
+fun Activity.askToUnlock(
+    title: String,
+    signal: CancellationSignal = CancellationSignal(),
+    onResult: (Boolean) -> Unit,
+): CancellationSignal {
     BiometricPrompt.Builder(this)
         .setTitle(title)
         .setAllowedAuthenticators(Authenticators.BIOMETRIC_WEAK or Authenticators.DEVICE_CREDENTIAL)
         .build()
         .authenticate(
-            CancellationSignal(), mainExecutor,
+            signal, mainExecutor,
             object : BiometricPrompt.AuthenticationCallback() {
                 override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult?) = onResult(true)
                 override fun onAuthenticationError(errorCode: Int, errString: CharSequence?) = onResult(false)
             },
         )
+    return signal
 }
 
 /**
@@ -51,9 +56,11 @@ fun Activity.askToUnlock(title: String, onResult: (Boolean) -> Unit) {
 class LockActivity : ComponentActivity() {
     // Asked once each time it comes up; after Cancel, by the button.
     private var asked = false
+    private var promptSignal: CancellationSignal? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        setRecentsScreenshotEnabled(false)
         enableEdgeToEdge(
             statusBarStyle = SystemBarStyle.auto(android.graphics.Color.TRANSPARENT, android.graphics.Color.TRANSPARENT),
             navigationBarStyle = SystemBarStyle.auto(android.graphics.Color.TRANSPARENT, android.graphics.Color.TRANSPARENT),
@@ -86,12 +93,24 @@ class LockActivity : ComponentActivity() {
 
     override fun onStop() {
         super.onStop()
+        promptSignal?.cancel()
+        promptSignal = null
         asked = false
+    }
+
+    override fun onDestroy() {
+        promptSignal?.cancel()
+        promptSignal = null
+        super.onDestroy()
     }
 
     private fun ask() {
         asked = true
-        askToUnlock("Unlock Ilay") { ok ->
+        promptSignal?.cancel()
+        val signal = CancellationSignal()
+        promptSignal = signal
+        askToUnlock("Unlock Ilay", signal) { ok ->
+            if (promptSignal === signal) promptSignal = null
             if (ok) {
                 AppLock.unlock()
                 app.media.inlinePlayer.appUnlocked()

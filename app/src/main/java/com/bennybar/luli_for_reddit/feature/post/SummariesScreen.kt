@@ -32,6 +32,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.bennybar.luli_for_reddit.app
 import com.bennybar.luli_for_reddit.core.relativeTime
 import com.bennybar.luli_for_reddit.feature.feed.BloomTopBar
+import com.bennybar.luli_for_reddit.feature.markdown.RedditMarkdown
 import com.bennybar.luli_for_reddit.nav.LocalNavigator
 
 @Composable
@@ -66,11 +67,10 @@ fun SummariesScreen() {
                                     fontWeight = FontWeight.SemiBold,
                                 )
                                 Spacer(Modifier.height(4.dp))
-                                Text(
-                                    entry.summary,
-                                    style = MaterialTheme.typography.bodyMedium,
+                                RedditMarkdown(
+                                    text = entry.summary,
                                     maxLines = 4,
-                                    overflow = TextOverflow.Ellipsis,
+                                    onLinkClick = { nav.openLink(it) },
                                 )
                                 Spacer(Modifier.height(6.dp))
                                 Text(

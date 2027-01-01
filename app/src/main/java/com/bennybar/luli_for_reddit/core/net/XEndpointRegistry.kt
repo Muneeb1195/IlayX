@@ -111,21 +111,26 @@ class XEndpointRegistry(
 
     fun currentXpForwardedFor(): String? = hiddenBrowser.latestXpForwardedFor()
 
+    fun isMutationOperation(operationName: String): Boolean =
+        operationName in MUTATION_OPERATIONS || perOpMethods[operationName].equals("POST", ignoreCase = true)
+
     fun resolve(operationName: String): ResolvedXEndpoint {
         val qid = queryIds[operationName]
             ?: XConstants.DEFAULT_QUERY_IDS[operationName]
             ?: ""
         val exactPerOp = perOpFeatures[operationName]
-        val mergedFeatures = if (!exactPerOp.isNullOrBlank()) {
-            exactPerOp
-        } else {
-            mergePatchedFlags(XConstants.DEFAULT_FEATURES_JSON)
+        val mergedFeatures = when {
+            !exactPerOp.isNullOrBlank() -> exactPerOp
+            operationName in KNOWN_NO_FEATURES_MUTATIONS -> "{}"
+            else -> mergePatchedFlags(XConstants.DEFAULT_FEATURES_JSON)
         }
+        val effectiveMethod = perOpMethods[operationName]
+            ?: if (operationName in MUTATION_OPERATIONS) "POST" else null
         return ResolvedXEndpoint(
             operationName = operationName,
             queryId = qid,
             featuresJson = mergedFeatures,
-            httpMethod = perOpMethods[operationName],
+            httpMethod = effectiveMethod,
             fieldTogglesJson = perOpFieldToggles[operationName],
             variableFlagsJson = perOpVariableFlags[operationName],
         )
@@ -167,7 +172,8 @@ class XEndpointRegistry(
                 changed = true
             }
         }
-        val base = perOpFeatures[operationName] ?: XConstants.DEFAULT_FEATURES_JSON
+        val base = perOpFeatures[operationName]
+            ?: if (operationName in KNOWN_NO_FEATURES_MUTATIONS) "{}" else XConstants.DEFAULT_FEATURES_JSON
         val obj = runCatching { JSONObject(base) }.getOrElse { JSONObject() }
         for (flag in missingFlags) {
             if (!obj.has(flag)) {
@@ -238,6 +244,8 @@ class XEndpointRegistry(
                     liveDefaults = currentDefaults,
                     fallbackBaseJson = base,
                 )
+            } else if (op.operationType.equals("mutation", ignoreCase = true) || op.operationName in KNOWN_NO_FEATURES_MUTATIONS) {
+                perOpFeatures.putIfAbsent(op.operationName, "{}")
             }
             if (op.fieldToggles.isNotEmpty()) {
                 buildFieldTogglesJson(op.fieldToggles, perOpFieldToggles[op.operationName])?.let {
@@ -421,26 +429,37 @@ class XEndpointRegistry(
         directCount
     }
 
-    /** Targets a single missing/404 operation by sniffing the corresponding X page in [XHiddenBrowser]. */
+    /** Targets a single missing/404 operation by sniffing the corresponding X page or scanning Webpack for mutations. */
     suspend fun healOperationViaBrowser(
         operationName: String,
         cookieHeader: String?,
         contextHint: String? = null,
         forceRefresh: Boolean = true,
     ): Boolean {
+        // Mutations are never triggered by passively loading an X page; extract their fresh queryId
+        // directly from live Webpack chunks + runtime module factories instead of timing out on XHR sniffing.
+        if (isMutationOperation(operationName)) {
+            val beforeQid = queryIds[operationName]
+            val updated = refreshFromLiveBundles(
+                cookieHeader = cookieHeader,
+                force = true,
+                allowBrowserFallback = true,
+                targetOperation = operationName,
+            )
+            val afterQid = queryIds[operationName]
+            return !afterQid.isNullOrBlank() && (afterQid != beforeQid || (updated > 0 && isOperationVerified(operationName)))
+        }
         val hintUrl = contextHint?.takeIf { it.startsWith("http://") || it.startsWith("https://") }
         val pageUrl = when (operationName) {
             "HomeTimeline", "HomeLatestTimeline", "Viewer" -> "${XConstants.BASE_URL}/home"
             "SearchTimeline" -> hintUrl ?: "${XConstants.BASE_URL}/search?q=x&src=typed_query"
-            "Bookmarks", "CreateBookmark", "DeleteBookmark" -> "${XConstants.BASE_URL}/i/bookmarks"
-            "ListsManagementPageTimeline", "ListLatestTweetsTimeline",
-            "CreateList", "DeleteList", "ListAddMember", "ListRemoveMember",
-            -> "${XConstants.BASE_URL}/i/lists"
+            "Bookmarks" -> "${XConstants.BASE_URL}/i/bookmarks"
+            "ListsManagementPageTimeline", "ListLatestTweetsTimeline" -> "${XConstants.BASE_URL}/i/lists"
             "CommunitiesMainPageTimeline", "CommunitiesExploreTimeline",
             "CommunitiesRankedTimeline", "CommunitiesMembershipsSlice",
             "UserCommunities", "CommunitiesTabBar", "CommunitiesSearchSlice",
             "CommunityTweetsTimeline", "CommunityRankedTimeline",
-            "CommunitiesFetchOneQuery", "CommunityQuery", "JoinCommunity", "LeaveCommunity",
+            "CommunitiesFetchOneQuery", "CommunityQuery",
             -> hintUrl ?: "${XConstants.BASE_URL}/i/communities"
             "TweetDetail", "TweetResultByRestId" -> hintUrl ?: "${XConstants.BASE_URL}/home"
             "UserTweets", "UserTweetsAndReplies", "UserMedia",
@@ -710,6 +729,26 @@ class XEndpointRegistry(
         const val SLOT_COMMUNITY_DETAIL = "community_detail"
         const val SLOT_COMMUNITY_TWEETS = "community_tweets"
 
+        internal val KNOWN_NO_FEATURES_MUTATIONS = setOf(
+            "CreateBookmark",
+            "DeleteBookmark",
+            "FavoriteTweet",
+            "UnfavoriteTweet",
+            "CreateRetweet",
+            "DeleteRetweet",
+            "DeleteTweet",
+            "DeleteList",
+            "ListAddMember",
+            "ListRemoveMember",
+            "JoinCommunity",
+            "LeaveCommunity",
+        )
+
+        internal val MUTATION_OPERATIONS = KNOWN_NO_FEATURES_MUTATIONS + setOf(
+            "CreateTweet",
+            "CreateList",
+        )
+
         internal val CRITICAL_OPERATIONS = listOf(
             "HomeTimeline",
             "TweetDetail",
@@ -719,6 +758,14 @@ class XEndpointRegistry(
             "UserHighlightsTweets",
             "UserMedia",
             "Likes",
+            "CreateBookmark",
+            "DeleteBookmark",
+            "FavoriteTweet",
+            "UnfavoriteTweet",
+            "CreateRetweet",
+            "DeleteRetweet",
+            "CreateTweet",
+            "DeleteTweet",
         )
 
         private val MAIN_SCRIPT_REGEX =
@@ -814,7 +861,8 @@ class XEndpointRegistry(
                         lower.contains("likes") || lower.contains("media") ||
                         lower.contains("bookmark") || lower.contains("list") ||
                         lower.contains("communit") || lower.contains("tweetdetail") ||
-                        lower.contains("shared~") ->
+                        lower.contains("compose") || lower.contains("home") ||
+                        lower.contains("bundle.") || lower.contains("shared~") ->
                         secondary.add(url)
                 }
             }
@@ -829,15 +877,17 @@ class XEndpointRegistry(
             val op = operationName?.lowercase().orEmpty()
             return when {
                 op.isBlank() -> emptyList()
-                op.contains("bookmark") -> listOf("bookmark")
-                op.contains("list") -> listOf("list")
-                op.contains("communit") -> listOf("communit")
+                op.contains("bookmark") -> listOf("bookmark", "shared~", "home", "bundle.", "tweet")
+                op.contains("favorite") || op.contains("retweet") || op == "createtweet" || op == "deletetweet" ->
+                    listOf("shared~", "compose", "home", "bundle.", "tweet", "action")
+                op.contains("list") -> listOf("list", "shared~", "bundle.")
+                op.contains("communit") -> listOf("communit", "shared~", "bundle.")
                 op.contains("like") || op.contains("highlight") || op.contains("usertweet") ||
                     op.contains("replies") || op.contains("usermedia") || op.contains("userby") ->
                     listOf("profile", "replies", "highlights", "likes", "media", "userprofile", op)
-                op.contains("tweet") -> listOf("tweetdetail", "conversation", "detail")
+                op.contains("tweet") -> listOf("tweetdetail", "conversation", "detail", "shared~")
                 op.contains("search") -> listOf("search", "explore", "timeline")
-                else -> listOf(op)
+                else -> listOf(op, "shared~")
             }
         }
 

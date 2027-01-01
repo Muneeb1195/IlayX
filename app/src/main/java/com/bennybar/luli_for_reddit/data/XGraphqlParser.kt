@@ -1,7 +1,9 @@
 package com.bennybar.luli_for_reddit.data
 
+import com.bennybar.luli_for_reddit.core.LinkUtils
 import com.bennybar.luli_for_reddit.core.net.AdaptiveImageQualitySelector
 import com.bennybar.luli_for_reddit.model.ArticleBlock
+import com.bennybar.luli_for_reddit.model.ArticleLinkRange
 import com.bennybar.luli_for_reddit.model.CommunitiesHubData
 import com.bennybar.luli_for_reddit.model.CommunityNote
 import com.bennybar.luli_for_reddit.model.DmConversation
@@ -43,6 +45,10 @@ import java.util.Locale
  *   and native Strato translations.
  */
 object XGraphqlParser {
+    private val MULTI_SPACE_REGEX = Regex("[ \\t]{2,}")
+    private val MULTI_NEWLINE_REGEX = Regex("\\n{3,}")
+    private val HTML_TAG_REGEX = Regex("<[^>]*>")
+
     private val twitterDateFormat = ThreadLocal.withInitial {
         SimpleDateFormat("EEE MMM dd HH:mm:ss ZZZZZ yyyy", Locale.ENGLISH).apply { isLenient = true }
     }
@@ -365,33 +371,37 @@ object XGraphqlParser {
         val article = parseArticle(unwrapped, id, author.handle)
         val communityNote = parseCommunityNote(unwrapped) ?: parseCommunityNote(rawResult)
 
-        // Quote tweet (including Tombstones)
+        // Quote tweet (including Tombstones and TweetUnavailable)
         val quotedStatusId = legacy.optString("quoted_status_id_str").takeIf { it.isNotBlank() }
         val quotedObj = unwrapped.optJSONObject("quoted_status_result")?.optJSONObject("result")
             ?: legacy.optJSONObject("quoted_status_result")?.optJSONObject("result")
         val quoted = when {
             quotedObj == null -> null
-            quotedObj.optString("__typename") == "TweetTombstone" -> {
+            quotedObj.optString("__typename") == "TweetTombstone" || quotedObj.optString("__typename") == "TweetUnavailable" -> {
                 val reason = quotedObj.optJSONObject("tombstone")?.optJSONObject("text")?.optString("text")
-                    .orEmpty().ifBlank { "This post is unavailable." }
+                    .orEmpty()
+                    .ifBlank { quotedObj.optString("reason") }
+                    .ifBlank { "This post is unavailable." }
                 QuotedTweet.unavailable(quotedStatusId.orEmpty(), reason)
             }
             else -> parseTweetResult(quotedObj, false)?.let { QuotedTweet.fromTweet(it) }
                 ?: quotedStatusId?.let { QuotedTweet.unavailable(it) }
         }
 
-        val (linkPreview, strippedShortUrl) = if (poll == null && article == null) {
+        val (linkPreview, _) = if (poll == null && article == null) {
             parseLinkPreview(unwrapped.optJSONObject("card"), entitiesObj, quotedPermalinkUrl)
         } else {
             null to ""
         }
 
+        // Preserve full cleaned expanded URLs in tweet text; UI hides a duplicate trailing URL
+        // only when a link preview card actually renders for that post.
+        // Also strip trailing media t.co links from extended_entities when note_tweet.entity_set omits them.
         val expandedText = expandUrls(
             text = rawText,
             entities = entitiesObj,
             quotedShortUrl = quotedPermalinkUrl,
-            strippedPreviewShortUrl = strippedShortUrl,
-            strippedPreviewExpandedUrl = linkPreview?.url.orEmpty(),
+            extraMediaEntities = mediaEntitiesObj.takeIf { it !== entitiesObj },
         )
 
         val viewsCount = unwrapped.optJSONObject("views")?.optString("count")?.toLongOrNull() ?: 0L
@@ -449,7 +459,7 @@ object XGraphqlParser {
             .trim()
         if (subtitle.isBlank()) return null
         val title = pivot.optString("title").ifBlank { "Readers added context" }
-        val url = pivot.optString("destinationUrl")
+        val url = LinkUtils.cleanUrl(pivot.optString("destinationUrl"))
         val id = pivot.optJSONObject("note")?.optString("rest_id").orEmpty()
         return CommunityNote(id = id, title = title, summary = subtitle, destinationUrl = url)
     }
@@ -483,19 +493,41 @@ object XGraphqlParser {
 
         val blocks = mutableListOf<ArticleBlock>()
         val contentState = art.optJSONObject("content_state")
-        val entityMap = contentState?.optJSONArray("entityMap")
         val entityImageByKey = HashMap<String, Pair<String, String>>()
-        if (entityMap != null) {
-            for (i in 0 until entityMap.length()) {
-                val e = entityMap.optJSONObject(i) ?: continue
-                val key = e.optString("key")
-                val data = e.optJSONObject("value")?.optJSONObject("data") ?: continue
-                val mediaItems = data.optJSONArray("mediaItems")
-                val firstMid = mediaItems?.optJSONObject(0)?.optString("mediaId").orEmpty()
-                val imgUrl = mediaUrlById[firstMid].orEmpty()
-                val caption = data.optString("caption")
-                if (key.isNotBlank() && imgUrl.isNotBlank()) {
-                    entityImageByKey[key] = imgUrl to caption
+        val entityLinkByKey = HashMap<String, String>()
+
+        fun indexEntity(key: String, valueObj: JSONObject?) {
+            if (key.isBlank() || valueObj == null) return
+            val entityType = valueObj.optString("type").uppercase()
+            val data = valueObj.optJSONObject("data") ?: return
+            if (entityType == "LINK" || data.optString("url").isNotBlank()) {
+                val rawLink = data.optString("url").ifBlank { data.optString("href") }
+                val cleaned = LinkUtils.cleanUrl(rawLink)
+                if (cleaned.isNotBlank()) entityLinkByKey[key] = cleaned
+            }
+            val mediaItems = data.optJSONArray("mediaItems")
+            val firstMid = mediaItems?.optJSONObject(0)?.optString("mediaId").orEmpty()
+            val imgUrl = mediaUrlById[firstMid].orEmpty()
+            val caption = data.optString("caption")
+            if (imgUrl.isNotBlank()) {
+                entityImageByKey[key] = imgUrl to caption
+            }
+        }
+
+        val entityMapArr = contentState?.optJSONArray("entityMap")
+        if (entityMapArr != null) {
+            for (i in 0 until entityMapArr.length()) {
+                val e = entityMapArr.optJSONObject(i) ?: continue
+                indexEntity(e.optString("key"), e.optJSONObject("value"))
+            }
+        } else {
+            val entityMapObj = contentState?.optJSONObject("entityMap")
+            if (entityMapObj != null) {
+                val keys = entityMapObj.keys()
+                while (keys.hasNext()) {
+                    val k = keys.next()
+                    val v = entityMapObj.optJSONObject(k)
+                    indexEntity(k, v?.optJSONObject("value") ?: v)
                 }
             }
         }
@@ -508,16 +540,39 @@ object XGraphqlParser {
                 val bText = b.optString("text")
                 var imgUrl = ""
                 var caption = ""
+                val blockLinks = mutableListOf<ArticleLinkRange>()
+                val ranges = b.optJSONArray("entityRanges")
                 if (bType == "atomic") {
-                    val ranges = b.optJSONArray("entityRanges")
                     val eKey = ranges?.optJSONObject(0)?.opt("key")?.toString().orEmpty()
                     entityImageByKey[eKey]?.let { (u, c) ->
                         imgUrl = u
                         caption = c
                     }
+                } else if (ranges != null && bText.isNotEmpty()) {
+                    for (r in 0 until ranges.length()) {
+                        val rangeObj = ranges.optJSONObject(r) ?: continue
+                        val eKey = rangeObj.opt("key")?.toString().orEmpty()
+                        val url = entityLinkByKey[eKey] ?: continue
+                        val offset = rangeObj.optInt("offset", -1)
+                        val length = rangeObj.optInt("length", 0)
+                        if (offset >= 0 && length > 0 && offset < bText.length) {
+                            val end = (offset + length).coerceAtMost(bText.length)
+                            if (end > offset) {
+                                blockLinks.add(ArticleLinkRange(start = offset, end = end, url = url))
+                            }
+                        }
+                    }
                 }
                 if (bText.isNotBlank() || imgUrl.isNotBlank()) {
-                    blocks.add(ArticleBlock(type = bType, text = bText, imageUrl = imgUrl, caption = caption))
+                    blocks.add(
+                        ArticleBlock(
+                            type = bType,
+                            text = bText,
+                            imageUrl = imgUrl,
+                            caption = caption,
+                            links = blockLinks.sortedBy { it.start },
+                        ),
+                    )
                 }
             }
         }
@@ -658,9 +713,15 @@ object XGraphqlParser {
             ?: rawUser.optJSONObject("entities")?.optJSONObject("description")?.optJSONArray("urls")
         val bio = expandBioUrls(rawBio, descUrls)
 
-        val websiteUrl = legacy?.optJSONObject("entities")?.optJSONObject("url")?.optJSONArray("urls")
-            ?.optJSONObject(0)?.let { it.optString("expanded_url").ifBlank { it.optString("url") } }.orEmpty()
+        val websiteUrls = profileBioObj?.optJSONObject("entities")?.optJSONObject("url")?.optJSONArray("urls")
+            ?: legacy?.optJSONObject("entities")?.optJSONObject("url")?.optJSONArray("urls")
+            ?: rawUser.optJSONObject("entities")?.optJSONObject("url")?.optJSONArray("urls")
+        val rawWebsiteUrl = websiteUrls?.optJSONObject(0)
+            ?.let { it.optString("expanded_url").ifBlank { it.optString("url") } }.orEmpty()
+            .ifBlank { profileBioObj?.optString("url").orEmpty() }
             .ifBlank { legacy?.optString("url").orEmpty() }
+            .ifBlank { rawUser.optString("url") }
+        val websiteUrl = LinkUtils.cleanUrl(rawWebsiteUrl)
 
         val createdAt = core?.optString("created_at").orEmpty()
             .ifBlank { legacy?.optString("created_at").orEmpty() }
@@ -1095,258 +1156,29 @@ object XGraphqlParser {
     }
 
     // =========================================================================
-    // Notifications v2 & Direct Messages
+    // Notifications v2 & Direct Messages (delegated to XGraphqlSocialParser)
     // =========================================================================
 
-    fun parseNotifications(rawJson: String): Pair<List<XNotification>, String?> {
-        val root = runCatching { JSONObject(rawJson) }.getOrNull() ?: return emptyList<XNotification>() to null
-        val global = root.optJSONObject("globalObjects") ?: return emptyList<XNotification>() to null
-        val notifMap = global.optJSONObject("notifications")
-        val usersMap = global.optJSONObject("users")
-        val tweetsMap = global.optJSONObject("tweets")
+    fun parseNotifications(rawJson: String): Pair<List<XNotification>, String?> =
+        XGraphqlSocialParser.parseNotifications(rawJson)
 
-        val out = mutableListOf<XNotification>()
-        val seen = HashSet<String>()
-        var bottomCursor: String? = null
+    fun parseDmInbox(rawJson: String, currentUserId: String): List<DmConversation> =
+        XGraphqlSocialParser.parseDmInbox(rawJson, currentUserId)
 
-        val instructions = root.optJSONObject("timeline")?.optJSONArray("instructions")
-        if (instructions != null) {
-            for (i in 0 until instructions.length()) {
-                val inst = instructions.optJSONObject(i) ?: continue
-                val entries = inst.optJSONObject("addEntries")?.optJSONArray("entries") ?: continue
-                for (j in 0 until entries.length()) {
-                    val entry = entries.optJSONObject(j) ?: continue
-                    val content = entry.optJSONObject("content") ?: continue
-                    val op = content.optJSONObject("operation")?.optJSONObject("cursor")
-                    if (op != null && op.optString("cursorType").equals("Bottom", ignoreCase = true)) {
-                        bottomCursor = op.optString("value").takeIf { it.isNotBlank() }
-                        continue
-                    }
-                    val itemContent = content.optJSONObject("item")?.optJSONObject("content") ?: continue
-                    // Notification item
-                    val notifRef = itemContent.optJSONObject("notification")
-                    if (notifRef != null) {
-                        val id = notifRef.optString("id")
-                        val nObj = notifMap?.optJSONObject(id) ?: continue
-                        if (!seen.add(id)) continue
-                        val message = nObj.optJSONObject("message")?.optString("text").orEmpty()
-                        val iconId = nObj.optJSONObject("icon")?.optString("id").orEmpty().lowercase()
-                        val type = when {
-                            iconId.contains("heart") || message.contains("liked", ignoreCase = true) -> NotificationType.LIKE
-                            iconId.contains("retweet") || message.contains("reposted", ignoreCase = true) || message.contains("retweeted", ignoreCase = true) -> NotificationType.REPOST
-                            iconId.contains("person") || message.contains("followed", ignoreCase = true) -> NotificationType.FOLLOW
-                            message.contains("quoted", ignoreCase = true) -> NotificationType.QUOTE
-                            message.contains("replied", ignoreCase = true) -> NotificationType.REPLY
-                            else -> NotificationType.SYSTEM
-                        }
-                        val agg = nObj.optJSONObject("template")?.optJSONObject("aggregateUserActionsV1")
-                        val actors = mutableListOf<XUser>()
-                        val fromUsers = agg?.optJSONArray("fromUsers")
-                        if (fromUsers != null) {
-                            for (uIdx in 0 until fromUsers.length()) {
-                                val uid = fromUsers.optJSONObject(uIdx)?.optJSONObject("user")?.optString("id").orEmpty()
-                                usersMap?.optJSONObject(uid)?.let { actors.add(parseLegacyUser(it)) }
-                            }
-                        }
-                        val targetTweetId = agg?.optJSONArray("targetObjects")?.optJSONObject(0)
-                            ?.optJSONObject("tweet")?.optString("id")?.takeIf { it.isNotBlank() }
-                        val targetTweet = targetTweetId?.let { tid ->
-                            tweetsMap?.optJSONObject(tid)?.let { tJson ->
-                                val uJson = usersMap?.optJSONObject(tJson.optString("user_id_str"))
-                                parseLegacyTweet(tJson, uJson, null)
-                            }
-                        }
-                        out.add(
-                            XNotification(
-                                id = id,
-                                type = type,
-                                message = message,
-                                timestampMs = nObj.optString("timestampMs").toLongOrNull() ?: 0L,
-                                actors = actors,
-                                targetTweet = targetTweet,
-                                targetTweetId = targetTweetId,
-                            ),
-                        )
-                    } else {
-                        // Direct tweet item (mentions / replies tab)
-                        val tweetId = itemContent.optJSONObject("tweet")?.optString("id").orEmpty()
-                        if (tweetId.isNotBlank() && seen.add("tweet_$tweetId")) {
-                            val tJson = tweetsMap?.optJSONObject(tweetId) ?: continue
-                            val uJson = usersMap?.optJSONObject(tJson.optString("user_id_str"))
-                            val tweet = parseLegacyTweet(tJson, uJson, null)
-                            val isReply = !tweet.replyToTweetId.isNullOrBlank()
-                            out.add(
-                                XNotification(
-                                    id = "tweet_$tweetId",
-                                    type = if (isReply) NotificationType.REPLY else NotificationType.MENTION,
-                                    message = if (isReply) "@${tweet.author.handle} replied to you" else "@${tweet.author.handle} mentioned you",
-                                    timestampMs = tweet.createdAtEpochMs,
-                                    actors = listOf(tweet.author),
-                                    targetTweet = tweet,
-                                    targetTweetId = tweet.id,
-                                ),
-                            )
-                        }
-                    }
-                }
-            }
-        }
-        return out to bottomCursor
-    }
+    fun parseDmConversationMessages(rawJson: String): List<DmMessage> =
+        XGraphqlSocialParser.parseDmConversationMessages(rawJson)
 
-    fun parseDmInbox(rawJson: String, currentUserId: String): List<DmConversation> {
-        val root = runCatching { JSONObject(rawJson) }.getOrNull() ?: return emptyList()
-        val state = root.optJSONObject("inbox_initial_state") ?: root
-        val usersMap = state.optJSONObject("users")
-        val convMap = state.optJSONObject("conversations") ?: return emptyList()
-        val entries = state.optJSONArray("entries")
-
-        val parsedUsers = HashMap<String, XUser>()
-        if (usersMap != null) {
-            val keys = usersMap.keys()
-            while (keys.hasNext()) {
-                val uid = keys.next()
-                usersMap.optJSONObject(uid)?.let { parsedUsers[uid] = parseLegacyUser(it) }
-            }
-        }
-
-        val msgsByConv = HashMap<String, MutableList<DmMessage>>()
-        if (entries != null) {
-            for (i in 0 until entries.length()) {
-                val msg = parseDmEntry(entries.optJSONObject(i)) ?: continue
-                msgsByConv.getOrPut(msg.conversationId) { mutableListOf() }.add(msg)
-            }
-        }
-
-        val conversations = mutableListOf<DmConversation>()
-        val keys = convMap.keys()
-        while (keys.hasNext()) {
-            val convId = keys.next()
-            val c = convMap.optJSONObject(convId) ?: continue
-            val isGroup = c.optString("type").equals("GROUP_DM", ignoreCase = true)
-            val partIds = mutableListOf<String>()
-            val pArr = c.optJSONArray("participants")
-            if (pArr != null) {
-                for (i in 0 until pArr.length()) {
-                    val uid = pArr.optJSONObject(i)?.optString("user_id").orEmpty()
-                    if (uid.isNotBlank()) partIds.add(uid)
-                }
-            }
-            val others = partIds.filter { it != currentUserId }.mapNotNull { parsedUsers[it] }
-            val title = c.optString("name").ifBlank {
-                if (others.isNotEmpty()) others.joinToString(", ") { it.displayName } else "Direct Message"
-            }
-            val subtitle = if (isGroup) "${partIds.size} people" else others.firstOrNull()?.let { "@${it.handle}" }.orEmpty()
-            val avatar = c.optString("avatar_image_https").ifBlank { others.firstOrNull()?.avatarUrl.orEmpty() }
-            val msgs = msgsByConv[convId]?.sortedBy { it.timestampMs }.orEmpty()
-            val lastMsg = msgs.lastOrNull()
-            val lastRead = c.optString("last_read_event_id")
-            val lastEvent = c.optString("sort_event_id").ifBlank { lastMsg?.id.orEmpty() }
-            val isUnread = lastEvent.isNotBlank() && lastRead.isNotBlank() && lastEvent != lastRead &&
-                (lastEvent.toLongOrNull() ?: 0L) > (lastRead.toLongOrNull() ?: 0L)
-
-            conversations.add(
-                DmConversation(
-                    id = convId,
-                    title = title,
-                    subtitle = subtitle,
-                    avatarUrl = avatar,
-                    participantIds = partIds,
-                    participants = others,
-                    isGroup = isGroup,
-                    lastMessageText = lastMsg?.text.orEmpty().ifBlank { if (lastMsg?.imageUrl?.isNotBlank() == true) "Sent an image" else "" },
-                    lastActivityMs = c.optString("sort_timestamp").toLongOrNull() ?: lastMsg?.timestampMs ?: 0L,
-                    lastReadEventId = lastRead,
-                    lastEventId = lastEvent,
-                    isUnread = isUnread,
-                    messages = msgs,
-                ),
-            )
-        }
-        return conversations.sortedByDescending { it.lastActivityMs }
-    }
-
-    fun parseDmConversationMessages(rawJson: String): List<DmMessage> {
-        val root = runCatching { JSONObject(rawJson) }.getOrNull() ?: return emptyList()
-        val timeline = root.optJSONObject("conversation_timeline") ?: root
-        val entries = timeline.optJSONArray("entries") ?: return emptyList()
-        val out = mutableListOf<DmMessage>()
-        for (i in 0 until entries.length()) {
-            parseDmEntry(entries.optJSONObject(i))?.let { out.add(it) }
-        }
-        return out.sortedBy { it.timestampMs }
-    }
-
-    private fun parseDmEntry(entry: JSONObject?): DmMessage? {
-        val msg = entry?.optJSONObject("message") ?: return null
-        val data = msg.optJSONObject("message_data") ?: return null
-        val id = msg.optString("id").ifBlank { data.optString("id") }
-        val convId = msg.optString("conversation_id")
-        if (id.isBlank() || convId.isBlank()) return null
-        val photo = data.optJSONObject("attachment")?.optJSONObject("photo")?.optString("media_url_https").orEmpty()
-        return DmMessage(
-            id = id,
-            conversationId = convId,
-            senderId = data.optString("sender_id"),
-            text = data.optString("text"),
-            timestampMs = data.optString("time").toLongOrNull() ?: msg.optString("time").toLongOrNull() ?: 0L,
-            imageUrl = photo,
-        )
-    }
-
-    fun parseNativeTranslation(rawJson: String): Pair<String, String>? {
-        val root = runCatching { JSONObject(rawJson) }.getOrNull() ?: return null
-        val text = root.optString("translation").trim()
-        if (text.isBlank()) return null
-        val sourceLang = root.optString("localizedSourceLanguage")
-            .ifBlank { root.optString("sourceLanguage") }
-        return text to sourceLang
-    }
+    fun parseNativeTranslation(rawJson: String): Pair<String, String>? =
+        XGraphqlSocialParser.parseNativeTranslation(rawJson)
 
     // =========================================================================
     // Internal Helpers
     // =========================================================================
 
-    private fun parseLegacyTweet(json: JSONObject, userJson: JSONObject?, quotedTweet: QuotedTweet?): Tweet {
-        val id = json.optString("id_str")
-        val author = userJson?.let { parseLegacyUser(it) }
-            ?: XUser(id = json.optString("user_id_str"), handle = "xuser", displayName = "X User")
-        val rawText = json.optString("full_text").ifBlank { json.optString("text") }
-        val entitiesObj = json.optJSONObject("entities")
-        val quotedPermalinkUrl = json.optJSONObject("quoted_status_permalink")?.optString("url").orEmpty()
-        val (linkPreview, strippedShort) = parseLinkPreview(json.optJSONObject("card"), entitiesObj, quotedPermalinkUrl)
-        val expanded = expandUrls(rawText, entitiesObj, quotedPermalinkUrl, strippedShort, linkPreview?.url.orEmpty())
-        val mediaEntitiesObj = json.optJSONObject("extended_entities") ?: entitiesObj
-        val media = parseMediaList(mediaEntitiesObj)
-        val quotedStatusId = json.optString("quoted_status_id_str").takeIf { it.isNotBlank() }
-        return Tweet(
-            id = id,
-            conversationId = json.optString("conversation_id_str").ifBlank { id },
-            author = author,
-            text = expanded,
-            createdAtEpochMs = parseTwitterDate(json.optString("created_at")),
-            media = media,
-            quotedTweet = quotedTweet,
-            quotedTweetId = quotedTweet?.id?.takeIf { it.isNotBlank() } ?: quotedStatusId,
-            linkPreview = linkPreview,
-            replyToHandle = json.optString("in_reply_to_screen_name").takeIf { it.isNotBlank() },
-            replyToTweetId = json.optString("in_reply_to_status_id_str").takeIf { it.isNotBlank() },
-            metrics = TweetMetrics(
-                replies = json.optLong("reply_count"),
-                reposts = json.optLong("retweet_count"),
-                quotes = json.optLong("quote_count"),
-                likes = json.optLong("favorite_count"),
-            ),
-            viewerState = ViewerState(
-                isLiked = json.optBoolean("favorited"),
-                isReposted = json.optBoolean("retweeted"),
-            ),
-            isSensitive = json.optBoolean("possibly_sensitive") || hasSensitiveMediaInEntities(mediaEntitiesObj),
-            lang = json.optString("lang"),
-        )
-    }
+    internal fun parseLegacyTweet(json: JSONObject, userJson: JSONObject?, quotedTweet: QuotedTweet?): Tweet =
+        XGraphqlSocialParser.parseLegacyTweet(json, userJson, quotedTweet)
 
-    private fun parseMediaList(entities: JSONObject?): List<MediaAttachment> {
+    internal fun parseMediaList(entities: JSONObject?): List<MediaAttachment> {
         val arr = entities?.optJSONArray("media") ?: return emptyList()
         val list = mutableListOf<MediaAttachment>()
         for (i in 0 until arr.length()) {
@@ -1433,7 +1265,7 @@ object XGraphqlParser {
         return false
     }
 
-    private fun parseLinkPreview(
+    internal fun parseLinkPreview(
         cardObj: JSONObject?,
         entities: JSONObject?,
         quotedShortUrl: String,
@@ -1447,21 +1279,21 @@ object XGraphqlParser {
                 val u = urls.optJSONObject(i) ?: continue
                 val shortU = u.optString("url")
                 if (shortU.isNotBlank() && shortU == quotedShortUrl) continue
-                val exp = u.optString("expanded_url").ifBlank { shortU }
+                val exp = LinkUtils.cleanUrl(u.optString("expanded_url").ifBlank { shortU })
                 if (exp.isBlank()) continue
-                val host = extractHost(exp)
+                val host = LinkUtils.extractHost(exp)
                 val isXInternal = host == "x.com" || host.endsWith(".x.com") ||
                     host == "twitter.com" || host.endsWith(".twitter.com") || host == "t.co"
                 if (!isXInternal) {
                     externalUrl = exp
                     externalShort = shortU
-                    externalDisplay = u.optString("display_url").ifBlank { host }
+                    externalDisplay = LinkUtils.formatDisplayUrl(exp).ifBlank { u.optString("display_url").ifBlank { host } }
                     break
                 }
             }
         }
 
-        val legacyCard = cardObj?.optJSONObject("legacy")
+        val legacyCard = cardObj?.optJSONObject("legacy") ?: cardObj
         val cardName = legacyCard?.optString("name").orEmpty()
         if (legacyCard != null && !cardName.startsWith("poll")) {
             val bv = legacyCard.optJSONArray("binding_values")
@@ -1475,10 +1307,10 @@ object XGraphqlParser {
                     v.optString("string_value").takeIf { it.isNotBlank() }?.let { strings[k] = it }
                     v.optJSONObject("image_value")?.optString("url")?.takeIf { it.isNotBlank() }?.let { images[k] = it }
                 }
-                val cardUrl = externalUrl.ifBlank { strings["card_url"].orEmpty() }
+                val cardUrl = LinkUtils.cleanUrl(externalUrl.ifBlank { strings["card_url"].orEmpty() })
                 val title = strings["title"].orEmpty()
                 val desc = strings["description"].orEmpty()
-                val domain = strings["domain"].orEmpty().ifBlank { extractHost(cardUrl) }
+                val domain = strings["domain"].orEmpty().removePrefix("www.").ifBlank { LinkUtils.extractHost(cardUrl) }
                 val imgUrl = images["summary_photo_image_large"]
                     ?: images["summary_photo_image_original"]
                     ?: images["photo_image_full_size_large"]
@@ -1487,23 +1319,33 @@ object XGraphqlParser {
                     ?: images.values.firstOrNull()
                     ?: ""
                 if (cardUrl.isNotBlank() && (title.isNotBlank() || desc.isNotBlank() || imgUrl.isNotBlank())) {
-                    return LinkPreview(cardUrl, externalDisplay.ifBlank { domain }, domain, title, desc, imgUrl) to externalShort
+                    return LinkPreview(
+                        url = cardUrl,
+                        displayUrl = LinkUtils.formatDisplayUrl(cardUrl).ifBlank { externalDisplay.ifBlank { domain } },
+                        domain = domain,
+                        title = title,
+                        description = desc,
+                        imageUrl = imgUrl,
+                    ) to externalShort
                 }
             }
         }
         if (externalUrl.isNotBlank()) {
-            val domain = extractHost(externalUrl)
-            return LinkPreview(externalUrl, externalDisplay.ifBlank { domain }, domain) to externalShort
+            val domain = LinkUtils.extractHost(externalUrl)
+            return LinkPreview(
+                url = externalUrl,
+                displayUrl = externalDisplay.ifBlank { LinkUtils.formatDisplayUrl(externalUrl).ifBlank { domain } },
+                domain = domain,
+            ) to externalShort
         }
         return null to ""
     }
 
-    private fun expandUrls(
+    internal fun expandUrls(
         text: String,
         entities: JSONObject?,
-        quotedShortUrl: String,
-        strippedPreviewShortUrl: String = "",
-        strippedPreviewExpandedUrl: String = "",
+        quotedShortUrl: String = "",
+        extraMediaEntities: JSONObject? = null,
     ): String {
         var cleaned = text
         if (quotedShortUrl.isNotBlank()) cleaned = cleaned.replace(quotedShortUrl, "")
@@ -1512,31 +1354,30 @@ object XGraphqlParser {
             for (i in 0 until urls.length()) {
                 val u = urls.optJSONObject(i) ?: continue
                 val shortUrl = u.optString("url")
-                val expandedUrl = u.optString("expanded_url")
-                val displayUrl = u.optString("display_url").ifBlank { expandedUrl }
-                val isPreviewed = (strippedPreviewShortUrl.isNotBlank() && shortUrl == strippedPreviewShortUrl) ||
-                    (strippedPreviewExpandedUrl.isNotBlank() && expandedUrl == strippedPreviewExpandedUrl)
-                if (isPreviewed && shortUrl.isNotBlank()) {
-                    cleaned = cleaned.replace(shortUrl, "")
-                } else if (shortUrl.isNotBlank() && displayUrl.isNotBlank()) {
-                    cleaned = cleaned.replace(shortUrl, displayUrl)
+                val rawExpanded = u.optString("expanded_url").ifBlank { u.optString("url") }
+                val cleanExpanded = LinkUtils.cleanUrl(rawExpanded)
+                if (shortUrl.isNotBlank() && cleanExpanded.isNotBlank()) {
+                    cleaned = cleaned.replace(shortUrl, cleanExpanded)
                 }
             }
         }
-        if (strippedPreviewExpandedUrl.isNotBlank()) cleaned = cleaned.replace(strippedPreviewExpandedUrl, "")
-        val media = entities?.optJSONArray("media")
-        if (media != null) {
+        fun stripMediaUrls(mediaOwner: JSONObject?) {
+            val media = mediaOwner?.optJSONArray("media") ?: return
             for (i in 0 until media.length()) {
                 val mUrl = media.optJSONObject(i)?.optString("url").orEmpty()
                 if (mUrl.isNotBlank()) cleaned = cleaned.replace(mUrl, "")
             }
         }
+        stripMediaUrls(entities)
+        if (extraMediaEntities != null) stripMediaUrls(extraMediaEntities)
         return cleaned
-            .replace("&amp;", "&")
             .replace("&lt;", "<")
             .replace("&gt;", ">")
-            .replace(Regex("[ \\t]{2,}"), " ")
-            .replace(Regex("\\n{3,}"), "\n\n")
+            .replace("&quot;", "\"")
+            .replace("&#39;", "'")
+            .replace("&amp;", "&")
+            .replace(MULTI_SPACE_REGEX, " ")
+            .replace(MULTI_NEWLINE_REGEX, "\n\n")
             .trim()
     }
 
@@ -1546,13 +1387,16 @@ object XGraphqlParser {
         for (i in 0 until descriptionUrls.length()) {
             val u = descriptionUrls.optJSONObject(i) ?: continue
             val shortUrl = u.optString("url")
-            val expandedUrl = u.optString("expanded_url").ifBlank { u.optString("display_url") }
-            if (shortUrl.isNotBlank() && expandedUrl.isNotBlank()) expanded = expanded.replace(shortUrl, expandedUrl)
+            val rawExpanded = u.optString("expanded_url").ifBlank { u.optString("display_url") }
+            val cleanExpanded = LinkUtils.cleanUrl(rawExpanded)
+            if (shortUrl.isNotBlank() && cleanExpanded.isNotBlank()) {
+                expanded = expanded.replace(shortUrl, cleanExpanded)
+            }
         }
         return expanded
     }
 
-    private fun hasSensitiveMediaInEntities(entities: JSONObject?): Boolean {
+    internal fun hasSensitiveMediaInEntities(entities: JSONObject?): Boolean {
         val arr = entities?.optJSONArray("media") ?: return false
         for (i in 0 until arr.length()) {
             val m = arr.optJSONObject(i) ?: continue
@@ -1608,7 +1452,7 @@ object XGraphqlParser {
     private fun extractHost(url: String): String =
         if (url.isBlank()) "" else runCatching { URI(url).host.orEmpty().removePrefix("www.") }.getOrDefault("")
 
-    private fun stripHtml(input: String): String = input.replace(Regex("<[^>]*>"), "").trim()
+    private fun stripHtml(input: String): String = input.replace(HTML_TAG_REGEX, "").trim()
 
     fun parseTwitterDate(raw: String): Long {
         if (raw.isBlank()) return 0L

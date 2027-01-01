@@ -8,6 +8,9 @@ import com.bennybar.luli_for_reddit.core.net.BoundedTtlCache
 import com.bennybar.luli_for_reddit.core.net.RequestCoalescer
 import com.bennybar.luli_for_reddit.core.net.ResponseCache
 import com.bennybar.luli_for_reddit.core.net.XClient
+import com.bennybar.luli_for_reddit.core.net.mapCatchingCancellable
+import com.bennybar.luli_for_reddit.core.net.recoverCatchingCancellable
+import com.bennybar.luli_for_reddit.core.net.runCatchingCancellable
 import com.bennybar.luli_for_reddit.core.storage.XAccountSession
 import com.bennybar.luli_for_reddit.model.CommunitiesHubData
 import com.bennybar.luli_for_reddit.model.DmConversation
@@ -108,7 +111,7 @@ class XRepository(
             timelineCache.get(key)?.let { return Result.success(it) }
         }
         return timelineCoalescer.run(key) {
-            client.fetchHomeForYou(acct, cursor, forceNetwork = forceRefresh).mapCatching { raw ->
+            client.fetchHomeForYou(acct, cursor, forceNetwork = forceRefresh).mapCatchingCancellable { raw ->
                 withContext(Dispatchers.Default) { XGraphqlParser.parseTimelinePage(raw) }
             }.onSuccess { page ->
                 rememberTweetSnapshots(page.tweets)
@@ -127,7 +130,7 @@ class XRepository(
             timelineCache.get(key)?.let { return Result.success(it) }
         }
         return timelineCoalescer.run(key) {
-            client.fetchHomeFollowing(acct, cursor, forceNetwork = forceRefresh).mapCatching { raw ->
+            client.fetchHomeFollowing(acct, cursor, forceNetwork = forceRefresh).mapCatchingCancellable { raw ->
                 withContext(Dispatchers.Default) { XGraphqlParser.parseTimelinePage(raw) }
             }.onSuccess { page ->
                 rememberTweetSnapshots(page.tweets)
@@ -170,7 +173,7 @@ class XRepository(
         val acct = session.account
         if (acct == null) {
             // Signed-out deep link: direct first-party X Guest Token single-tweet read
-            return client.fetchTweetWithGuestToken(tweetId).mapCatching { raw ->
+            return client.fetchTweetWithGuestToken(tweetId).mapCatchingCancellable { raw ->
                 val tweet = withContext(Dispatchers.Default) { XGraphqlParser.parseSingleTweetResult(raw) }
                     ?: error("Post could not be loaded.")
                 rememberTweetSnapshot(tweet)
@@ -183,7 +186,7 @@ class XRepository(
         }
         return tweetCoalescer.run(cacheKey) {
             val detail = client.fetchTweetDetail(acct, tweetId, cursor, rankingMode, forceNetwork = forceRefresh)
-                .mapCatching { raw ->
+                .mapCatchingCancellable { raw ->
                     withContext(Dispatchers.Default) { XGraphqlParser.parseThreadConversation(raw, tweetId) }
                 }
             if (detail.isSuccess && (detail.getOrNull()?.focalTweet != null || !cursor.isNullOrBlank())) {
@@ -199,7 +202,7 @@ class XRepository(
                 detail
             } else {
                 // First-party fallback: TweetResultByRestId so the focal post still loads
-                client.fetchTweetByRestId(acct, tweetId).mapCatching { raw ->
+                client.fetchTweetByRestId(acct, tweetId).mapCatchingCancellable { raw ->
                     val single = withContext(Dispatchers.Default) { XGraphqlParser.parseSingleTweetResult(raw) }
                         ?: throw (detail.exceptionOrNull() ?: IllegalStateException("Post not found"))
                     rememberTweetSnapshot(single)
@@ -232,7 +235,7 @@ class XRepository(
         val key = "user_${acct.userId}_${clean.lowercase()}"
         if (!forceRefresh) userCache.get(key)?.let { return Result.success(it) }
         return profileCoalescer.run(key) {
-            client.fetchUserByScreenName(acct, clean).mapCatching { raw ->
+            client.fetchUserByScreenName(acct, clean).mapCatchingCancellable { raw ->
                 withContext(Dispatchers.Default) { XGraphqlParser.parseUserProfile(raw) }
                     ?: error("Could not find @$clean on X.")
             }.onSuccess { user ->
@@ -263,7 +266,7 @@ class XRepository(
         if (!client.pacer.canPrefetch(acct.userId)) return
         val cacheKey = "profile_${acct.userId}_${userId}_replies"
         if (timelineCache.get(cacheKey) != null) return
-        runCatching {
+        runCatchingCancellable {
             loadUserTimeline(
                 userId = userId,
                 tab = "replies",
@@ -280,6 +283,7 @@ class XRepository(
         cursor: String? = null,
         handle: String? = null,
         priority: XRequestPriority = XRequestPriority.INTERACTIVE,
+        forceRefresh: Boolean = false,
     ): Result<TimelinePage> {
         val acct = runCatching { requireAccount() }.getOrElse { return Result.failure(it) }
         val lowerTab = tab.lowercase()
@@ -307,7 +311,7 @@ class XRepository(
         val isRepliesTab = lowerTab == "replies"
         val isDiskCachedTab = lowerTab == "posts" || isRepliesTab
         val profileTabCacheKey = "profile_${acct.userId}_${userId}_${lowerTab}"
-        if (isFirstPage && isDiskCachedTab) {
+        if (!forceRefresh && isFirstPage && isDiskCachedTab) {
             timelineCache.get(profileTabCacheKey)?.let { return Result.success(it) }
         }
 
@@ -324,7 +328,8 @@ class XRepository(
                 useFastClient = isFirstPage,
                 allowBrowserHeal = false,
                 priority = priority,
-            ).mapCatching { raw ->
+                forceNetwork = forceRefresh,
+            ).mapCatchingCancellable { raw ->
                 withContext(Dispatchers.Default) { XGraphqlParser.parseTimelinePage(raw) }
             }
 
@@ -373,12 +378,12 @@ class XRepository(
                         ?: matchedPayloads.entries.firstOrNull { it.key.contains("Replies", ignoreCase = true) }?.value
                         ?: matchedPayloads.values.firstOrNull()
                     if (!preferredRaw.isNullOrBlank()) {
-                        runCatching { withContext(Dispatchers.Default) { XGraphqlParser.parseTimelinePage(preferredRaw) } }
+                        runCatchingCancellable { withContext(Dispatchers.Default) { XGraphqlParser.parseTimelinePage(preferredRaw) } }
                     } else {
                         Result.failure(IllegalStateException("No replies GraphQL payload captured"))
                     }
                 } else {
-                    client.fetchOperationViaBrowserFallback(acct, op, tabUrl).mapCatching { raw ->
+                    client.fetchOperationViaBrowserFallback(acct, op, tabUrl).mapCatchingCancellable { raw ->
                         withContext(Dispatchers.Default) { XGraphqlParser.parseTimelinePage(raw) }
                     }
                 }
@@ -429,19 +434,22 @@ class XRepository(
         val acct = runCatching { requireAccount() }.getOrElse { return Result.failure(it) }
         val key = bookmarksCacheKey(acct.userId, cursor)
         if (!forceRefresh && cursor.isNullOrBlank()) timelineCache.get(key)?.let { return Result.success(it) }
-        val res = client.fetchBookmarks(acct, cursor).mapCatching { raw ->
-            withContext(Dispatchers.Default) { XGraphqlParser.parseTimelinePage(raw) }
-        }
-        return res.onSuccess { page ->
-            if (cursor.isNullOrBlank()) {
-                if (page.tweets.isNotEmpty()) timelineCache.put(key, page)
-                diskCache.write(key, AppJson.encodeToString(page))
+        return timelineCoalescer.run(key) {
+            val res = client.fetchBookmarks(acct, cursor).mapCatchingCancellable { raw ->
+                withContext(Dispatchers.Default) { XGraphqlParser.parseTimelinePage(raw) }
             }
-        }.recoverCatching { err ->
-            if (cursor.isNullOrBlank()) {
-                readCachedBookmarks()?.let { return@recoverCatching it }
+            res.onSuccess { page ->
+                rememberTweetSnapshots(page.tweets)
+                if (cursor.isNullOrBlank()) {
+                    if (page.tweets.isNotEmpty()) timelineCache.put(key, page)
+                    diskCache.write(key, AppJson.encodeToString(page))
+                }
+            }.recoverCatchingCancellable { err ->
+                if (cursor.isNullOrBlank()) {
+                    readCachedBookmarks()?.let { return@recoverCatchingCancellable it }
+                }
+                throw err
             }
-            throw err
         }
     }
 
@@ -470,7 +478,7 @@ class XRepository(
         val key = "trends_${acct.userId}"
         if (!forceRefresh) trendsCache.get(key)?.let { return Result.success(it) }
         return trendsCoalescer.run(key) {
-            client.fetchExploreTrends(acct).mapCatching { raw ->
+            client.fetchExploreTrends(acct).mapCatchingCancellable { raw ->
                 withContext(Dispatchers.Default) { XGraphqlParser.parseExploreTrends(raw) }
             }.onSuccess { list ->
                 if (list.isNotEmpty()) {
@@ -498,7 +506,7 @@ class XRepository(
         return timelineCoalescer.run(searchKey) {
             val wasVerifiedBefore = client.registry.isOperationVerified("SearchTimeline")
             // Layer 1 + Layer 2: Fast manifest-backed GraphQL with automatic OkHttp 404 manifest + txId resync.
-            val primary = client.searchTimeline(acct, query, tab.product, cursor, allowBrowserHeal = false).mapCatching { raw ->
+            val primary = client.searchTimeline(acct, query, tab.product, cursor, allowBrowserHeal = false).mapCatchingCancellable { raw ->
                 withContext(Dispatchers.Default) { XGraphqlParser.parseTimelinePage(raw) }
             }
 
@@ -513,7 +521,7 @@ class XRepository(
                 )
             ) {
                 val searchUrl = com.bennybar.luli_for_reddit.core.net.XClient.searchPageUrl(query, tab.product)
-                val captured = client.fetchOperationViaBrowserFallback(acct, "SearchTimeline", searchUrl).mapCatching { raw ->
+                val captured = client.fetchOperationViaBrowserFallback(acct, "SearchTimeline", searchUrl).mapCatchingCancellable { raw ->
                     withContext(Dispatchers.Default) { XGraphqlParser.parseTimelinePage(raw) }
                 }
                 val capturedTweets = captured.getOrNull()?.tweets
@@ -533,7 +541,7 @@ class XRepository(
         query: String,
         tab: SearchTab,
         cursor: String?,
-    ): Result<TimelinePage> = client.searchAdaptiveFallback(acct, query, tab.product, cursor).mapCatching { raw ->
+    ): Result<TimelinePage> = client.searchAdaptiveFallback(acct, query, tab.product, cursor).mapCatchingCancellable { raw ->
         val page = withContext(Dispatchers.Default) { XGraphqlParser.parseAdaptiveSearch(raw).first }
         page.copy(bottomCursor = page.bottomCursor?.takeIf { it.isNotBlank() }?.let { "$REST_SEARCH_CURSOR_PREFIX$it" })
     }
@@ -542,7 +550,7 @@ class XRepository(
         val acct = runCatching { requireAccount() }.getOrElse { return Result.failure(it) }
         val isFirstPage = cursor.isNullOrBlank()
         val wasVerifiedBefore = client.registry.isOperationVerified("SearchTimeline")
-        val primary = client.searchTimeline(acct, query, "People", cursor, allowBrowserHeal = false).mapCatching { raw ->
+        val primary = client.searchTimeline(acct, query, "People", cursor, allowBrowserHeal = false).mapCatchingCancellable { raw ->
             withContext(Dispatchers.Default) { XGraphqlParser.parseUsersTimeline(raw) }
         }
         val primaryUsers = primary.getOrNull().orEmpty()
@@ -557,13 +565,13 @@ class XRepository(
             )
         ) {
             val searchUrl = com.bennybar.luli_for_reddit.core.net.XClient.searchPageUrl(query, "People")
-            val captured = client.fetchOperationViaBrowserFallback(acct, "SearchTimeline", searchUrl).mapCatching { raw ->
+            val captured = client.fetchOperationViaBrowserFallback(acct, "SearchTimeline", searchUrl).mapCatchingCancellable { raw ->
                 withContext(Dispatchers.Default) { XGraphqlParser.parseUsersTimeline(raw) }
             }
             if (captured.isSuccess && captured.getOrNull().orEmpty().isNotEmpty()) return captured
         }
 
-        val typeahead = client.fetchTypeahead(acct, query).mapCatching { raw ->
+        val typeahead = client.fetchTypeahead(acct, query).mapCatchingCancellable { raw ->
             withContext(Dispatchers.Default) { XGraphqlParser.parseTypeahead(raw).users }
         }
         return if (typeahead.isSuccess && typeahead.getOrNull().orEmpty().isNotEmpty()) typeahead
@@ -574,7 +582,7 @@ class XRepository(
     suspend fun fetchSearchSuggestions(query: String): Result<UniversalSearchSuggestions> {
         val acct = runCatching { requireAccount() }.getOrElse { return Result.failure(it) }
         if (query.isBlank()) return Result.success(UniversalSearchSuggestions())
-        return client.fetchTypeahead(acct, query).mapCatching { raw ->
+        return client.fetchTypeahead(acct, query).mapCatchingCancellable { raw ->
             withContext(Dispatchers.Default) { XGraphqlParser.parseTypeahead(raw) }
         }
     }
@@ -596,13 +604,13 @@ class XRepository(
         val key = "lists_${acct.userId}"
         if (!forceRefresh) listsCache.get(key)?.let { return Result.success(it) }
         return listsCoalescer.run(key) {
-            val gql = client.fetchListsManagement(acct).mapCatching { raw ->
+            val gql = client.fetchListsManagement(acct).mapCatchingCancellable { raw ->
                 withContext(Dispatchers.Default) { XGraphqlParser.parseLists(raw) }
             }
             val res = if (gql.isSuccess && gql.getOrNull().orEmpty().isNotEmpty()) {
                 gql
             } else {
-                client.fetchOwnedListsRest(acct).mapCatching { raw ->
+                client.fetchOwnedListsRest(acct).mapCatchingCancellable { raw ->
                     withContext(Dispatchers.Default) { XGraphqlParser.parseLists(raw) }
                 }
             }
@@ -626,7 +634,7 @@ class XRepository(
             timelineCache.get(key)?.let { return Result.success(it) }
         }
         return timelineCoalescer.run(key) {
-            client.fetchListTweets(acct, listId, cursor).mapCatching { raw ->
+            client.fetchListTweets(acct, listId, cursor).mapCatchingCancellable { raw ->
                 withContext(Dispatchers.Default) { XGraphqlParser.parseTimelinePage(raw) }
             }.onSuccess { page ->
                 rememberTweetSnapshots(page.tweets)
@@ -637,17 +645,26 @@ class XRepository(
 
     suspend fun createList(name: String, description: String, isPrivate: Boolean): Result<Unit> {
         val acct = runCatching { requireAccount() }.getOrElse { return Result.failure(it) }
-        return client.createList(acct, name, description, isPrivate).map {}
+        return client.createList(acct, name, description, isPrivate).onSuccess {
+            listsCache.clear()
+            diskCache.remove("lists_${acct.userId}")
+        }.map {}
     }
 
     suspend fun deleteList(listId: String): Result<Unit> {
         val acct = runCatching { requireAccount() }.getOrElse { return Result.failure(it) }
-        return client.deleteList(acct, listId).map {}
+        return client.deleteList(acct, listId).onSuccess {
+            listsCache.clear()
+            diskCache.remove("lists_${acct.userId}")
+        }.map {}
     }
 
     suspend fun setListMember(listId: String, userId: String, add: Boolean): Result<Unit> {
         val acct = runCatching { requireAccount() }.getOrElse { return Result.failure(it) }
-        return client.setListMember(acct, listId, userId, add).map {}
+        return client.setListMember(acct, listId, userId, add).onSuccess {
+            listsCache.clear()
+            diskCache.remove("lists_${acct.userId}")
+        }.map {}
     }
 
     suspend fun readCachedCommunitiesHub(): CommunitiesHubData? {
@@ -756,7 +773,7 @@ class XRepository(
 
     suspend fun loadCommunityDetail(communityId: String): Result<XCommunity?> {
         val acct = runCatching { requireAccount() }.getOrElse { return Result.failure(it) }
-        val direct = client.fetchCommunityDetail(acct, communityId).mapCatching { raw ->
+        val direct = client.fetchCommunityDetail(acct, communityId).mapCatchingCancellable { raw ->
             withContext(Dispatchers.Default) { XGraphqlParser.parseCommunityDetail(raw) }
         }
         if (direct.isSuccess && direct.getOrNull() != null) return direct
@@ -789,7 +806,7 @@ class XRepository(
             timelineCache.get(key)?.let { return Result.success(it) }
         }
         return timelineCoalescer.run(key) {
-            val direct = client.fetchCommunityTweets(acct, communityId, rankingMode, cursor).mapCatching { raw ->
+            val direct = client.fetchCommunityTweets(acct, communityId, rankingMode, cursor).mapCatchingCancellable { raw ->
                 withContext(Dispatchers.Default) { XGraphqlParser.parseTimelinePage(raw) }
             }
             if (direct.isSuccess && (direct.getOrNull()?.tweets?.isNotEmpty() == true || !cursor.isNullOrBlank())) {
@@ -839,21 +856,21 @@ class XRepository(
 
     suspend fun loadNotifications(tab: String = "all", cursor: String? = null): Result<Pair<List<XNotification>, String?>> {
         val acct = runCatching { requireAccount() }.getOrElse { return Result.failure(it) }
-        return client.fetchNotifications(acct, tab, cursor).mapCatching { raw ->
+        return client.fetchNotifications(acct, tab, cursor).mapCatchingCancellable { raw ->
             withContext(Dispatchers.Default) { XGraphqlParser.parseNotifications(raw) }
         }
     }
 
     suspend fun loadDmInbox(): Result<List<DmConversation>> {
         val acct = runCatching { requireAccount() }.getOrElse { return Result.failure(it) }
-        return client.fetchDmInbox(acct).mapCatching { raw ->
+        return client.fetchDmInbox(acct).mapCatchingCancellable { raw ->
             withContext(Dispatchers.Default) { XGraphqlParser.parseDmInbox(raw, acct.userId) }
         }
     }
 
     suspend fun loadDmConversation(conversationId: String, maxId: String? = null): Result<List<DmMessage>> {
         val acct = runCatching { requireAccount() }.getOrElse { return Result.failure(it) }
-        return client.fetchDmConversation(acct, conversationId, maxId).mapCatching { raw ->
+        return client.fetchDmConversation(acct, conversationId, maxId).mapCatchingCancellable { raw ->
             withContext(Dispatchers.Default) { XGraphqlParser.parseDmConversationMessages(raw) }
         }
     }
@@ -912,17 +929,27 @@ class XRepository(
     ): Result<Tweet?> {
         val acct = runCatching { requireAccount() }.getOrElse { return Result.failure(it) }
         return client.createTweet(acct, text, replyToTweetId, quoteTweetUrl, mediaIds, communityId, conversationControl)
-            .mapCatching { raw -> withContext(Dispatchers.Default) { XGraphqlParser.parseCreatedTweet(raw) } }
+            .mapCatchingCancellable { raw -> withContext(Dispatchers.Default) { XGraphqlParser.parseCreatedTweet(raw) } }
     }
 
     suspend fun deleteTweet(tweetId: String): Result<Unit> {
         val acct = runCatching { requireAccount() }.getOrElse { return Result.failure(it) }
-        return client.deleteTweet(acct, tweetId)
+        return client.deleteTweet(acct, tweetId).onSuccess {
+            timelineCache.clear()
+            threadCache.clear()
+            tweetSnapshotCache.remove(tweetId)
+            val bmKey = bookmarksCacheKey(acct.userId, cursor = null)
+            val cached = diskCache.read(bmKey, maxAgeMillis = BOOKMARKS_DISK_TTL_MS)
+                ?.let { runCatching { AppJson.decodeFromJsonElement(TimelinePage.serializer(), it) }.getOrNull() }
+            if (cached != null && cached.tweets.any { it.id == tweetId }) {
+                diskCache.write(bmKey, AppJson.encodeToString(cached.copy(tweets = cached.tweets.filterNot { it.id == tweetId })))
+            }
+        }
     }
 
-    suspend fun setFollow(targetUserId: String, follow: Boolean): Result<Unit> {
+    suspend fun setFollow(targetUserId: String, follow: Boolean, handle: String = ""): Result<Unit> {
         val acct = runCatching { requireAccount() }.getOrElse { return Result.failure(it) }
-        return client.setFollow(acct, targetUserId, follow)
+        return client.setFollow(acct, targetUserId, follow, handle)
     }
 
     suspend fun setMuteUser(targetUserId: String, handle: String, mute: Boolean): Result<Unit> {
@@ -959,7 +986,7 @@ class XRepository(
 
     suspend fun translateTweetNative(tweetId: String, destinationLanguage: String): Result<Pair<String, String>> {
         val acct = runCatching { requireAccount() }.getOrElse { return Result.failure(it) }
-        return client.translateTweetNative(acct, tweetId, destinationLanguage).mapCatching { raw ->
+        return client.translateTweetNative(acct, tweetId, destinationLanguage).mapCatchingCancellable { raw ->
             XGraphqlParser.parseNativeTranslation(raw) ?: error("Native X translation unavailable")
         }
     }
@@ -984,30 +1011,55 @@ class XRepository(
     suspend fun userByHandle(handle: String, forceRefresh: Boolean = false): XUser =
         loadUserProfile(handle, forceRefresh).getOrThrow()
 
-    suspend fun userTimeline(userId: String, tab: String = "posts", cursor: String? = null, handle: String? = null): TimelinePage =
-        loadUserTimeline(userId, tab, cursor, handle).getOrThrow()
+    suspend fun userTimeline(
+        userId: String,
+        tab: String = "posts",
+        cursor: String? = null,
+        handle: String? = null,
+        forceRefresh: Boolean = false,
+    ): TimelinePage = loadUserTimeline(userId, tab, cursor, handle, forceRefresh = forceRefresh).getOrThrow()
 
-    suspend fun userTweets(userId: String, cursor: String? = null, handle: String? = null): TimelinePage =
-        loadUserTimeline(userId, "posts", cursor, handle).getOrThrow()
+    suspend fun userTweets(
+        userId: String,
+        cursor: String? = null,
+        handle: String? = null,
+        forceRefresh: Boolean = false,
+    ): TimelinePage = loadUserTimeline(userId, "posts", cursor, handle, forceRefresh = forceRefresh).getOrThrow()
 
-    suspend fun userReplies(userId: String, cursor: String? = null, handle: String? = null): TimelinePage =
-        loadUserTimeline(userId, "replies", cursor, handle).getOrThrow()
+    suspend fun userReplies(
+        userId: String,
+        cursor: String? = null,
+        handle: String? = null,
+        forceRefresh: Boolean = false,
+    ): TimelinePage = loadUserTimeline(userId, "replies", cursor, handle, forceRefresh = forceRefresh).getOrThrow()
 
-    suspend fun userMedia(userId: String, cursor: String? = null, handle: String? = null): TimelinePage =
-        loadUserTimeline(userId, "media", cursor, handle).getOrThrow()
+    suspend fun userMedia(
+        userId: String,
+        cursor: String? = null,
+        handle: String? = null,
+        forceRefresh: Boolean = false,
+    ): TimelinePage = loadUserTimeline(userId, "media", cursor, handle, forceRefresh = forceRefresh).getOrThrow()
 
-    suspend fun userLikes(userId: String, cursor: String? = null, handle: String? = null): TimelinePage =
-        loadUserTimeline(userId, "likes", cursor, handle).getOrThrow()
+    suspend fun userLikes(
+        userId: String,
+        cursor: String? = null,
+        handle: String? = null,
+        forceRefresh: Boolean = false,
+    ): TimelinePage = loadUserTimeline(userId, "likes", cursor, handle, forceRefresh = forceRefresh).getOrThrow()
 
-    suspend fun userHighlights(userId: String, cursor: String? = null, handle: String? = null): TimelinePage =
-        loadUserTimeline(userId, "highlights", cursor, handle).getOrThrow()
+    suspend fun userHighlights(
+        userId: String,
+        cursor: String? = null,
+        handle: String? = null,
+        forceRefresh: Boolean = false,
+    ): TimelinePage = loadUserTimeline(userId, "highlights", cursor, handle, forceRefresh = forceRefresh).getOrThrow()
 
-    suspend fun muteUser(userId: String, mute: Boolean) {
-        setMuteUser(userId, "", mute).getOrThrow()
+    suspend fun muteUser(userId: String, mute: Boolean, handle: String = "") {
+        setMuteUser(userId, handle, mute).getOrThrow()
     }
 
-    suspend fun blockUser(userId: String, block: Boolean) {
-        setBlockUser(userId, "", block).getOrThrow()
+    suspend fun blockUser(userId: String, block: Boolean, handle: String = "") {
+        setBlockUser(userId, handle, block).getOrThrow()
     }
 
     suspend fun bookmarks(cursor: String? = null, forceRefresh: Boolean = false): TimelinePage =

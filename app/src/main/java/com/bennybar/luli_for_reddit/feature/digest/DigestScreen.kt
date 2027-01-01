@@ -15,6 +15,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.Newspaper
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
@@ -26,6 +27,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -35,7 +37,9 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.bennybar.luli_for_reddit.app
 import com.bennybar.luli_for_reddit.feature.feed.BloomTopBar
+import com.bennybar.luli_for_reddit.feature.feed.ExpressiveEmptyState
 import com.bennybar.luli_for_reddit.feature.feed.TweetCard
+import com.bennybar.luli_for_reddit.feature.feed.tweetContentType
 import com.bennybar.luli_for_reddit.feature.markdown.RedditMarkdown
 import com.bennybar.luli_for_reddit.nav.LocalNavigator
 import com.bennybar.luli_for_reddit.ui.ErrorView
@@ -48,6 +52,15 @@ fun DigestScreen() {
     val snapshot by app.digest.snapshot.collectAsStateWithLifecycle()
     val loading by app.digest.loading.collectAsStateWithLifecycle()
     val error by app.digest.error.collectAsStateWithLifecycle()
+    val settings by app.settings.state.collectAsStateWithLifecycle()
+    val overrides by app.tweetOverrides.state.collectAsStateWithLifecycle()
+
+    val visibleTweets = remember(snapshot.topTweets, overrides) {
+        snapshot.topTweets.mapNotNull { raw ->
+            val ov = overrides[raw.id]
+            if (ov?.deleted == true) null else app.tweetOverrides.applySingle(raw, ov)
+        }
+    }
 
     LaunchedEffect(Unit) {
         if (snapshot.topTweets.isEmpty() && !loading) {
@@ -72,20 +85,30 @@ fun DigestScreen() {
         },
     ) { pad ->
         when {
-            loading && snapshot.topTweets.isEmpty() -> Box(Modifier.fillMaxSize().padding(pad), contentAlignment = Alignment.Center) {
+            loading && visibleTweets.isEmpty() -> Box(Modifier.fillMaxSize().padding(pad), contentAlignment = Alignment.Center) {
                 Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     CircularProgressIndicator()
                     Text("Curating your X Daily Digest…", color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
-            error != null && snapshot.topTweets.isEmpty() -> ErrorView(error, Modifier.padding(pad), onRetry = { scope.launch { app.digest.generate() } })
+            error != null && visibleTweets.isEmpty() -> ErrorView(error, Modifier.padding(pad), onRetry = { scope.launch { app.digest.generate() } })
+            visibleTweets.isEmpty() && snapshot.aiBriefing.isNullOrBlank() -> Box(Modifier.fillMaxSize().padding(pad), contentAlignment = Alignment.Center) {
+                ExpressiveEmptyState(
+                    icon = Icons.Rounded.Newspaper,
+                    title = "No posts for today's digest",
+                    subtitle = "Follow accounts or pin Lists to curate your Daily Digest.",
+                    actionLabel = "Refresh Digest",
+                    onAction = { scope.launch { app.digest.generate() } },
+                    actionTestTag = "digest_empty_refresh",
+                )
+            }
             else -> LazyColumn(
                 contentPadding = PaddingValues(14.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
                 modifier = Modifier.fillMaxSize().padding(pad),
             ) {
                 if (!snapshot.aiBriefing.isNullOrBlank()) {
-                    item(key = "ai_briefing") {
+                    item(key = "ai_briefing", contentType = "digest_briefing") {
                         Surface(
                             shape = RoundedCornerShape(24.dp),
                             color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
@@ -101,7 +124,7 @@ fun DigestScreen() {
                         }
                     }
                 }
-                item(key = "top_header") {
+                item(key = "top_header", contentType = "section_header") {
                     Text(
                         "Top Posts from Your Timeline & Lists",
                         style = MaterialTheme.typography.titleSmall,
@@ -109,10 +132,18 @@ fun DigestScreen() {
                         modifier = Modifier.padding(start = 4.dp, top = 4.dp),
                     )
                 }
-                items(snapshot.topTweets, key = { it.id }) { tweet ->
-                    TweetCard(tweet = tweet)
+                items(
+                    items = visibleTweets,
+                    key = { it.id },
+                    contentType = { tweetContentType(it) },
+                ) { tweet ->
+                    TweetCard(
+                        tweet = tweet,
+                        settingsOverride = settings,
+                        effectiveTweetOverride = tweet,
+                    )
                 }
-                item { Spacer(Modifier.height(16.dp)) }
+                item(key = "digest_spacer", contentType = "spacer") { Spacer(Modifier.height(16.dp)) }
             }
         }
     }

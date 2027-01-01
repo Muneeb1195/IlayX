@@ -3,22 +3,19 @@ package com.bennybar.luli_for_reddit.ui
 import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
-import androidx.compose.runtime.key
 import kotlinx.coroutines.CompletableDeferred
 
 /**
- * Imperative bottom sheets and dialogs, the way the Flutter build used
- * `showModalBottomSheet` / `showDialog`: call a suspend function, get the
- * result back. [OverlayHost] (at the app root) draws whatever is open.
- *
- * ```
- * val reason = Overlays.show<String> { done -> ReportDialog(onPick = done, onDismiss = { done(null) }) }
- * ```
- * The content must call `done(result)` exactly when it closes (null = dismissed).
+ * Imperative bottom sheets and dialogs: call a suspend function, get the
+ * result back. [OverlayHost] (at the app root) draws whatever is open and
+ * dismisses any remaining overlays when the host leaves composition so
+ * Activity-scoped lambdas never leak across teardown.
  */
 object Overlays {
     internal class Entry(val id: Long, val content: @Composable (done: (Any?) -> Unit) -> Unit, val result: CompletableDeferred<Any?>)
@@ -37,6 +34,7 @@ object Overlays {
         return try {
             deferred.await() as T?
         } finally {
+            if (!deferred.isCompleted) deferred.cancel()
             stack.remove(entry)
         }
     }
@@ -53,11 +51,15 @@ object Overlays {
     fun dismissAll() {
         stack.toList().forEach { it.result.complete(null) }
         stack.clear()
+        colorScheme = null
     }
 }
 
 @Composable
 fun OverlayHost() {
+    DisposableEffect(Unit) {
+        onDispose { Overlays.dismissAll() }
+    }
     val scheme = Overlays.colorScheme
     for (entry in Overlays.stack) {
         key(entry.id) {

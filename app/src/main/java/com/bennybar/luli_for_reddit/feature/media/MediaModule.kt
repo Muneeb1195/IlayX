@@ -27,7 +27,8 @@ class MediaModule(private val c: AppContainer) : UserScoped {
     val folder: StateFlow<MediaFolder?> = _folder
 
     /** The one ExoPlayer shared by every inline feed video. */
-    val inlinePlayer by lazy { InlineVideoPool(c.context) }
+    private val inlinePlayerLazy = lazy { InlineVideoPool(c.context) }
+    val inlinePlayer: InlineVideoPool get() = inlinePlayerLazy.value
 
     private fun readFolder(): MediaFolder? {
         val uri = c.prefs.getString(URI_KEY) ?: return null
@@ -81,12 +82,22 @@ class MediaModule(private val c: AppContainer) : UserScoped {
                 val target = DocumentsContract.createDocument(resolver, dir, mime, name) ?: return@withContext false
                 resolver.openOutputStream(target)!!.use { out -> file.inputStream().use { it.copyTo(out) } }
                 true
+            } catch (ce: kotlinx.coroutines.CancellationException) {
+                throw ce
             } catch (_: Exception) {
                 false
             }
         }
 
-    override fun onUserChanged(username: String) {}
+    fun releaseIdlePlayer() {
+        if (inlinePlayerLazy.isInitialized()) {
+            inlinePlayerLazy.value.releasePlayer()
+        }
+    }
+
+    override fun onUserChanged(username: String) {
+        releaseIdlePlayer()
+    }
 
     private companion object {
         // Same keys as the Flutter build, so a picked folder carries over.

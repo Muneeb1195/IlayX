@@ -199,7 +199,7 @@ object XWebViewSupport {
             loadWithOverviewMode = true
             javaScriptCanOpenWindowsAutomatically = true
             setSupportMultipleWindows(true)
-            mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
+            mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
             mediaPlaybackRequiresUserGesture = false
             loadsImagesAutomatically = true
             blockNetworkImage = false
@@ -267,6 +267,22 @@ object XWebViewSupport {
     }
 
     /**
+     * Strips query parameters, fragments, and userinfo from a URL before showing it in
+     * diagnostics UI so OAuth tokens or verification codes are never exposed on screen.
+     */
+    fun sanitizeUrlForDisplay(url: String?): String {
+        val raw = url?.trim().orEmpty()
+        if (raw.isEmpty()) return ""
+        if (raw.equals("about:blank", ignoreCase = true)) return "about:blank"
+        val parsed = runCatching { java.net.URI(raw) }.getOrNull() ?: return raw.substringBefore('?').substringBefore('#')
+        val scheme = parsed.scheme?.lowercase() ?: return raw.substringBefore('?').substringBefore('#')
+        val host = parsed.host?.lowercase() ?: return "$scheme://"
+        val port = if (parsed.port in 1..65535) ":${parsed.port}" else ""
+        val path = parsed.rawPath.orEmpty()
+        return "$scheme://$host$port$path"
+    }
+
+    /**
      * Configures the offscreen self-healing [WebView] in [XHiddenBrowser] with real-Chromium UA,
      * suppressed `X-Requested-With`, and emulator-safe software layer.
      */
@@ -304,10 +320,16 @@ object XWebViewSupport {
     }
 
     /**
-     * Routes `window.open(...)` popups (e.g., OAuth/verification flows) into [parentView] so
-     * popups inside X login never fail silently and temporary transport WebViews are always cleaned up.
+     * Routes `window.open(...)` popups (e.g., OAuth/verification flows) into [parentView] only
+     * when the target matches [isTrustedInteractiveXUrl]. Untrusted HTTPS popups are handed off
+     * to [onUntrustedUrl] (e.g., Custom Tabs / link handler) so third-party pages never run inside
+     * the signed-in WebView cookie jar.
      */
-    fun handlePopupWindow(parentView: WebView, resultMsg: Message?): Boolean {
+    fun handlePopupWindow(
+        parentView: WebView,
+        resultMsg: Message?,
+        onUntrustedUrl: ((String) -> Unit)? = null,
+    ): Boolean {
         val transport = resultMsg?.obj as? WebView.WebViewTransport ?: return false
         var released = false
         lateinit var popupCapture: WebView
@@ -317,20 +339,32 @@ object XWebViewSupport {
                 destroyWebViewSafely(popupCapture)
             }
         }
+        fun routeTarget(target: String?) {
+            val clean = target?.trim().orEmpty()
+            if (clean.isEmpty()) return
+            when {
+                isTrustedInteractiveXUrl(clean) -> parentView.loadUrl(clean)
+                clean.startsWith("https://", ignoreCase = true) -> onUntrustedUrl?.invoke(clean)
+            }
+        }
         popupCapture = WebView(parentView.context).apply {
+            settings.apply {
+                javaScriptEnabled = false
+                domStorageEnabled = false
+                allowFileAccess = false
+                allowContentAccess = false
+                mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
+            }
             webViewClient = object : WebViewClient() {
                 override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
-                    val target = request?.url?.toString()
-                    if (!target.isNullOrBlank() && (target.startsWith("https://") || target.startsWith("http://"))) {
-                        parentView.loadUrl(target)
-                    }
+                    routeTarget(request?.url?.toString())
                     releasePopup()
                     return true
                 }
 
                 override fun onPageStarted(view: WebView?, url: String?, favicon: android.graphics.Bitmap?) {
-                    if (!url.isNullOrBlank() && (url.startsWith("https://") || url.startsWith("http://"))) {
-                        parentView.loadUrl(url)
+                    if (!url.isNullOrBlank() && !url.equals("about:blank", ignoreCase = true)) {
+                        routeTarget(url)
                         releasePopup()
                     }
                 }
@@ -352,6 +386,7 @@ object XWebViewSupport {
             runCatching {
                 (view.parent as? ViewGroup)?.removeView(view)
                 view.stopLoading()
+                view.removeJavascriptInterface("__ilayBridge")
                 view.webViewClient = WebViewClient()
                 view.webChromeClient = null
                 view.onPause()
@@ -391,14 +426,19 @@ object XWebViewSupport {
         )
     }
 
-    private val ALLOWED_WEB_SCHEMES = setOf("https", "http", "about", "data", "blob", "javascript")
+    private val ALLOWED_WEB_SCHEMES = setOf("https", "about")
     private val TRUSTED_CHALLENGE_SUFFIXES = setOf(
         "twimg.com",
         "arkoselabs.com",
         "funcaptcha.com",
         "accounts.google.com",
+        "accounts.youtube.com",
+        "gstatic.com",
+        "recaptcha.net",
         "appleid.apple.com",
+        "idmsa.apple.com",
         "challenges.cloudflare.com",
+        "hcaptcha.com",
     )
 
     /**

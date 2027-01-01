@@ -4,8 +4,7 @@ import android.content.Intent
 import androidx.compose.runtime.LaunchedEffect
 import androidx.core.content.FileProvider
 import com.bennybar.luli_for_reddit.app
-import com.bennybar.luli_for_reddit.core.net.AdaptiveImageQualitySelector
-import com.bennybar.luli_for_reddit.model.MediaType
+import com.bennybar.luli_for_reddit.core.SafeFiles
 import com.bennybar.luli_for_reddit.model.Tweet
 import com.bennybar.luli_for_reddit.ui.Overlays
 import kotlinx.coroutines.CancellationException
@@ -20,17 +19,15 @@ import java.io.File
 private const val KEEP_MS = 30 * 60_000L
 
 /** Whether this tweet has downloadable image/GIF/MP4 media for "Share as media". */
-fun canShareAsMedia(tweet: Tweet): Boolean =
-    tweet.media.any { m ->
-        when (m.type) {
-            MediaType.PHOTO -> m.url.isNotBlank()
-            MediaType.VIDEO, MediaType.GIF -> !m.videoUrl.isNullOrBlank()
-        }
-    }
+fun canShareAsMedia(tweet: Tweet): Boolean = resolveDownloadableMedia(tweet).isNotEmpty()
 
 /** Downloads the tweet's media attachments into cache and shares them via Android's share sheet. */
 fun shareAsMedia(tweet: Tweet) {
-    val nav = app.navigatorOrNull ?: return
+    val items = resolveDownloadableMedia(tweet)
+    if (items.isEmpty()) {
+        app.navigatorOrNull?.showSnackbar("This media can't be shared directly")
+        return
+    }
     val progress = MutableStateFlow(0L to 0L)
     val finished = MutableStateFlow(false)
     val root = File(app.context.cacheDir, "share_media")
@@ -40,7 +37,7 @@ fun shareAsMedia(tweet: Tweet) {
         try {
             root.listFiles()?.forEach { if (System.currentTimeMillis() - it.lastModified() > KEEP_MS) it.deleteRecursively() }
             dir.mkdirs()
-            val files = downloadTweetFiles(tweet, dir) { got, total -> progress.value = got to total }
+            val files = downloadTweetFiles(tweet.id, items, dir) { got, total -> progress.value = got to total }
             if (files.isEmpty()) throw IllegalStateException("No downloadable media")
             val ctx = app.context
             val uris = files.map { FileProvider.getUriForFile(ctx, "${ctx.packageName}.files", it) }
@@ -67,13 +64,13 @@ fun shareAsMedia(tweet: Tweet) {
         } catch (_: Exception) {
             dir.deleteRecursively()
             finished.value = true
-            nav.showSnackbar("Couldn't download media to share")
+            app.navigatorOrNull?.showSnackbar("Couldn't download media to share")
         }
     }
     job.invokeOnCompletion { cause ->
         if (cause is CancellationException) {
             dir.deleteRecursively()
-            nav.showSnackbar("Share cancelled")
+            app.navigatorOrNull?.showSnackbar("Share cancelled")
         }
         finished.value = true
     }
@@ -89,27 +86,18 @@ fun shareAsMedia(tweet: Tweet) {
 }
 
 private suspend fun downloadTweetFiles(
-    tweet: Tweet,
+    tweetId: String,
+    items: List<MediaDownloadItem>,
     dir: File,
     onProgress: (Long, Long) -> Unit,
 ): List<File> {
-    val out = ArrayList<File>(tweet.media.size)
-    tweet.media.forEachIndexed { i, m ->
+    val out = ArrayList<File>(items.size)
+    items.forEachIndexed { i, item ->
         val suffix = if (i > 0) "_$i" else ""
-        when (m.type) {
-            MediaType.PHOTO -> {
-                val url = AdaptiveImageQualitySelector.imageUrlFor(m.url, fullScreen = true)
-                val file = File(dir, "ilay_x_${tweet.id}$suffix.jpg")
-                downloadTo(url, file, onProgress)
-                out += file
-            }
-            MediaType.VIDEO, MediaType.GIF -> {
-                val url = m.videoUrl ?: return@forEachIndexed
-                val file = File(dir, "ilay_x_${tweet.id}$suffix.mp4")
-                downloadTo(url, file, onProgress)
-                out += file
-            }
-        }
+        val ext = inferExtension(item.url, item.isVideo)
+        val file = SafeFiles.childFile(dir, "ilay_x_${tweetId}$suffix", ".$ext", fallback = "ilay_x$suffix")
+        downloadTo(item.url, file, onProgress)
+        out += file
     }
     return out
 }

@@ -10,15 +10,53 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
+import java.io.ByteArrayOutputStream
+import java.io.InputStream
 
 /**
  * Exports / imports local Ilay for X settings, filters, pinned lists, and history.
- * Session cookies and API keys live in Android Keystore-backed SecureStore and are never exported.
+ * Session cookies, API keys, draft metadata, notification markers, and custom AI endpoints
+ * are intentionally excluded so backups stay private and safe to import.
  */
 object Backup {
-    private fun skip(key: String) =
-        key.startsWith("draft_") || key.startsWith("__") || key == "backupFolderUri" ||
-            key == SessionManager.HAS_ACCOUNT || key.startsWith("x_endpoint_")
+    internal const val MAX_IMPORT_BYTES = 5 * 1024 * 1024
+    internal const val MAX_IMPORT_KEYS = 2_000
+    internal const val MAX_STRING_VALUE_CHARS = 500_000
+    internal const val MAX_LIST_ITEMS = 5_000
+
+    internal fun isExcludedKey(key: String): Boolean =
+        key.startsWith("draft_") ||
+            key.startsWith("draftinfo_") ||
+            key.startsWith("__") ||
+            key == "backupFolderUri" ||
+            key == "mediaFolderUri" ||
+            key == "mediaFolderName" ||
+            key == "aiBaseUrl" ||
+            key == "aiUseCustomUrl" ||
+            key == SessionManager.HAS_ACCOUNT ||
+            key.startsWith("x_endpoint_") ||
+            key.startsWith("x_inbox_last_seen_id") ||
+            key.startsWith("x_last_notified_") ||
+            key.startsWith("in_app_update_")
+
+    private fun skip(key: String) = isExcludedKey(key)
+
+    /** Reads at most [maxBytes] from [input] as UTF-8, rejecting oversized files before loading into memory. */
+    fun readBoundedUtf8(input: InputStream, maxBytes: Int = MAX_IMPORT_BYTES): String {
+        val out = ByteArrayOutputStream()
+        val buf = ByteArray(16 * 1024)
+        var total = 0
+        while (true) {
+            val read = input.read(buf)
+            if (read < 0) break
+            total += read
+            if (total > maxBytes) {
+                throw IllegalArgumentException("Backup file is too large (max ${maxBytes / (1024 * 1024)} MB).")
+            }
+            out.write(buf, 0, read)
+        }
+        return out.toString(Charsets.UTF_8.name())
+    }
 
     fun export(p: Prefs): String {
         val data = buildJsonObject {
@@ -44,20 +82,30 @@ object Backup {
     }
 
     fun import(p: Prefs, json: String): Int {
+        if (json.toByteArray(Charsets.UTF_8).size > MAX_IMPORT_BYTES) {
+            throw IllegalArgumentException("Backup file is too large (max ${MAX_IMPORT_BYTES / (1024 * 1024)} MB).")
+        }
         val decoded = runCatching { AppJson.parseToJsonElement(json).jsonObject }.getOrNull()
+        val appId = decoded?.get("app")?.str()
         val data = decoded?.get("data") as? JsonObject
-            ?: throw IllegalArgumentException("Not a valid Ilay for X backup file.")
+        if (appId != "ilay_for_x" || data == null) {
+            throw IllegalArgumentException("Not a valid Ilay for X backup file.")
+        }
+        if (data.size > MAX_IMPORT_KEYS) {
+            throw IllegalArgumentException("Backup file contains too many entries.")
+        }
         var n = 0
         for ((key, m) in data) {
-            if (skip(key)) continue
+            if (key.isBlank() || key.length > 256 || skip(key)) continue
             val o = m as? JsonObject ?: continue
             val v = o["v"] ?: continue
             when ((o["t"] as? JsonPrimitive)?.content) {
                 "b" -> v.bool()?.let { p.setBool(key, it); n++ }
                 "i" -> v.long()?.let { p.setLong(key, it); n++ }
                 "d" -> v.double()?.let { p.setDouble(key, it); n++ }
-                "s" -> v.str()?.let { p.setString(key, it); n++ }
-                "l" -> (v as? JsonArray)?.takeIf { list -> list.all { it is JsonPrimitive } }
+                "s" -> v.str()?.takeIf { it.length <= MAX_STRING_VALUE_CHARS }?.let { p.setString(key, it); n++ }
+                "l" -> (v as? JsonArray)
+                    ?.takeIf { list -> list.size <= MAX_LIST_ITEMS && list.all { it is JsonPrimitive } }
                     ?.let { list -> p.setStringList(key, list.map { it.jsonPrimitive.content }); n++ }
             }
         }

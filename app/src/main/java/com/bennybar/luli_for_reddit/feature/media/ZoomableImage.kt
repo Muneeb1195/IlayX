@@ -69,14 +69,15 @@ internal fun ZoomableImage(
 ) {
     val context = LocalContext.current
     val density = LocalDensity.current.density
-    var scale by remember { mutableFloatStateOf(1f) }
-    var offset by remember { mutableStateOf(Offset.Zero) }
+    val mediaBaseKey = remember(url) { url.substringBefore('?') }
+    var scale by remember(mediaBaseKey) { mutableFloatStateOf(1f) }
+    var offset by remember(mediaBaseKey) { mutableStateOf(Offset.Zero) }
     var container by remember { mutableStateOf(IntSize.Zero) }
-    var intrinsic by remember { mutableStateOf<Size?>(null) }
-    var state by remember { mutableStateOf<AsyncImagePainter.State>(AsyncImagePainter.State.Empty) }
+    var intrinsic by remember(mediaBaseKey) { mutableStateOf<Size?>(null) }
+    var state by remember(url) { mutableStateOf<AsyncImagePainter.State>(AsyncImagePainter.State.Empty) }
     // PhotoView's scale state: double-tap cycles initial → covering →
     // original size → initial; after a pinch it goes back to initial.
-    var scaleState by remember { mutableStateOf(ScaleState.Initial) }
+    var scaleState by remember(mediaBaseKey) { mutableStateOf(ScaleState.Initial) }
     val scope = rememberCoroutineScope()
 
     val zoomed = scale > 1.01f

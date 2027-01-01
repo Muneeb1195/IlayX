@@ -152,10 +152,10 @@ private data class ShareCardPalette(
  * Android's share sheet via FileProvider.
  */
 fun shareTweetAsImage(tweet: Tweet) {
-    val nav = app.navigatorOrNull ?: return
+    if (app.navigatorOrNull == null) return
     val ctx = app.context
     app.scope.launch {
-        runCatching {
+        com.bennybar.luli_for_reddit.core.net.runCatchingCancellable {
             val settings = app.settings.value
             val isDark = when (settings.themeMode) {
                 ThemeMode.DARK -> true
@@ -179,9 +179,17 @@ fun shareTweetAsImage(tweet: Tweet) {
                 putExtra(Intent.EXTRA_STREAM, uri)
                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
             }
-            ctx.startActivity(Intent.createChooser(intent, "Share post as image").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-        }.onFailure {
-            nav.showActionError("share as image", it)
+            withContext(Dispatchers.Main) {
+                ctx.startActivity(Intent.createChooser(intent, "Share post as image").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            }
+        }.onFailure { err ->
+            val msg = if (err is android.content.ActivityNotFoundException) {
+                "No app available to share image."
+            } else {
+                null
+            }
+            if (msg != null) app.navigatorOrNull?.showSnackbar(msg)
+            else app.navigatorOrNull?.showActionError("share as image", err)
         }
     }
 }
@@ -264,7 +272,7 @@ private suspend fun executeSoftwareBitmap(
     ctx: Context,
     url: String,
     cacheOnly: Boolean,
-): Bitmap? = runCatching {
+): Bitmap? = com.bennybar.luli_for_reddit.core.net.runCatchingCancellable {
     val req = ImageRequest.Builder(ctx)
         .data(url)
         .allowHardware(false)
@@ -272,9 +280,9 @@ private suspend fun executeSoftwareBitmap(
             if (cacheOnly) networkCachePolicy(CachePolicy.DISABLED)
         }
         .build()
-    val result = loader.execute(req) as? SuccessResult ?: return@runCatching null
+    val result = loader.execute(req) as? SuccessResult ?: return@runCatchingCancellable null
     val bmp = result.image.toBitmap()
-    if (bmp.width <= 0 || bmp.height <= 0) return@runCatching null
+    if (bmp.width <= 0 || bmp.height <= 0) return@runCatchingCancellable null
     if (bmp.config == Bitmap.Config.HARDWARE) bmp.copy(Bitmap.Config.ARGB_8888, false) else bmp
 }.getOrNull()
 
@@ -618,9 +626,22 @@ private fun renderTweetCardPng(
     canvas.drawText(clippedStats, x, y + 50f, metaPaint)
     canvas.drawText(brandText, x + contentWidth - brandW, y + 50f, brandPaint)
 
-    val outFile = File(cacheDir, "share_tweet_${tweet.id}.png")
-    FileOutputStream(outFile).use { outBmp.compress(Bitmap.CompressFormat.PNG, 95, it) }
-    outBmp.recycle()
+    val shareDir = File(cacheDir, "share_images").apply { mkdirs() }
+    val cutoff = System.currentTimeMillis() - 30L * 60L * 1000L
+    shareDir.listFiles()?.forEach { stale ->
+        if (stale.isFile && stale.lastModified() < cutoff) stale.delete()
+    }
+    val outFile = com.bennybar.luli_for_reddit.core.SafeFiles.childFile(
+        parent = shareDir,
+        segment = "share_tweet_${tweet.id}",
+        extension = ".png",
+        fallback = "share_tweet",
+    )
+    try {
+        FileOutputStream(outFile).use { outBmp.compress(Bitmap.CompressFormat.PNG, 95, it) }
+    } finally {
+        outBmp.recycle()
+    }
     return outFile
 }
 

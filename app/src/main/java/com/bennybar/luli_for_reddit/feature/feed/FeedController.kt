@@ -1,17 +1,22 @@
 package com.bennybar.luli_for_reddit.feature.feed
 
+import androidx.compose.runtime.Immutable
 import com.bennybar.luli_for_reddit.AppContainer
-import com.bennybar.luli_for_reddit.core.net.XApiException
+import com.bennybar.luli_for_reddit.core.net.runCatchingCancellable
 import com.bennybar.luli_for_reddit.model.SearchTab
 import com.bennybar.luli_for_reddit.model.TimelinePage
 import com.bennybar.luli_for_reddit.model.Tweet
 import com.bennybar.luli_for_reddit.state.UserScoped
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import java.util.concurrent.atomic.AtomicLong
 
+@Immutable
 data class FeedUiState(
     val tweets: List<Tweet> = emptyList(),
     val loading: Boolean = false,
@@ -31,7 +36,8 @@ data class FeedUiState(
  * Communities, and Profile timelines.
  */
 class FeedController private constructor(
-    private val app: AppContainer,
+    private val scope: CoroutineScope,
+    private val filterTweets: (List<Tweet>) -> List<Tweet>,
     private val forceFetcher: suspend (cursor: String?, forceRefresh: Boolean) -> TimelinePage,
     private val cacheProvider: (suspend () -> TimelinePage?)? = null,
     private val progressiveFetcher: (suspend (forceRefresh: Boolean, onPartial: (TimelinePage) -> Unit) -> TimelinePage)? = null,
@@ -40,7 +46,14 @@ class FeedController private constructor(
     constructor(
         app: AppContainer,
         fetcher: suspend (cursor: String?) -> TimelinePage,
-    ) : this(app, { cursor, _ -> fetcher(cursor) }, null, null, Unit)
+    ) : this(
+        scope = app.scope,
+        filterTweets = { tweets -> filterFeedTweets(tweets, hidePromoted = app.settings.value.hidePromoted) { app.contentFilters.state.value.hides(it) } },
+        forceFetcher = { cursor, _ -> fetcher(cursor) },
+        cacheProvider = null,
+        progressiveFetcher = null,
+        marker = Unit,
+    )
 
     companion object {
         fun withForceRefresh(
@@ -48,12 +61,50 @@ class FeedController private constructor(
             cacheProvider: (suspend () -> TimelinePage?)? = null,
             progressiveFetcher: (suspend (forceRefresh: Boolean, onPartial: (TimelinePage) -> Unit) -> TimelinePage)? = null,
             fetcher: suspend (cursor: String?, forceRefresh: Boolean) -> TimelinePage,
-        ): FeedController = FeedController(app, fetcher, cacheProvider, progressiveFetcher, Unit)
+        ): FeedController = FeedController(
+            scope = app.scope,
+            filterTweets = { tweets -> filterFeedTweets(tweets, hidePromoted = app.settings.value.hidePromoted) { app.contentFilters.state.value.hides(it) } },
+            forceFetcher = fetcher,
+            cacheProvider = cacheProvider,
+            progressiveFetcher = progressiveFetcher,
+            marker = Unit,
+        )
+
+        /** Pure factory for deterministic JVM unit tests without requiring an Android [AppContainer]. */
+        internal fun forTesting(
+            scope: CoroutineScope,
+            filterTweets: (List<Tweet>) -> List<Tweet> = { it },
+            cacheProvider: (suspend () -> TimelinePage?)? = null,
+            progressiveFetcher: (suspend (forceRefresh: Boolean, onPartial: (TimelinePage) -> Unit) -> TimelinePage)? = null,
+            fetcher: suspend (cursor: String?, forceRefresh: Boolean) -> TimelinePage,
+        ): FeedController = FeedController(
+            scope = scope,
+            filterTweets = filterTweets,
+            forceFetcher = fetcher,
+            cacheProvider = cacheProvider,
+            progressiveFetcher = progressiveFetcher,
+            marker = Unit,
+        )
+
+        /** Applies content filters first (muted/blocked accounts & keywords) and then promoted-post preference. */
+        internal fun filterFeedTweets(
+            tweets: List<Tweet>,
+            hidePromoted: Boolean,
+            isHiddenByContentFilters: (Tweet) -> Boolean,
+        ): List<Tweet> = tweets.filter { t ->
+            if (isHiddenByContentFilters(t)) return@filter false
+            if (hidePromoted && t.isPromoted) return@filter false
+            true
+        }
     }
+
     private val _state = MutableStateFlow(FeedUiState())
     val state: StateFlow<FeedUiState> = _state
 
+    private val jobLock = Any()
     private var activeJob: Job? = null
+    private var loadMoreJob: Job? = null
+    private val loadGeneration = AtomicLong(0L)
     @Volatile private var lastEmptyOrErrorAtMs: Long = 0L
 
     fun start() {
@@ -71,80 +122,98 @@ class FeedController private constructor(
     fun refresh() = load(refresh = true)
 
     private fun load(refresh: Boolean) {
-        activeJob?.cancel()
-        activeJob = app.scope.launch {
-            var hydratedFromCache = false
-            if (!refresh && _state.value.tweets.isEmpty() && cacheProvider != null) {
-                val cached = runCatching { cacheProvider.invoke() }.getOrNull()
-                val cachedFiltered = cached?.let { applyFilters(it.tweets) }.orEmpty()
-                if (cachedFiltered.isNotEmpty()) {
-                    hydratedFromCache = true
+        val myGen = loadGeneration.incrementAndGet()
+        synchronized(jobLock) {
+            activeJob?.cancel()
+            loadMoreJob?.cancel()
+            loadMoreJob = null
+            activeJob = scope.launch {
+                var hydratedFromCache = false
+                if (!refresh && _state.value.tweets.isEmpty() && cacheProvider != null) {
+                    val cached = runCatchingCancellable { cacheProvider.invoke() }.getOrNull()
+                    if (loadGeneration.get() != myGen) return@launch
+                    val cachedFiltered = cached?.let { filterTweets(it.tweets) }.orEmpty()
+                    if (cachedFiltered.isNotEmpty()) {
+                        hydratedFromCache = true
+                        _state.value = FeedUiState(
+                            tweets = cachedFiltered,
+                            loading = false,
+                            refreshing = false,
+                            loadingMore = false,
+                            error = null,
+                            loadMoreError = null,
+                            cursorBottom = cached?.bottomCursor,
+                            hasLoaded = false,
+                            newPostsCount = 0,
+                        )
+                    }
+                }
+
+                if (loadGeneration.get() != myGen) return@launch
+                _state.update { cur ->
+                    cur.copy(
+                        loading = !refresh && cur.tweets.isEmpty(),
+                        refreshing = refresh,
+                        loadingMore = false,
+                        error = null,
+                    )
+                }
+                try {
+                    val previousIds = if (refresh) _state.value.tweets.mapTo(HashSet()) { it.id } else emptySet()
+                    val page = if (progressiveFetcher != null) {
+                        progressiveFetcher.invoke(refresh) { partial ->
+                            if (loadGeneration.get() != myGen) return@invoke
+                            val partialFiltered = filterTweets(partial.tweets)
+                            if (partialFiltered.isNotEmpty()) {
+                                _state.update { cur ->
+                                    cur.copy(
+                                        tweets = partialFiltered,
+                                        loading = false,
+                                        error = null,
+                                        cursorBottom = partial.bottomCursor ?: cur.cursorBottom,
+                                    )
+                                }
+                            }
+                        }
+                    } else {
+                        forceFetcher(null, refresh)
+                    }
+                    if (loadGeneration.get() != myGen) return@launch
+                    val filtered = filterTweets(page.tweets)
+                    if (filtered.isEmpty() && hydratedFromCache && _state.value.tweets.isNotEmpty()) {
+                        _state.update { it.copy(loading = false, refreshing = false, hasLoaded = true) }
+                        return@launch
+                    }
+                    val arrivedCount = if (refresh && previousIds.isNotEmpty()) {
+                        filtered.count { it.id !in previousIds }
+                    } else {
+                        0
+                    }
                     _state.value = FeedUiState(
-                        tweets = cachedFiltered,
+                        tweets = filtered,
                         loading = false,
                         refreshing = false,
                         loadingMore = false,
                         error = null,
                         loadMoreError = null,
-                        cursorBottom = cached?.bottomCursor,
-                        hasLoaded = false,
-                        newPostsCount = 0,
+                        cursorBottom = page.bottomCursor,
+                        hasLoaded = true,
+                        newPostsCount = arrivedCount,
                     )
-                }
-            }
-
-            _state.value = _state.value.copy(
-                loading = !refresh && _state.value.tweets.isEmpty(),
-                refreshing = refresh,
-                error = null,
-            )
-            try {
-                val previousIds = if (refresh) _state.value.tweets.mapTo(HashSet()) { it.id } else emptySet()
-                val page = if (progressiveFetcher != null) {
-                    progressiveFetcher.invoke(refresh) { partial ->
-                        val partialFiltered = applyFilters(partial.tweets)
-                        if (partialFiltered.isNotEmpty()) {
-                            _state.value = _state.value.copy(
-                                tweets = partialFiltered,
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Throwable) {
+                    if (loadGeneration.get() == myGen) {
+                        _state.update { cur ->
+                            cur.copy(
                                 loading = false,
-                                error = null,
-                                cursorBottom = partial.bottomCursor ?: _state.value.cursorBottom,
+                                refreshing = false,
+                                error = if (cur.tweets.isEmpty()) e else null,
+                                hasLoaded = true,
                             )
                         }
                     }
-                } else {
-                    forceFetcher(null, refresh)
                 }
-                val filtered = applyFilters(page.tweets)
-                if (filtered.isEmpty() && hydratedFromCache && _state.value.tweets.isNotEmpty()) {
-                    _state.value = _state.value.copy(loading = false, refreshing = false, hasLoaded = true)
-                    return@launch
-                }
-                val arrivedCount = if (refresh && previousIds.isNotEmpty()) {
-                    filtered.count { it.id !in previousIds }
-                } else {
-                    0
-                }
-                _state.value = FeedUiState(
-                    tweets = filtered,
-                    loading = false,
-                    refreshing = false,
-                    loadingMore = false,
-                    error = null,
-                    loadMoreError = null,
-                    cursorBottom = page.bottomCursor,
-                    hasLoaded = true,
-                    newPostsCount = arrivedCount,
-                )
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Throwable) {
-                _state.value = _state.value.copy(
-                    loading = false,
-                    refreshing = false,
-                    error = if (_state.value.tweets.isEmpty()) e else null,
-                    hasLoaded = true,
-                )
             }
         }
     }
@@ -153,68 +222,79 @@ class FeedController private constructor(
         val current = _state.value
         val cursor = current.cursorBottom
         if (current.loading || current.loadingMore || cursor.isNullOrBlank()) return
-        app.scope.launch {
-            _state.value = _state.value.copy(loadingMore = true, loadMoreError = null)
-            try {
-                val page = forceFetcher(cursor, false)
-                val existingIds = _state.value.tweets.mapTo(HashSet()) { it.id }
-                val added = applyFilters(page.tweets).filter { it.id !in existingIds }
-                _state.value = _state.value.copy(
-                    tweets = _state.value.tweets + added,
-                    loadingMore = false,
-                    loadMoreError = null,
-                    cursorBottom = if (added.isEmpty()) null else page.bottomCursor,
-                )
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Throwable) {
-                _state.value = _state.value.copy(loadingMore = false, loadMoreError = e)
+        val myGen = loadGeneration.get()
+        synchronized(jobLock) {
+            if (_state.value.loading || _state.value.loadingMore) return
+            loadMoreJob?.cancel()
+            _state.update { it.copy(loadingMore = true, loadMoreError = null) }
+            loadMoreJob = scope.launch {
+                try {
+                    val page = forceFetcher(cursor, false)
+                    if (loadGeneration.get() != myGen) return@launch
+                    _state.update { cur ->
+                        val existingIds = cur.tweets.mapTo(HashSet()) { it.id }
+                        val added = filterTweets(page.tweets).filter { it.id !in existingIds }
+                        cur.copy(
+                            tweets = cur.tweets + added,
+                            loadingMore = false,
+                            loadMoreError = null,
+                            cursorBottom = if (added.isEmpty()) null else page.bottomCursor,
+                        )
+                    }
+                } catch (e: CancellationException) {
+                    if (loadGeneration.get() == myGen) {
+                        _state.update { it.copy(loadingMore = false) }
+                    }
+                    throw e
+                } catch (e: Throwable) {
+                    if (loadGeneration.get() == myGen) {
+                        _state.update { it.copy(loadingMore = false, loadMoreError = e) }
+                    }
+                }
             }
         }
     }
 
     fun dismissNewPosts() {
-        if (_state.value.newPostsCount != 0) {
-            _state.value = _state.value.copy(newPostsCount = 0)
-        }
+        _state.update { cur -> if (cur.newPostsCount != 0) cur.copy(newPostsCount = 0) else cur }
     }
 
     fun removeTweet(tweetId: String): Pair<Tweet, Int>? {
-        val current = _state.value.tweets
-        val idx = current.indexOfFirst { it.id == tweetId }
-        if (idx < 0) return null
-        val removed = current[idx]
-        _state.value = _state.value.copy(tweets = current.toMutableList().apply { removeAt(idx) })
-        return removed to idx
+        var result: Pair<Tweet, Int>? = null
+        _state.update { cur ->
+            val idx = cur.tweets.indexOfFirst { it.id == tweetId }
+            if (idx < 0) return@update cur
+            result = cur.tweets[idx] to idx
+            cur.copy(tweets = cur.tweets.toMutableList().apply { removeAt(idx) })
+        }
+        return result
     }
 
     fun restoreTweet(tweet: Tweet, index: Int) {
-        val current = _state.value.tweets
-        if (current.any { it.id == tweet.id }) return
-        val mutable = current.toMutableList()
-        mutable.add(index.coerceIn(0, mutable.size), tweet)
-        _state.value = _state.value.copy(tweets = mutable)
+        _state.update { cur ->
+            if (cur.tweets.any { it.id == tweet.id }) return@update cur
+            val mutable = cur.tweets.toMutableList()
+            mutable.add(index.coerceIn(0, mutable.size), tweet)
+            cur.copy(tweets = mutable)
+        }
     }
 
     fun prependTweet(tweet: Tweet) {
-        val cur = _state.value.tweets
-        if (cur.any { it.id == tweet.id }) return
-        _state.value = _state.value.copy(tweets = listOf(tweet) + cur)
+        _state.update { cur ->
+            if (cur.tweets.any { it.id == tweet.id }) cur
+            else cur.copy(tweets = listOf(tweet) + cur.tweets)
+        }
     }
 
     fun clear() {
-        activeJob?.cancel()
-        _state.value = FeedUiState()
-    }
-
-    private fun applyFilters(tweets: List<Tweet>): List<Tweet> {
-        val filters = app.contentFilters.state.value
-        val settings = app.settings.value
-        return tweets.filter { t ->
-            if (!settings.hidePromoted && t.isPromoted) return@filter true
-            if (settings.hidePromoted && t.isPromoted) return@filter false
-            !filters.hides(t)
+        loadGeneration.incrementAndGet()
+        synchronized(jobLock) {
+            activeJob?.cancel()
+            activeJob = null
+            loadMoreJob?.cancel()
+            loadMoreJob = null
         }
+        _state.value = FeedUiState()
     }
 }
 
@@ -222,12 +302,32 @@ class FeedController private constructor(
 class FeedModule(private val app: AppContainer) : UserScoped {
     val openTab = MutableStateFlow(0)
 
-    private val controllers = HashMap<String, FeedController>()
+    private val lock = Any()
+    private val coreControllers = HashMap<String, FeedController>()
+    private val dynamicControllers = object : LinkedHashMap<String, FeedController>(16, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, FeedController>?): Boolean {
+            if (size > MAX_DYNAMIC_CONTROLLERS) {
+                eldest?.value?.clear()
+                return true
+            }
+            return false
+        }
+    }
     private val searchControllers = object : LinkedHashMap<String, FeedController>(16, 0.75f, true) {
-        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, FeedController>?): Boolean = size > 16
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, FeedController>?): Boolean {
+            if (size > MAX_SEARCH_CONTROLLERS) {
+                eldest?.value?.clear()
+                return true
+            }
+            return false
+        }
     }
 
-    fun forYou(): FeedController = controllers.getOrPut("for_you") {
+    private fun coreController(key: String, create: () -> FeedController): FeedController = synchronized(lock) {
+        coreControllers.getOrPut(key, create)
+    }
+
+    fun forYou(): FeedController = coreController("for_you") {
         FeedController.withForceRefresh(
             app = app,
             cacheProvider = { app.repository.readCachedHome(following = false) },
@@ -236,7 +336,7 @@ class FeedModule(private val app: AppContainer) : UserScoped {
         }
     }
 
-    fun following(): FeedController = controllers.getOrPut("following") {
+    fun following(): FeedController = coreController("following") {
         FeedController.withForceRefresh(
             app = app,
             cacheProvider = { app.repository.readCachedHome(following = true) },
@@ -245,7 +345,7 @@ class FeedModule(private val app: AppContainer) : UserScoped {
         }
     }
 
-    fun ilayMix(): FeedController = controllers.getOrPut("ilay_mix") {
+    fun ilayMix(): FeedController = coreController("ilay_mix") {
         FeedController.withForceRefresh(
             app = app,
             cacheProvider = { app.forYou.loadCachedIlayMix() },
@@ -258,7 +358,7 @@ class FeedModule(private val app: AppContainer) : UserScoped {
         }
     }
 
-    fun bookmarks(): FeedController = controllers.getOrPut("bookmarks") {
+    fun bookmarks(): FeedController = coreController("bookmarks") {
         FeedController.withForceRefresh(
             app = app,
             cacheProvider = { app.repository.readCachedBookmarks() },
@@ -279,7 +379,7 @@ class FeedModule(private val app: AppContainer) : UserScoped {
     fun searchFeed(query: String, tab: SearchTab): FeedController {
         val clean = query.trim()
         val key = "search:${tab.name}:${clean.lowercase()}"
-        return synchronized(searchControllers) {
+        return synchronized(lock) {
             searchControllers.getOrPut(key) {
                 FeedController(app) { cursor ->
                     app.repository.searchTweets(clean, tab, cursor).getOrThrow()
@@ -288,25 +388,52 @@ class FeedModule(private val app: AppContainer) : UserScoped {
         }
     }
 
-    fun existingTweets(key: String): List<Tweet> = controllers[key]?.state?.value?.tweets.orEmpty()
+    fun existingController(key: String): FeedController? = synchronized(lock) {
+        coreControllers[key] ?: dynamicControllers[key] ?: searchControllers[key]
+    }
 
-    fun controller(key: String, fetcher: suspend (String?) -> TimelinePage): FeedController =
-        controllers.getOrPut(key) { FeedController(app, fetcher) }
+    fun existingTweets(key: String): List<Tweet> = existingController(key)?.state?.value?.tweets.orEmpty()
+
+    fun controller(key: String, fetcher: suspend (String?) -> TimelinePage): FeedController = synchronized(lock) {
+        coreControllers[key] ?: dynamicControllers.getOrPut(key) { FeedController(app, fetcher) }
+    }
 
     fun controllerForce(
         key: String,
         cacheProvider: (suspend () -> TimelinePage?)? = null,
         fetcher: suspend (String?, Boolean) -> TimelinePage,
-    ): FeedController = controllers.getOrPut(key) {
-        FeedController.withForceRefresh(app, cacheProvider = cacheProvider, fetcher = fetcher)
+    ): FeedController = synchronized(lock) {
+        coreControllers[key] ?: dynamicControllers.getOrPut(key) {
+            FeedController.withForceRefresh(app, cacheProvider = cacheProvider, fetcher = fetcher)
+        }
+    }
+
+    /** Drops non-core cached controllers under OS memory pressure without disrupting core Home tabs. */
+    fun trimNonCoreCaches() {
+        val evicted = synchronized(lock) {
+            val all = dynamicControllers.values.toList() + searchControllers.values.toList()
+            dynamicControllers.clear()
+            searchControllers.clear()
+            all
+        }
+        evicted.forEach { it.clear() }
     }
 
     override fun onUserChanged(username: String) {
-        controllers.values.forEach { it.clear() }
-        controllers.clear()
-        synchronized(searchControllers) {
-            searchControllers.values.forEach { it.clear() }
+        val all = synchronized(lock) {
+            val list = coreControllers.values.toList() +
+                dynamicControllers.values.toList() +
+                searchControllers.values.toList()
+            coreControllers.clear()
+            dynamicControllers.clear()
             searchControllers.clear()
+            list
         }
+        all.forEach { it.clear() }
+    }
+
+    companion object {
+        internal const val MAX_DYNAMIC_CONTROLLERS = 24
+        internal const val MAX_SEARCH_CONTROLLERS = 16
     }
 }

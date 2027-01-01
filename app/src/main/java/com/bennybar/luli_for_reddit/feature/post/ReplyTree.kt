@@ -1,9 +1,11 @@
 package com.bennybar.luli_for_reddit.feature.post
 
+import androidx.compose.runtime.Immutable
 import com.bennybar.luli_for_reddit.model.ReplyBranch
 import com.bennybar.luli_for_reddit.model.Tweet
 
 /** Flattened view row for a single reply inside a connected [ReplyBranch]. */
+@Immutable
 data class ReplyNode(
     val tweet: Tweet,
     val depth: Int,

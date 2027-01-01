@@ -1,10 +1,12 @@
 package com.bennybar.luli_for_reddit.model
 
+import androidx.compose.runtime.Immutable
 import kotlinx.serialization.Serializable
 
 @Serializable
 enum class VerifiedType { NONE, BLUE, GOLD, GREY }
 
+@Immutable
 @Serializable
 data class XUser(
     val id: String,
@@ -36,6 +38,7 @@ data class XUser(
 @Serializable
 enum class MediaType { PHOTO, VIDEO, GIF }
 
+@Immutable
 @Serializable
 data class MediaAttachment(
     val id: String,
@@ -54,6 +57,7 @@ data class MediaAttachment(
     val hlsUrl: String? get() = videoUrl.takeIf { it.contains(".m3u8") }
 }
 
+@Immutable
 @Serializable
 data class PollChoice(
     val index: Int,
@@ -61,6 +65,7 @@ data class PollChoice(
     val votes: Long = 0L,
 )
 
+@Immutable
 @Serializable
 data class Poll(
     val cardUri: String,
@@ -113,12 +118,22 @@ enum class ArticleBlockType {
     PARAGRAPH,
 }
 
+@Immutable
+@Serializable
+data class ArticleLinkRange(
+    val start: Int,
+    val end: Int,
+    val url: String,
+)
+
+@Immutable
 @Serializable
 data class ArticleBlock(
     val type: String = "unstyled", // unstyled, header-one, header-two, header-three, blockquote, unordered-list-item, ordered-list-item, code-block, atomic
     val text: String = "",
     val imageUrl: String = "",
     val caption: String = "",
+    val links: List<ArticleLinkRange> = emptyList(),
 ) {
     val blockType: ArticleBlockType
         get() = when (type.lowercase()) {
@@ -134,6 +149,7 @@ data class ArticleBlock(
         }
 }
 
+@Immutable
 @Serializable
 data class XArticle(
     val id: String,
@@ -147,6 +163,7 @@ data class XArticle(
     val url: String = "",
 )
 
+@Immutable
 @Serializable
 data class CommunityNote(
     val id: String = "",
@@ -155,6 +172,7 @@ data class CommunityNote(
     val destinationUrl: String = "",
 )
 
+@Immutable
 @Serializable
 data class LinkPreview(
     val url: String,
@@ -165,6 +183,7 @@ data class LinkPreview(
     val imageUrl: String = "",
 )
 
+@Immutable
 @Serializable
 data class TweetMetrics(
     val replies: Long = 0L,
@@ -175,6 +194,7 @@ data class TweetMetrics(
     val views: Long = 0L,
 )
 
+@Immutable
 @Serializable
 data class ViewerState(
     val isLiked: Boolean = false,
@@ -186,6 +206,7 @@ data class ViewerState(
     val bookmarked: Boolean get() = isBookmarked
 }
 
+@Immutable
 @Serializable
 data class QuotedTweet(
     val id: String,
@@ -213,6 +234,7 @@ data class QuotedTweet(
     }
 }
 
+@Immutable
 @Serializable
 data class Tweet(
     val id: String,
@@ -251,6 +273,7 @@ data class Tweet(
     val createdAtMs: Long get() = createdAtEpochMs
 }
 
+@Immutable
 @Serializable
 data class ReplyBranch(
     val tweets: List<Tweet>,
@@ -258,6 +281,7 @@ data class ReplyBranch(
     val showMoreLabel: String = "Show more replies",
 )
 
+@Immutable
 @Serializable
 data class ThreadConversation(
     val ancestors: List<Tweet> = emptyList(),
@@ -266,6 +290,7 @@ data class ThreadConversation(
     val bottomCursor: String? = null,
 )
 
+@Immutable
 @Serializable
 data class TimelinePage(
     val tweets: List<Tweet>,
@@ -281,6 +306,7 @@ enum class SearchTab(val label: String, val product: String) {
     MEDIA("Media", "Media"),
 }
 
+@Immutable
 @Serializable
 data class TrendItem(
     val name: String,
@@ -290,12 +316,14 @@ data class TrendItem(
     val rank: Int = 0,
 )
 
+@Immutable
 @Serializable
 data class UniversalSearchSuggestions(
     val topics: List<String> = emptyList(),
     val users: List<XUser> = emptyList(),
 )
 
+@Immutable
 @Serializable
 data class XList(
     val id: String,
@@ -310,6 +338,7 @@ data class XList(
     val ownerName: String = "",
 )
 
+@Immutable
 @Serializable
 data class XCommunity(
     val id: String,
@@ -322,6 +351,7 @@ data class XCommunity(
     val rules: List<String> = emptyList(),
 )
 
+@Immutable
 @Serializable
 data class CommunitiesHubData(
     val joined: List<XCommunity> = emptyList(),
@@ -336,6 +366,7 @@ data class CommunitiesHubData(
 @Serializable
 enum class NotificationType { LIKE, REPOST, REPLY, MENTION, FOLLOW, QUOTE, SYSTEM }
 
+@Immutable
 @Serializable
 data class XNotification(
     val id: String,
@@ -351,6 +382,7 @@ data class XNotification(
     val previewText: String get() = targetTweet?.text.orEmpty()
 }
 
+@Immutable
 @Serializable
 data class DmMessage(
     val id: String,
@@ -359,10 +391,12 @@ data class DmMessage(
     val text: String,
     val timestampMs: Long = 0L,
     val imageUrl: String = "",
+    val linkPreview: LinkPreview? = null,
 ) {
     val mediaUrl: String get() = imageUrl
 }
 
+@Immutable
 @Serializable
 data class DmConversation(
     val id: String,

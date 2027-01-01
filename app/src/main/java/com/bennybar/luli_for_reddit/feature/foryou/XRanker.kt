@@ -1,17 +1,20 @@
 package com.bennybar.luli_for_reddit.feature.foryou
 
+import androidx.compose.runtime.Immutable
 import com.bennybar.luli_for_reddit.model.Tweet
 import kotlin.math.exp
 import kotlin.math.ln
 import kotlin.math.max
 
 /** Candidate tweet entering the on-device Ilay Mix ranker. */
+@Immutable
 data class XCandidate(
     val tweet: Tweet,
     val source: String, // "following", "foryou", "list", "community"
 )
 
 /** Explanation metadata surfaced on feed cards and inside Tune For You. */
+@Immutable
 data class ForYouMeta(
     val reason: String,
     val why: List<String>,

@@ -6,8 +6,10 @@ import android.os.Handler
 import android.os.Looper
 import android.os.MessageQueue
 import android.util.Log
+import android.net.http.SslError
 import android.webkit.JavascriptInterface
 import android.webkit.RenderProcessGoneDetail
+import android.webkit.SslErrorHandler
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebView
@@ -68,6 +70,7 @@ class XHiddenBrowser(private val appContext: Context) {
 
     @Volatile private var webView: WebView? = null
     @Volatile private var paused = false
+    @Volatile private var trustedOriginActive = false
     @Volatile private var lastXpffToken: String? = null
     @Volatile private var lastXpffCapturedMs: Long = 0L
     private val activeConsumers = AtomicInteger(0)
@@ -78,16 +81,20 @@ class XHiddenBrowser(private val appContext: Context) {
     private inner class NativeBridge {
         @JavascriptInterface
         fun onGraphql(operationName: String?, body: String?) {
+            if (!trustedOriginActive) return
             val op = operationName?.trim().orEmpty()
             val payload = body.orEmpty()
-            if (op.isNotBlank() && payload.length > 20) {
-                bridgeResponses[op] = payload
-                responseSignal.trySend(Unit)
+            if (!isValidBridgePayload(op, payload)) return
+            if (!bridgeResponses.containsKey(op) && bridgeResponses.size >= MAX_BRIDGE_ENTRIES) {
+                bridgeResponses.keys.firstOrNull()?.let { bridgeResponses.remove(it) }
             }
+            bridgeResponses[op] = payload
+            responseSignal.trySend(Unit)
         }
 
         @JavascriptInterface
         fun onXpff(token: String?) {
+            if (!trustedOriginActive) return
             recordXpForwardedFor(token)
         }
     }
@@ -106,7 +113,7 @@ class XHiddenBrowser(private val appContext: Context) {
 
     internal fun recordXpForwardedFor(token: String?, nowMs: Long = System.currentTimeMillis()) {
         val clean = token?.trim().orEmpty()
-        if (clean.length >= 16) {
+        if (isValidXpffToken(clean)) {
             lastXpffToken = clean
             lastXpffCapturedMs = nowMs
         }
@@ -442,11 +449,16 @@ class XHiddenBrowser(private val appContext: Context) {
         }
 
         override fun onPageStarted(view: WebView?, url: String?, favicon: android.graphics.Bitmap?) {
-            onStarted?.invoke(view)
+            trustedOriginActive = XWebViewSupport.isTrustedHeadlessOrigin(url)
+            if (trustedOriginActive) {
+                onStarted?.invoke(view)
+            }
         }
 
         override fun onLoadResource(view: WebView?, url: String?) {
-            onLoadResource?.invoke(view)
+            if (trustedOriginActive) {
+                onLoadResource?.invoke(view)
+            }
         }
 
         override fun shouldInterceptRequest(view: WebView?, request: WebResourceRequest?): WebResourceResponse? {
@@ -491,11 +503,24 @@ class XHiddenBrowser(private val appContext: Context) {
         }
 
         override fun onPageFinished(view: WebView?, url: String?) {
+            trustedOriginActive = XWebViewSupport.isTrustedHeadlessOrigin(url)
+            onFinished()
+        }
+
+        override fun onReceivedSslError(
+            view: WebView?,
+            handler: SslErrorHandler?,
+            error: SslError?,
+        ) {
+            trustedOriginActive = false
+            handler?.cancel()
+            Log.w(TAG, "Blocked untrusted SSL certificate in headless WebView (${error?.primaryError})")
             onFinished()
         }
 
         override fun onRenderProcessGone(view: WebView?, detail: RenderProcessGoneDetail?): Boolean {
             Log.w(TAG, "Hidden X WebView renderer died (didCrash=${detail?.didCrash()}); resetting")
+            trustedOriginActive = false
             if (webView === view) {
                 webView = null
                 paused = false
@@ -701,6 +726,16 @@ class XHiddenBrowser(private val appContext: Context) {
         private const val TAG = "XHiddenBrowser"
         /** X's WASM XPFF integrity token expires at 300s; use 270s (4.5 min) TTL to stay safely fresh. */
         internal const val XPFF_TTL_MS = 270_000L
+        internal const val MAX_BRIDGE_PAYLOAD_CHARS = 4 * 1024 * 1024
+        internal const val MAX_BRIDGE_ENTRIES = 32
+        private val BRIDGE_OP_REGEX = Regex("""^[A-Za-z0-9_]{2,96}$""")
+
+        /** Validates operation name and payload bounds received over the headless JS bridge. */
+        internal fun isValidBridgePayload(operationName: String, body: String): Boolean =
+            BRIDGE_OP_REGEX.matches(operationName) && body.length in 21..MAX_BRIDGE_PAYLOAD_CHARS
+
+        /** Validates length bounds on XPFF tokens pushed over the JS bridge or HTTP headers. */
+        internal fun isValidXpffToken(token: String): Boolean = token.length in 16..2048
 
         /**
          * Pure-JVM asset filter for headless fallback pages: blocks heavy media, avatars, fonts,
@@ -872,9 +907,9 @@ class XHiddenBrowser(private val appContext: Context) {
                   var m = html.match(/ondemand\.s\.([a-f0-9]{6,16})a\.js/i);
                   if (m) out.ondemand = 'https://abs.twimg.com/responsive-web/client-web/ondemand.s.' + m[1] + 'a.js';
                 }
-                var chunkRe = /["']([A-Za-z0-9._\/-]{2,64})["']\s*:\s*["']([a-f0-9]{7,16})["']/g;
+                var chunkRe = /["']([A-Za-z0-9._\/~-]{2,80})["']\s*:\s*["']([a-f0-9]{7,16})["']/g;
                 var cm;
-                while ((cm = chunkRe.exec(html)) !== null && out.scriptUrls.length < 80) {
+                while ((cm = chunkRe.exec(html)) !== null && out.scriptUrls.length < 100) {
                   var cname = cm[1];
                   var chash = cm[2];
                   if (cname.indexOf('i18n/') === 0) continue;
@@ -882,7 +917,9 @@ class XHiddenBrowser(private val appContext: Context) {
                   if (low === 'api' || low.indexOf('endpoints') >= 0 || low.indexOf('search') >= 0 ||
                       low.indexOf('profile') >= 0 || low.indexOf('bookmark') >= 0 || low.indexOf('list') >= 0 ||
                       low.indexOf('communit') >= 0 || low.indexOf('tweet') >= 0 || low.indexOf('highlight') >= 0 ||
-                      low.indexOf('replies') >= 0 || low.indexOf('likes') >= 0 || low.indexOf('media') >= 0) {
+                      low.indexOf('replies') >= 0 || low.indexOf('likes') >= 0 || low.indexOf('media') >= 0 ||
+                      low.indexOf('shared~') >= 0 || low.indexOf('compose') >= 0 || low.indexOf('home') >= 0 ||
+                      low.indexOf('bundle.') >= 0) {
                     var cu = 'https://abs.twimg.com/responsive-web/client-web/' + cname + '.' + chash + 'a.js';
                     if (!urlSet[cu]) { urlSet[cu] = true; out.scriptUrls.push(cu); }
                   }
@@ -929,6 +966,42 @@ class XHiddenBrowser(private val appContext: Context) {
                           });
                         }
                       }
+                    }
+                    // Also inspect unloaded module factory sources in req.m (zero side effects)
+                    // so mutations like CreateBookmark/DeleteBookmark/FavoriteTweet are always discovered.
+                    var mods = req && req.m ? req.m : {};
+                    var fids = Object.keys(mods);
+                    var qRe = /["']?queryId["']?\s*:\s*["']([A-Za-z0-9_-]{12,64})["']\s*,\s*["']?operationName["']?\s*:\s*["']([A-Za-z0-9_]+)["']/;
+                    var tRe = /["']?operationType["']?\s*:\s*["'](query|mutation)["']/i;
+                    var fsRe = /["']?featureSwitches["']?\s*:\s*\[([^\]]*)\]/;
+                    var ftRe = /["']?fieldToggles["']?\s*:\s*\[([^\]]*)\]/;
+                    var strRe = /["']([A-Za-z0-9_.-]+)["']/g;
+                    function parseArr(m) {
+                      if (!m || !m[1]) return [];
+                      var res = [];
+                      var sm;
+                      strRe.lastIndex = 0;
+                      while ((sm = strRe.exec(m[1])) !== null) res.push(sm[1]);
+                      return res;
+                    }
+                    for (var fi = 0; fi < fids.length; fi++) {
+                      var fn = mods[fids[fi]];
+                      if (typeof fn !== 'function') continue;
+                      var src = Function.prototype.toString.call(fn);
+                      if (src.length > 4096 || src.indexOf('queryId') < 0 || src.indexOf('operationName') < 0) continue;
+                      var qm = qRe.exec(src);
+                      if (!qm) continue;
+                      var opName = qm[2];
+                      if (seenOps[opName]) continue;
+                      seenOps[opName] = true;
+                      var tm = tRe.exec(src);
+                      out.webpackOps.push({
+                        operationName: opName,
+                        queryId: qm[1],
+                        operationType: tm ? tm[1].toLowerCase() : '',
+                        featureSwitches: parseArr(fsRe.exec(src)),
+                        fieldToggles: parseArr(ftRe.exec(src))
+                      });
                     }
                   }]);
                 }

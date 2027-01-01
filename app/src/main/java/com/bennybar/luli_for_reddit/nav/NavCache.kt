@@ -28,4 +28,9 @@ object NavCache {
     }
 
     fun getArticle(tweetId: String): XArticle? = articles[tweetId]
+
+    fun clear() {
+        tweets.clear()
+        articles.clear()
+    }
 }

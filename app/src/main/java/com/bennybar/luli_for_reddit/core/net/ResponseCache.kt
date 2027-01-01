@@ -25,9 +25,9 @@ class ResponseCache(
         get() = File(cacheDir, "luli_cache").apply { if (!exists()) mkdirs() }
 
     private fun file(key: String): File {
-        val md5 = MessageDigest.getInstance("MD5").digest(key.toByteArray())
+        val digest = MessageDigest.getInstance("SHA-256").digest(key.toByteArray(Charsets.UTF_8))
             .joinToString("") { "%02x".format(it) }
-        return File(dir, "$md5.json")
+        return File(dir, "$digest.json")
     }
 
     suspend fun write(key: String, json: String) = withContext(Dispatchers.IO) {
