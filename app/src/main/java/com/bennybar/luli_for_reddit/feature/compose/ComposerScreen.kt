@@ -28,6 +28,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Image
@@ -111,32 +112,48 @@ fun ComposerScreen(
         }
     }
 
-    var text by rememberSaveable(effectiveDraftKey) { mutableStateOf(app.drafts.get(effectiveDraftKey).orEmpty()) }
+    val initialDraftText = remember(effectiveDraftKey) { app.drafts.get(effectiveDraftKey).orEmpty() }
+    val hadSavedDraftOnOpen = initialDraftText.isNotEmpty()
+    var text by rememberSaveable(effectiveDraftKey) { mutableStateOf(initialDraftText) }
     var audience by remember { mutableStateOf(ReplyAudience.EVERYONE) }
     var audienceMenu by remember { mutableStateOf(false) }
     var posting by remember { mutableStateOf(false) }
     var uploadStatus by remember { mutableStateOf<String?>(null) }
     val pickedUris = remember { mutableStateListOf<Uri>() }
 
+    fun buildDraftInfo(body: String) = buildJsonObject {
+        replyToTweetId?.let { put("replyToTweetId", it) }
+        replyToHandle?.let {
+            val clean = it.trim().removePrefix("@")
+            put("replyTo", "@$clean")
+            put("replyToHandle", clean)
+        }
+        quoteTweetId?.let { put("quoteTweetId", it) }
+        quoteTweetUrl?.let { put("quoteTweetUrl", it) }
+        quotePreviewText?.let { put("quotePreviewText", it) }
+        communityId?.let { put("communityId", it) }
+        communityName?.let {
+            put("community", it)
+            put("communityName", it)
+        }
+        put("preview", body.take(80))
+    }
+
     // Prevent accidental back dismissal mid-upload/publish so posts aren't orphaned on X.
     BackHandler(enabled = posting) {
         nav.showSnackbar("Publishing in progress…")
     }
 
-    // Auto-save draft when leaving composer without posting
+    // Auto-save draft when leaving composer without posting, or clear a previously saved draft if emptied.
     var submitted by remember { mutableStateOf(false) }
     DisposableEffect(effectiveDraftKey) {
         onDispose {
-            if (!submitted && text.isNotBlank()) {
-                app.drafts.save(
-                    effectiveDraftKey,
-                    text,
-                    buildJsonObject {
-                        replyToHandle?.let { put("replyTo", "@$it") }
-                        communityName?.let { put("community", it) }
-                        put("preview", text.take(80))
-                    },
-                )
+            if (!submitted) {
+                if (text.isNotBlank()) {
+                    app.drafts.save(effectiveDraftKey, text, buildDraftInfo(text))
+                } else if (hadSavedDraftOnOpen) {
+                    app.drafts.clear(effectiveDraftKey)
+                }
             }
         }
     }
@@ -162,15 +179,23 @@ fun ComposerScreen(
                     communityName != null -> communityName
                     else -> "New Post"
                 },
+                navigation = {
+                    IconButton(
+                        onClick = {
+                            if (posting) nav.showSnackbar("Publishing in progress…")
+                            else nav.pop()
+                        },
+                        modifier = Modifier.testTag("composer_back_button"),
+                    ) {
+                        Icon(Icons.AutoMirrored.Rounded.ArrowBack, "Back")
+                    }
+                },
                 actions = {
                     if (text.isNotBlank()) {
                         IconButton(
+                            enabled = !posting,
                             onClick = {
-                                app.drafts.save(
-                                    effectiveDraftKey,
-                                    text,
-                                    buildJsonObject { put("preview", text.take(80)) },
-                                )
+                                app.drafts.save(effectiveDraftKey, text, buildDraftInfo(text))
                                 nav.showSnackbar("Draft saved")
                             },
                             modifier = Modifier.testTag("composer_save_draft"),
@@ -349,7 +374,7 @@ fun ComposerScreen(
                     .fillMaxWidth()
                     .heightIn(min = 160.dp)
                     .receiveKeyboardMedia { uri ->
-                        if (pickedUris.size < 4) pickedUris.add(uri)
+                        if (pickedUris.size < 4 && uri !in pickedUris) pickedUris.add(uri)
                     }
                     .testTag("composer_text_input"),
             )
@@ -374,7 +399,8 @@ fun ComposerScreen(
                                 modifier = Modifier.fillMaxSize(),
                             )
                             IconButton(
-                                onClick = { pickedUris.removeAt(idx) },
+                                enabled = !posting,
+                                onClick = { pickedUris.remove(uri) },
                                 modifier = Modifier
                                     .align(Alignment.TopEnd)
                                     .testTag("composer_remove_attachment_$idx"),

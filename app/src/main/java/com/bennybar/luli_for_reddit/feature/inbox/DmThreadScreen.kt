@@ -1,5 +1,6 @@
 package com.bennybar.luli_for_reddit.feature.inbox
 
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -20,9 +21,9 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material3.CircularProgressIndicator
@@ -66,6 +67,9 @@ import com.bennybar.luli_for_reddit.ui.ErrorView
 import com.bennybar.luli_for_reddit.ui.rememberPersistentLazyListState
 import kotlinx.coroutines.launch
 
+internal fun dmTailScrollIndex(messageCount: Int, hasLoadOlderHeader: Boolean): Int =
+    if (messageCount <= 0) 0 else if (hasLoadOlderHeader) messageCount else messageCount - 1
+
 /** Direct Message conversation screen with Bloom chat bubbles and photo upload support. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -84,6 +88,10 @@ fun DmThreadScreen(conversationId: String, title: String) {
     var draft by androidx.compose.runtime.saveable.rememberSaveable(conversationId) { mutableStateOf("") }
     var sending by remember(conversationId) { mutableStateOf(false) }
     val listState = rememberPersistentLazyListState("dm:$conversationId", itemCount = messages.size)
+
+    BackHandler(enabled = sending) {
+        nav.showSnackbar("Sending message…")
+    }
 
     fun load(isRefresh: Boolean = false) {
         scope.launch {
@@ -116,17 +124,18 @@ fun DmThreadScreen(conversationId: String, title: String) {
                     if (fresh.isEmpty()) canLoadOlder = false
                     else messages = (fresh + messages).sortedBy { it.timestampMs }
                 }
+                .onFailure { nav.showActionError("load older messages", it) }
             loadingOlder = false
         }
     }
 
     LaunchedEffect(conversationId) { load() }
     val newestMessageId = messages.lastOrNull()?.id
-    LaunchedEffect(newestMessageId) {
+    LaunchedEffect(newestMessageId, canLoadOlder) {
         // Only jump to the bottom on initial load or when a newer tail message arrives,
         // never when prepending older messages via "Load older messages".
         if (newestMessageId != null && messages.isNotEmpty()) {
-            listState.scrollToItem(messages.lastIndex)
+            listState.scrollToItem(dmTailScrollIndex(messages.size, hasLoadOlderHeader = canLoadOlder))
         }
     }
 
@@ -145,7 +154,22 @@ fun DmThreadScreen(conversationId: String, title: String) {
     }
 
     Scaffold(
-        topBar = { BloomTopBar(title.ifBlank { "Direct Message" }) },
+        topBar = {
+            BloomTopBar(
+                title = title.ifBlank { "Direct Message" },
+                navigation = {
+                    IconButton(
+                        onClick = {
+                            if (sending) nav.showSnackbar("Sending message…")
+                            else nav.pop()
+                        },
+                        modifier = Modifier.testTag("dm_back_button"),
+                    ) {
+                        Icon(Icons.AutoMirrored.Rounded.ArrowBack, "Back")
+                    }
+                },
+            )
+        },
         bottomBar = {
             Surface(
                 tonalElevation = 3.dp,
@@ -227,7 +251,10 @@ fun DmThreadScreen(conversationId: String, title: String) {
                                     if (loadingOlder) {
                                         CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
                                     } else {
-                                        TextButton(onClick = ::loadOlder) { Text("Load older messages") }
+                                        TextButton(
+                                            onClick = ::loadOlder,
+                                            modifier = Modifier.testTag("dm_load_older_button"),
+                                        ) { Text("Load older messages") }
                                     }
                                 }
                             }

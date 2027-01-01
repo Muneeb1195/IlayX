@@ -31,7 +31,9 @@ import androidx.compose.material.icons.rounded.OpenInBrowser
 import androidx.compose.material.icons.rounded.PersonAdd
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.SwitchAccount
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -39,11 +41,14 @@ import androidx.compose.material3.ListItem
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -74,6 +79,8 @@ fun AccountTab(bottomBarSpace: Dp) {
     val accountsTick by app.session.accountsVersion.collectAsStateWithLifecycle()
     val accounts = remember(accountsTick) { app.session.savedAccounts() }
     val loggedIn = (sessionState as? SessionState.LoggedIn)?.session
+    var showLogoutDialog by remember { mutableStateOf(false) }
+    var switchingAccount by remember { mutableStateOf(false) }
     val listState = rememberPersistentLazyListState("account")
     val collapsing = rememberCollapsingTitle {
         listState.firstVisibleItemIndex == 0 && listState.firstVisibleItemScrollOffset == 0
@@ -99,7 +106,7 @@ fun AccountTab(bottomBarSpace: Dp) {
             verticalArrangement = Arrangement.spacedBy(12.dp),
             modifier = Modifier.fillMaxSize(),
         ) {
-        item(key = "account_card") {
+        item(key = "account_card", contentType = "account_card") {
             Surface(
                 shape = RoundedCornerShape(26.dp),
                 color = MaterialTheme.colorScheme.surfaceContainerLow,
@@ -160,10 +167,16 @@ fun AccountTab(bottomBarSpace: Dp) {
                                     headlineContent = { Text("@${acc.handle}") },
                                     supportingContent = { Text(acc.displayName) },
                                     leadingContent = { Icon(Icons.Rounded.SwitchAccount, null) },
-                                    modifier = Modifier.clickable {
+                                    modifier = Modifier.clickable(enabled = !switchingAccount) {
+                                        if (switchingAccount) return@clickable
                                         scope.launch {
-                                            app.session.switchAccount(acc.handle)
-                                            nav.showSnackbar("Switched to @${acc.handle}")
+                                            switchingAccount = true
+                                            try {
+                                                app.session.switchAccount(acc.handle)
+                                                nav.showSnackbar("Switched to @${acc.handle}")
+                                            } finally {
+                                                switchingAccount = false
+                                            }
                                         }
                                     },
                                 )
@@ -182,12 +195,7 @@ fun AccountTab(bottomBarSpace: Dp) {
                         }
                         if (loggedIn != null && !loggedIn.anonymous) {
                             FilledTonalButton(
-                                onClick = {
-                                    scope.launch {
-                                        app.session.logout()
-                                        nav.showSnackbar("Signed out")
-                                    }
-                                },
+                                onClick = { showLogoutDialog = true },
                                 modifier = Modifier.weight(1f).testTag("account_logout_button"),
                             ) {
                                 Icon(Icons.AutoMirrored.Rounded.Logout, null, Modifier.size(18.dp))
@@ -200,7 +208,7 @@ fun AccountTab(bottomBarSpace: Dp) {
             }
         }
 
-        item(key = "library_group") {
+        item(key = "library_group", contentType = "menu_group") {
             Surface(
                 shape = RoundedCornerShape(24.dp),
                 color = MaterialTheme.colorScheme.surfaceContainerLow,
@@ -220,7 +228,7 @@ fun AccountTab(bottomBarSpace: Dp) {
             }
         }
 
-        item(key = "app_group") {
+        item(key = "app_group", contentType = "menu_group") {
             Surface(
                 shape = RoundedCornerShape(24.dp),
                 color = MaterialTheme.colorScheme.surfaceContainerLow,
@@ -235,6 +243,34 @@ fun AccountTab(bottomBarSpace: Dp) {
             }
         }
         }
+    }
+
+    if (showLogoutDialog) {
+        val handleLabel = loggedIn?.handle?.takeIf { it.isNotBlank() }?.let { "@$it" } ?: "your X account"
+        AlertDialog(
+            onDismissRequest = { showLogoutDialog = false },
+            title = { Text("Sign out of $handleLabel?") },
+            text = { Text("You will need to sign in again to access timelines, bookmarks, Lists, and Direct Messages for this account.") },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showLogoutDialog = false
+                        scope.launch {
+                            app.session.logout()
+                            nav.showSnackbar("Signed out")
+                        }
+                    },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.error,
+                        contentColor = MaterialTheme.colorScheme.onError,
+                    ),
+                    modifier = Modifier.testTag("confirm_logout_button"),
+                ) { Text("Sign out") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showLogoutDialog = false }) { Text("Cancel") }
+            },
+        )
     }
 }
 

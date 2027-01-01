@@ -18,7 +18,9 @@ import java.util.concurrent.atomic.AtomicInteger
 /** Owns X notifications (with pagination + unread tracking) + Direct Messages inbox state. */
 class InboxModule(private val app: AppContainer) : UserScoped {
     @Volatile private var lastSeenKey = "x_inbox_last_seen_id"
+    @Volatile private var lastSeenTsKey = "x_inbox_last_seen_ts"
     @Volatile private var lastSeenNotifId: String? = null
+    @Volatile private var lastSeenNotifTimestampMs: Long = 0L
 
     private val _unreadCount = MutableStateFlow(0)
     val unreadCount: StateFlow<Int> = _unreadCount
@@ -43,6 +45,9 @@ class InboxModule(private val app: AppContainer) : UserScoped {
 
     private val _error = MutableStateFlow<Throwable?>(null)
     val error: StateFlow<Throwable?> = _error
+
+    private val _tabErrors = MutableStateFlow<Map<Int, Throwable>>(emptyMap())
+    val tabErrors: StateFlow<Map<Int, Throwable>> = _tabErrors
 
     private val cursors = ConcurrentHashMap<Int, String>()
     private val refreshGen = AtomicInteger(0)
@@ -77,12 +82,13 @@ class InboxModule(private val app: AppContainer) : UserScoped {
         val myGen = refreshGen.incrementAndGet()
         _loading.value = true
         _error.value = null
+        _tabErrors.update { it - tab }
         try {
             when (tab) {
                 0 -> {
                     val (raw, cursor) = app.repository.loadNotifications("all").getOrThrow()
                     if (accountGen.get() != myAcctGen || refreshGen.get() != myGen) return
-                    val marked = markUnread(raw)
+                    val marked = markAllNotificationsUnread(raw, lastSeenNotifId)
                     _notifications.value = marked
                     setCursor(0, cursor)
                     recomputeUnread()
@@ -90,13 +96,13 @@ class InboxModule(private val app: AppContainer) : UserScoped {
                 1 -> {
                     val (raw, cursor) = app.repository.loadNotifications("mentions").getOrThrow()
                     if (accountGen.get() != myAcctGen || refreshGen.get() != myGen) return
-                    _mentions.value = markUnread(raw)
+                    _mentions.value = markFilteredNotificationsUnread(raw, lastSeenNotifTimestampMs)
                     setCursor(1, cursor)
                 }
                 2 -> {
                     val (raw, cursor) = app.repository.loadNotifications("verified").getOrThrow()
                     if (accountGen.get() != myAcctGen || refreshGen.get() != myGen) return
-                    _verified.value = markUnread(raw)
+                    _verified.value = markFilteredNotificationsUnread(raw, lastSeenNotifTimestampMs)
                     setCursor(2, cursor)
                 }
                 3 -> {
@@ -109,7 +115,10 @@ class InboxModule(private val app: AppContainer) : UserScoped {
         } catch (ce: CancellationException) {
             throw ce
         } catch (e: Throwable) {
-            if (accountGen.get() == myAcctGen && refreshGen.get() == myGen) _error.value = e
+            if (accountGen.get() == myAcctGen && refreshGen.get() == myGen) {
+                _error.value = e
+                _tabErrors.update { it + (tab to e) }
+            }
         } finally {
             if (accountGen.get() == myAcctGen && refreshGen.get() == myGen) _loading.value = false
         }
@@ -157,7 +166,7 @@ class InboxModule(private val app: AppContainer) : UserScoped {
         runCatchingCancellable {
             val (raw, cursor) = app.repository.loadNotifications("all").getOrThrow()
             if (accountGen.get() != myAcctGen) return@runCatchingCancellable
-            _notifications.value = markUnread(raw)
+            _notifications.value = markAllNotificationsUnread(raw, lastSeenNotifId)
             setCursor(0, cursor)
         }
         runCatchingCancellable {
@@ -180,23 +189,19 @@ class InboxModule(private val app: AppContainer) : UserScoped {
     }
 
     fun clearBadge() {
-        val newest = _notifications.value.firstOrNull()?.id
-        if (!newest.isNullOrBlank()) {
-            lastSeenNotifId = newest
-            app.prefs.setString(lastSeenKey, newest)
+        val newest = _notifications.value.firstOrNull()
+        if (newest != null && newest.id.isNotBlank()) {
+            lastSeenNotifId = newest.id
+            app.prefs.setString(lastSeenKey, newest.id)
+            if (newest.timestampMs > 0L) {
+                lastSeenNotifTimestampMs = newest.timestampMs
+                app.prefs.setString(lastSeenTsKey, newest.timestampMs.toString())
+            }
         }
         _notifications.value = _notifications.value.map { it.copy(isUnread = false) }
+        _mentions.value = _mentions.value.map { it.copy(isUnread = false) }
+        _verified.value = _verified.value.map { it.copy(isUnread = false) }
         recomputeUnread()
-    }
-
-    private fun markUnread(items: List<XNotification>): List<XNotification> {
-        val seen = lastSeenNotifId
-        if (seen.isNullOrBlank()) return items
-        var foundSeen = false
-        return items.map { item ->
-            if (item.id == seen) foundSeen = true
-            item.copy(isUnread = !foundSeen)
-        }
     }
 
     private fun recomputeUnread() {
@@ -209,7 +214,9 @@ class InboxModule(private val app: AppContainer) : UserScoped {
         accountGen.incrementAndGet()
         refreshGen.incrementAndGet()
         lastSeenKey = userScopedKey(app.prefs, username, "x_inbox_last_seen_id")
+        lastSeenTsKey = userScopedKey(app.prefs, username, "x_inbox_last_seen_ts")
         lastSeenNotifId = app.prefs.getString(lastSeenKey)
+        lastSeenNotifTimestampMs = app.prefs.getString(lastSeenTsKey)?.toLongOrNull() ?: 0L
         _unreadCount.value = 0
         _notifications.value = emptyList()
         _mentions.value = emptyList()
@@ -219,9 +226,32 @@ class InboxModule(private val app: AppContainer) : UserScoped {
         _loading.value = false
         _loadingMore.value = false
         _error.value = null
+        _tabErrors.value = emptyMap()
     }
 
     companion object {
         const val EXTRA_OPEN_INBOX = "com.bennybar.ilay_x.OPEN_INBOX"
+
+        internal fun markAllNotificationsUnread(
+            items: List<XNotification>,
+            lastSeenId: String?,
+        ): List<XNotification> {
+            if (lastSeenId.isNullOrBlank()) return items
+            var foundSeen = false
+            return items.map { item ->
+                if (item.id == lastSeenId) foundSeen = true
+                item.copy(isUnread = !foundSeen)
+            }
+        }
+
+        internal fun markFilteredNotificationsUnread(
+            items: List<XNotification>,
+            lastSeenTimestampMs: Long,
+        ): List<XNotification> {
+            if (lastSeenTimestampMs <= 0L) return items
+            return items.map { item ->
+                item.copy(isUnread = item.timestampMs > lastSeenTimestampMs)
+            }
+        }
     }
 }

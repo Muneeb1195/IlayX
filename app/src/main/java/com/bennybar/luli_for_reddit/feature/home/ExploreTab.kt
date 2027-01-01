@@ -28,7 +28,10 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Groups
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Star
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -54,6 +57,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.bennybar.luli_for_reddit.app
+import com.bennybar.luli_for_reddit.core.net.runCatchingCancellable
 import com.bennybar.luli_for_reddit.feature.feed.CollapsingTitleBar
 import com.bennybar.luli_for_reddit.feature.feed.collapsingHeader
 import com.bennybar.luli_for_reddit.feature.feed.rememberCollapsingTitle
@@ -63,6 +67,7 @@ import com.bennybar.luli_for_reddit.nav.Route
 import com.bennybar.luli_for_reddit.settings.ExploreSection
 import com.bennybar.luli_for_reddit.ui.ErrorView
 import com.bennybar.luli_for_reddit.ui.rememberPersistentLazyListState
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 
 /** Explore tab: Search bar, live X Trends, X Lists & Communities, and Favorite/Recent profiles. */
@@ -81,12 +86,15 @@ fun ExploreTab(bottomBarSpace: Dp) {
     var loading by remember { mutableStateOf(initialTrends.first.isEmpty()) }
     var refreshing by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<Throwable?>(null) }
+    var showClearRecentsDialog by remember { mutableStateOf(false) }
+    var loadJob by remember { mutableStateOf<Job?>(null) }
 
     fun load(isRefresh: Boolean = false) {
-        scope.launch {
+        loadJob?.cancel()
+        loadJob = scope.launch {
             if (isRefresh) refreshing = true else loading = trends.isEmpty()
             error = null
-            runCatching { app.repository.exploreTrends(forceRefresh = isRefresh) }
+            runCatchingCancellable { app.repository.exploreTrends(forceRefresh = isRefresh) }
                 .onSuccess { fresh ->
                     if (fresh.isNotEmpty() || trends.isEmpty()) {
                         trends = fresh
@@ -114,10 +122,10 @@ fun ExploreTab(bottomBarSpace: Dp) {
             loading = false
             if (System.currentTimeMillis() - fetchedAt < 120_000L) return@LaunchedEffect
         } else {
-            val cached = runCatching { app.repository.readCachedTrends() }.getOrNull().orEmpty()
+            val cached = runCatchingCancellable { app.repository.readCachedTrends() }.getOrNull().orEmpty()
             if (cached.isNotEmpty()) {
                 trends = cached
-                app.screenState.putTrends(cached)
+                app.screenState.putTrends(cached, nowMs = 0L)
                 loading = false
             }
         }
@@ -286,10 +294,7 @@ fun ExploreTab(bottomBarSpace: Dp) {
                                                 fontWeight = FontWeight.Bold,
                                             )
                                             TextButton(
-                                                onClick = {
-                                                    app.recentProfiles.clearRecent()
-                                                    nav.showSnackbar("Cleared recently visited accounts")
-                                                },
+                                                onClick = { showClearRecentsDialog = true },
                                                 modifier = Modifier.testTag("explore_clear_recents_button"),
                                             ) {
                                                 Icon(Icons.Rounded.Close, null, Modifier.size(16.dp))
@@ -377,6 +382,31 @@ fun ExploreTab(bottomBarSpace: Dp) {
                 }
             }
         }
+    }
+
+    if (showClearRecentsDialog) {
+        AlertDialog(
+            onDismissRequest = { showClearRecentsDialog = false },
+            title = { Text("Clear recently visited?") },
+            text = { Text("This clears your recently visited accounts list on this device.") },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showClearRecentsDialog = false
+                        app.recentProfiles.clearRecent()
+                        nav.showSnackbar("Cleared recently visited accounts")
+                    },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.error,
+                        contentColor = MaterialTheme.colorScheme.onError,
+                    ),
+                    modifier = Modifier.testTag("confirm_clear_recents"),
+                ) { Text("Clear") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showClearRecentsDialog = false }) { Text("Cancel") }
+            },
+        )
     }
 }
 

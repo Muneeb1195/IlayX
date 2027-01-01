@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
@@ -68,8 +69,7 @@ import com.bennybar.luli_for_reddit.model.UniversalSearchSuggestions
 import com.bennybar.luli_for_reddit.model.XUser
 import com.bennybar.luli_for_reddit.nav.LocalNavigator
 import com.bennybar.luli_for_reddit.ui.ErrorView
-import com.bennybar.luli_for_reddit.ui.rememberPersistentLazyListState
-import java.util.UUID
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -82,7 +82,6 @@ fun SearchScreen(initialQuery: String = "", fromHandle: String? = null) {
     val focusManager = LocalFocusManager.current
     val keyboard = LocalSoftwareKeyboardController.current
 
-    val instanceId = rememberSaveable { UUID.randomUUID().toString().take(8) }
     val prefix = remember(fromHandle) {
         if (!fromHandle.isNullOrBlank()) "from:${fromHandle.removePrefix("@")} " else ""
     }
@@ -107,6 +106,8 @@ fun SearchScreen(initialQuery: String = "", fromHandle: String? = null) {
     var users by remember(submittedQuery) { mutableStateOf(cachedSide?.peopleUsers.orEmpty()) }
     var loading by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<Throwable?>(null) }
+    var peopleJob by remember { mutableStateOf<Job?>(null) }
+    var topHeaderJob by remember { mutableStateOf<Job?>(null) }
 
     val searchController = remember(submittedQuery, activeTab) {
         if (submittedQuery.isBlank() || activeTab == SearchTab.PEOPLE) null
@@ -114,6 +115,7 @@ fun SearchScreen(initialQuery: String = "", fromHandle: String? = null) {
     }
 
     fun loadPeopleTab(clean: String, force: Boolean = false) {
+        peopleJob?.cancel()
         val existing = app.screenState.getSearch(clean)?.peopleUsers.orEmpty()
         if (!force && existing.isNotEmpty()) {
             users = existing
@@ -121,7 +123,7 @@ fun SearchScreen(initialQuery: String = "", fromHandle: String? = null) {
             error = null
             return
         }
-        scope.launch {
+        peopleJob = scope.launch {
             loading = users.isEmpty()
             error = null
             runCatchingCancellable { app.repository.searchPeople(clean) }
@@ -141,6 +143,7 @@ fun SearchScreen(initialQuery: String = "", fromHandle: String? = null) {
     }
 
     fun loadTopPeopleHeader(clean: String) {
+        topHeaderJob?.cancel()
         val cached = app.screenState.getSearch(clean)?.peopleHeader.orEmpty()
         if (cached.isNotEmpty()) {
             peopleHeader = cached
@@ -153,7 +156,7 @@ fun SearchScreen(initialQuery: String = "", fromHandle: String? = null) {
             return
         }
         peopleHeader = emptyList()
-        scope.launch {
+        topHeaderJob = scope.launch {
             val fastUsers = runCatchingCancellable { app.repository.searchTypeahead(clean).users.take(3) }
                 .getOrDefault(emptyList())
             if (submittedQuery.equals(clean, ignoreCase = true)) {
@@ -254,8 +257,14 @@ fun SearchScreen(initialQuery: String = "", fromHandle: String? = null) {
                         trailingIcon = {
                             if (input.text.isNotEmpty()) {
                                 IconButton(onClick = {
+                                    peopleJob?.cancel()
+                                    topHeaderJob?.cancel()
                                     input = TextFieldValue("")
                                     submittedQuery = ""
+                                    loading = false
+                                    error = null
+                                    suggestions = UniversalSearchSuggestions()
+                                    suggestionsQuery = ""
                                     peopleHeader = emptyList()
                                     users = emptyList()
                                     runCatching {
@@ -311,85 +320,98 @@ fun SearchScreen(initialQuery: String = "", fromHandle: String? = null) {
     ) { pad ->
         when {
             submittedQuery.isBlank() -> {
-                val suggestionsListState = rememberPersistentLazyListState("search:$instanceId:suggestions")
-                LazyColumn(
-                    state = suggestionsListState,
-                    contentPadding = PaddingValues(12.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp),
-                    modifier = Modifier.fillMaxSize().padding(pad),
-                ) {
-                    if (suggestions.users.isNotEmpty()) {
-                        item(key = "_hdr_accounts", contentType = "section_header") {
-                            Text(
-                                "Accounts",
-                                style = MaterialTheme.typography.labelLarge,
-                                color = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
-                            )
-                        }
-                        items(
-                            suggestions.users,
-                            key = { "u_${it.id}_${it.handle}" },
-                            contentType = { "user_row" },
-                        ) { user ->
-                            UserRowCard(user) {
-                                focusManager.clearFocus()
-                                keyboard?.hide()
-                                nav.openUser(user.handle)
+                if (suggestions.users.isEmpty() && suggestions.topics.isEmpty() && savedSearches.isEmpty()) {
+                    Box(Modifier.fillMaxSize().padding(pad), contentAlignment = Alignment.Center) {
+                        ExpressiveEmptyState(
+                            icon = Icons.Rounded.Search,
+                            title = if (fromHandle != null) "Search @$fromHandle" else "Search X",
+                            subtitle = "Find posts, accounts, #hashtags, or use operators like from:handle.",
+                        )
+                    }
+                } else {
+                    val suggestionsListState = rememberLazyListState()
+                    LazyColumn(
+                        state = suggestionsListState,
+                        contentPadding = PaddingValues(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                        modifier = Modifier.fillMaxSize().padding(pad),
+                    ) {
+                        if (suggestions.users.isNotEmpty()) {
+                            item(key = "_hdr_accounts", contentType = "section_header") {
+                                Text(
+                                    "Accounts",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
+                                )
+                            }
+                            items(
+                                suggestions.users,
+                                key = { "u_${it.id}_${it.handle}" },
+                                contentType = { "user_row" },
+                            ) { user ->
+                                UserRowCard(user) {
+                                    focusManager.clearFocus()
+                                    keyboard?.hide()
+                                    nav.openUser(user.handle)
+                                }
                             }
                         }
-                    }
-                    if (suggestions.topics.isNotEmpty()) {
-                        item(key = "_hdr_topics", contentType = "section_header") {
-                            Text(
-                                "Topics",
-                                style = MaterialTheme.typography.labelLarge,
-                                color = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
-                            )
+                        if (suggestions.topics.isNotEmpty()) {
+                            item(key = "_hdr_topics", contentType = "section_header") {
+                                Text(
+                                    "Topics",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
+                                )
+                            }
+                            items(
+                                suggestions.topics,
+                                key = { "t_$it" },
+                                contentType = { "topic_row" },
+                            ) { topic ->
+                                ListItem(
+                                    headlineContent = { Text(topic) },
+                                    leadingContent = { Icon(Icons.Rounded.Search, null) },
+                                    modifier = Modifier.clickable {
+                                        input = TextFieldValue(topic, selection = TextRange(topic.length))
+                                        executeSearch(topic)
+                                    },
+                                )
+                            }
                         }
-                        items(
-                            suggestions.topics,
-                            key = { "t_$it" },
-                            contentType = { "topic_row" },
-                        ) { topic ->
-                            ListItem(
-                                headlineContent = { Text(topic) },
-                                leadingContent = { Icon(Icons.Rounded.Search, null) },
-                                modifier = Modifier.clickable {
-                                    input = TextFieldValue(topic, selection = TextRange(topic.length))
-                                    executeSearch(topic)
-                                },
-                            )
-                        }
-                    }
-                    if (savedSearches.isNotEmpty()) {
-                        item(key = "_hdr_saved", contentType = "section_header") {
-                            Text(
-                                "Saved Searches",
-                                style = MaterialTheme.typography.labelLarge,
-                                color = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
-                            )
-                        }
-                        items(
-                            savedSearches,
-                            key = { "s_${it.key}" },
-                            contentType = { "saved_search_row" },
-                        ) { saved ->
-                            ListItem(
-                                headlineContent = { Text(saved.query) },
-                                leadingContent = { Icon(Icons.Rounded.History, null) },
-                                trailingContent = {
-                                    IconButton(onClick = { app.savedSearches.remove(saved) }) {
-                                        Icon(Icons.Rounded.Close, "Remove saved search")
-                                    }
-                                },
-                                modifier = Modifier.clickable {
-                                    input = TextFieldValue(saved.query, selection = TextRange(saved.query.length))
-                                    executeSearch(saved.query)
-                                },
-                            )
+                        if (savedSearches.isNotEmpty()) {
+                            item(key = "_hdr_saved", contentType = "section_header") {
+                                Text(
+                                    "Saved Searches",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
+                                )
+                            }
+                            items(
+                                savedSearches,
+                                key = { "s_${it.key}" },
+                                contentType = { "saved_search_row" },
+                            ) { saved ->
+                                ListItem(
+                                    headlineContent = { Text(saved.query) },
+                                    leadingContent = { Icon(Icons.Rounded.History, null) },
+                                    trailingContent = {
+                                        IconButton(onClick = {
+                                            app.savedSearches.remove(saved)
+                                            nav.showSnackbar("Removed saved search")
+                                        }) {
+                                            Icon(Icons.Rounded.Close, "Remove saved search")
+                                        }
+                                    },
+                                    modifier = Modifier.clickable {
+                                        input = TextFieldValue(saved.query, selection = TextRange(saved.query.length))
+                                        executeSearch(saved.query)
+                                    },
+                                )
+                            }
                         }
                     }
                 }
@@ -411,12 +433,7 @@ fun SearchScreen(initialQuery: String = "", fromHandle: String? = null) {
                         Text("No matching accounts found.", color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 } else {
-                    val peopleListState = key(submittedQuery) {
-                        rememberPersistentLazyListState(
-                            key = "search:$instanceId:${submittedQuery.lowercase()}:PEOPLE",
-                            itemCount = users.size,
-                        )
-                    }
+                    val peopleListState = key(submittedQuery) { rememberLazyListState() }
                     LazyColumn(
                         state = peopleListState,
                         contentPadding = PaddingValues(12.dp),
@@ -435,13 +452,7 @@ fun SearchScreen(initialQuery: String = "", fromHandle: String? = null) {
             }
 
             searchController != null -> {
-                val searchFeedState by searchController.state.collectAsStateWithLifecycle()
-                val searchListState = key(submittedQuery, activeTab) {
-                    rememberPersistentLazyListState(
-                        key = "search:$instanceId:${submittedQuery.lowercase()}:${activeTab.name}",
-                        itemCount = searchFeedState.tweets.size,
-                    )
-                }
+                val searchListState = key(submittedQuery, activeTab) { rememberLazyListState() }
                 TweetListView(
                     controller = searchController,
                     listState = searchListState,

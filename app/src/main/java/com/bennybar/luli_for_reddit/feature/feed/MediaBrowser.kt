@@ -29,6 +29,7 @@ import androidx.compose.material.icons.rounded.Bookmark
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Share
+import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
@@ -39,9 +40,9 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -49,21 +50,33 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import coil3.compose.AsyncImage
 import com.bennybar.luli_for_reddit.app
 import com.bennybar.luli_for_reddit.core.formatCount
 import com.bennybar.luli_for_reddit.core.net.AdaptiveImageQualitySelector
+import com.bennybar.luli_for_reddit.core.net.runCatchingCancellable
 import com.bennybar.luli_for_reddit.feature.media.ReliableThumbnail
 import com.bennybar.luli_for_reddit.model.MediaType
 import com.bennybar.luli_for_reddit.model.Tweet
 import com.bennybar.luli_for_reddit.nav.LocalNavigator
 import com.bennybar.luli_for_reddit.settings.BrowseMediaKind
 import com.bennybar.luli_for_reddit.ui.theme.LocalActionColors
-import kotlinx.coroutines.launch
+
+internal fun resolveMediaIndexForKind(tweet: Tweet, kind: BrowseMediaKind): Int {
+    if (tweet.media.isEmpty()) return 0
+    return when (kind) {
+        BrowseMediaKind.ALL -> 0
+        BrowseMediaKind.IMAGES -> tweet.media.indexOfFirst { it.type == MediaType.PHOTO }.coerceAtLeast(0)
+        BrowseMediaKind.VIDEOS -> tweet.media.indexOfFirst {
+            it.type == MediaType.VIDEO || it.type == MediaType.GIF
+        }.coerceAtLeast(0)
+    }
+}
 
 /**
  * Full-screen swipeable Media Browser (ported from Ilay for Reddit's `MediaBrowser.kt`,
@@ -72,39 +85,43 @@ import kotlinx.coroutines.launch
 @Composable
 fun MediaBrowserScreen(feedKey: String = "home") {
     val nav = LocalNavigator.current
-    val scope = rememberCoroutineScope()
     val settings by app.settings.state.collectAsStateWithLifecycle()
     val overrides by app.tweetOverrides.state.collectAsStateWithLifecycle()
+    val contentFilters by app.contentFilters.state.collectAsStateWithLifecycle()
     val kind = settings.browseMediaKind
 
     var items by remember(feedKey) { mutableStateOf<List<Tweet>>(emptyList()) }
     var loading by remember(feedKey) { mutableStateOf(true) }
     var error by remember(feedKey) { mutableStateOf<String?>(null) }
+    var reloadTick by remember(feedKey) { mutableIntStateOf(0) }
 
-    LaunchedEffect(feedKey) {
+    LaunchedEffect(feedKey, reloadTick) {
         loading = true
         error = null
         val normalizedKey = when (feedKey) {
             "home", "home_mix" -> "ilay_mix"
             else -> feedKey
         }
-        val cached = app.feed.existingTweets(normalizedKey).filter { it.media.isNotEmpty() }
-            .ifEmpty { app.feed.existingTweets("ilay_mix").filter { it.media.isNotEmpty() } }
-            .ifEmpty { app.feed.existingTweets("for_you").filter { it.media.isNotEmpty() } }
+        val cached = if (reloadTick == 0) {
+            app.feed.existingTweets(normalizedKey).filter { it.media.isNotEmpty() }
+                .ifEmpty { app.feed.existingTweets("ilay_mix").filter { it.media.isNotEmpty() } }
+                .ifEmpty { app.feed.existingTweets("for_you").filter { it.media.isNotEmpty() } }
+        } else emptyList()
         if (cached.isNotEmpty()) {
             items = cached
             loading = false
         } else {
-            runCatching { app.repository.homeTimeline(forYou = true, cursor = null).tweets.filter { it.media.isNotEmpty() } }
+            runCatchingCancellable { app.repository.homeTimeline(forYou = true, cursor = null).tweets.filter { it.media.isNotEmpty() } }
                 .onSuccess { items = it }
                 .onFailure { error = it.message ?: "Couldn't load media" }
             loading = false
         }
     }
 
-    val filtered = remember(items, kind, overrides) {
+    val filtered = remember(items, kind, overrides, contentFilters) {
         items
             .filter { overrides[it.id]?.deleted != true }
+            .filterNot { contentFilters.hides(it) }
             .filter { t ->
                 when (kind) {
                     BrowseMediaKind.ALL -> t.media.isNotEmpty()
@@ -117,19 +134,33 @@ fun MediaBrowserScreen(feedKey: String = "home") {
     Box(Modifier.fillMaxSize().background(Color.Black)) {
         when {
             loading -> CircularProgressIndicator(Modifier.align(Alignment.Center), color = Color.White)
-            error != null -> Text(error!!, color = Color.White, modifier = Modifier.align(Alignment.Center).padding(24.dp))
+            error != null -> Column(
+                modifier = Modifier.align(Alignment.Center).padding(24.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Text(error!!, color = Color.White, textAlign = TextAlign.Center)
+                Button(
+                    onClick = { reloadTick++ },
+                    modifier = Modifier.testTag("media_browser_retry"),
+                ) {
+                    Text("Retry")
+                }
+            }
             filtered.isEmpty() -> Text("No matching media posts found.", color = Color.White.copy(alpha = 0.78f), modifier = Modifier.align(Alignment.Center))
             else -> {
                 val pager = rememberPagerState(pageCount = { filtered.size })
                 VerticalPager(state = pager, modifier = Modifier.fillMaxSize()) { page ->
                     val raw = filtered[page]
-                    val tweet = remember(raw, overrides) { app.tweetOverrides.apply(raw) }
-                    val media = tweet.media.first()
+                    val ov = overrides[raw.id]
+                    val tweet = remember(raw, ov) { app.tweetOverrides.applySingle(raw, ov) }
+                    val mediaIndex = remember(tweet.media, kind) { resolveMediaIndexForKind(tweet, kind) }
+                    val media = tweet.media.getOrElse(mediaIndex) { tweet.media.first() }
                     val isVideo = media.type == MediaType.VIDEO || media.type == MediaType.GIF
                     Box(
                         Modifier
                             .fillMaxSize()
-                            .clickable { nav.openTweetMedia(tweet, 0) },
+                            .clickable { nav.openTweetMedia(tweet, mediaIndex) },
                     ) {
                         ReliableThumbnail(
                             primaryUrl = media.previewUrl.ifBlank { media.url },
@@ -240,7 +271,10 @@ fun MediaBrowserScreen(feedKey: String = "home") {
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            IconButton(onClick = { nav.pop() }) {
+            IconButton(
+                onClick = { nav.pop() },
+                modifier = Modifier.testTag("media_browser_back"),
+            ) {
                 Icon(Icons.AutoMirrored.Rounded.ArrowBack, "Back", tint = Color.White)
             }
             Row(

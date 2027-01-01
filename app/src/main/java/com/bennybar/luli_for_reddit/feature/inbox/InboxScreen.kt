@@ -93,7 +93,8 @@ fun InboxScreen(
     val dmConversations by app.inbox.conversations.collectAsStateWithLifecycle()
     val loading by app.inbox.loading.collectAsStateWithLifecycle()
     val loadingMore by app.inbox.loadingMore.collectAsStateWithLifecycle()
-    val error by app.inbox.error.collectAsStateWithLifecycle()
+    val tabErrors by app.inbox.tabErrors.collectAsStateWithLifecycle()
+    val activeError = tabErrors[activeTab]
 
     val currentTabCount = when (activeTab) {
         1 -> mentionItems.size
@@ -175,7 +176,7 @@ fun InboxScreen(
                         loading && dmConversations.isEmpty() -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                             CircularProgressIndicator()
                         }
-                        error != null && dmConversations.isEmpty() -> ErrorView(error, onRetry = { scope.launch { app.inbox.refresh(3) } })
+                        activeError != null && dmConversations.isEmpty() -> ErrorView(activeError, onRetry = { scope.launch { app.inbox.refresh(3) } })
                         dmConversations.isEmpty() -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                             Text("No Direct Messages yet.", color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
@@ -202,7 +203,7 @@ fun InboxScreen(
                         loading && items.isEmpty() -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                             CircularProgressIndicator()
                         }
-                        error != null && items.isEmpty() -> ErrorView(error, onRetry = { scope.launch { app.inbox.refresh(activeTab) } })
+                        activeError != null && items.isEmpty() -> ErrorView(activeError, onRetry = { scope.launch { app.inbox.refresh(activeTab) } })
                         items.isEmpty() -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                             Text("Nothing here yet.", color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
