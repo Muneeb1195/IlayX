@@ -10,11 +10,13 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Delete
+import androidx.compose.material.icons.rounded.Drafts
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -42,6 +44,7 @@ import com.bennybar.luli_for_reddit.core.get
 import com.bennybar.luli_for_reddit.core.relativeTime
 import com.bennybar.luli_for_reddit.core.str
 import com.bennybar.luli_for_reddit.feature.feed.BloomTopBar
+import com.bennybar.luli_for_reddit.feature.feed.ExpressiveEmptyState
 import com.bennybar.luli_for_reddit.nav.LocalNavigator
 import com.bennybar.luli_for_reddit.state.Draft
 
@@ -101,77 +104,87 @@ internal fun resolveDraftComposeTarget(draft: Draft): DraftComposeTarget {
 fun DraftsScreen() {
     val nav = LocalNavigator.current
     val tick by app.drafts.changes.collectAsStateWithLifecycle()
-    val drafts = remember(tick) { app.drafts.list() }
+    val identity by app.loadedIdentity.collectAsStateWithLifecycle()
+    val drafts = remember(tick, identity) { app.drafts.list() }
     var pendingDeleteDraft by remember { mutableStateOf<Draft?>(null) }
 
     Scaffold(topBar = { BloomTopBar("Drafts") }) { pad ->
         if (drafts.isEmpty()) {
             Box(Modifier.fillMaxSize().padding(pad), contentAlignment = Alignment.Center) {
-                Text("No saved drafts.", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                ExpressiveEmptyState(
+                    icon = Icons.Rounded.Drafts,
+                    title = "No saved drafts",
+                    subtitle = "Unfinished posts and replies are automatically saved here when you leave the composer.",
+                    actionLabel = "New Post",
+                    onAction = { nav.openComposer() },
+                    actionTestTag = "drafts_empty_compose",
+                )
             }
         } else {
-            LazyColumn(
-                contentPadding = PaddingValues(14.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
-                modifier = Modifier.fillMaxSize().padding(pad),
-            ) {
-                items(drafts, key = { it.key }, contentType = { "draft_card" }) { draft ->
-                    val target = remember(draft.key, draft.info) { resolveDraftComposeTarget(draft) }
-                    Box(Modifier.animateItem()) {
-                        Surface(
-                            onClick = {
-                                nav.openComposer(
-                                    replyToTweetId = target.replyToTweetId,
-                                    replyToHandle = target.replyToHandle,
-                                    quoteTweetId = target.quoteTweetId,
-                                    quoteTweetUrl = target.quoteTweetUrl,
-                                    quotePreviewText = target.quotePreviewText,
-                                    communityId = target.communityId,
-                                    communityName = target.communityName,
-                                    draftKey = target.draftKey,
-                                )
-                            },
-                            shape = RoundedCornerShape(22.dp),
-                            color = MaterialTheme.colorScheme.surfaceContainerLow,
-                            modifier = Modifier.fillMaxWidth().testTag("draft_${draft.key}"),
-                        ) {
-                            Row(
-                                Modifier.padding(14.dp),
-                                verticalAlignment = Alignment.CenterVertically,
+            Box(Modifier.fillMaxSize().padding(pad), contentAlignment = Alignment.TopCenter) {
+                LazyColumn(
+                    contentPadding = PaddingValues(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier.fillMaxSize().widthIn(max = 720.dp),
+                ) {
+                    items(drafts, key = { it.key }, contentType = { "draft_card" }) { draft ->
+                        val target = remember(draft.key, draft.info) { resolveDraftComposeTarget(draft) }
+                        Box(Modifier.animateItem()) {
+                            Surface(
+                                onClick = {
+                                    nav.openComposer(
+                                        replyToTweetId = target.replyToTweetId,
+                                        replyToHandle = target.replyToHandle,
+                                        quoteTweetId = target.quoteTweetId,
+                                        quoteTweetUrl = target.quoteTweetUrl,
+                                        quotePreviewText = target.quotePreviewText,
+                                        communityId = target.communityId,
+                                        communityName = target.communityName,
+                                        draftKey = target.draftKey,
+                                    )
+                                },
+                                shape = RoundedCornerShape(22.dp),
+                                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                                modifier = Modifier.fillMaxWidth().testTag("draft_${draft.key}"),
                             ) {
-                                Column(Modifier.weight(1f)) {
-                                    if (!target.label.isNullOrBlank()) {
+                                Row(
+                                    Modifier.padding(14.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Column(Modifier.weight(1f)) {
+                                        if (!target.label.isNullOrBlank()) {
+                                            Text(
+                                                target.label,
+                                                style = MaterialTheme.typography.labelMedium,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = MaterialTheme.colorScheme.primary,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                            Spacer(Modifier.height(2.dp))
+                                        }
                                         Text(
-                                            target.label,
-                                            style = MaterialTheme.typography.labelMedium,
-                                            fontWeight = FontWeight.SemiBold,
-                                            color = MaterialTheme.colorScheme.primary,
-                                            maxLines = 1,
+                                            draft.text,
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            fontWeight = FontWeight.Medium,
+                                            maxLines = 3,
                                             overflow = TextOverflow.Ellipsis,
                                         )
-                                        Spacer(Modifier.height(2.dp))
+                                        if (draft.savedAt > 0L) {
+                                            Spacer(Modifier.height(4.dp))
+                                            Text(
+                                                "Saved ${relativeTime(draft.savedAt / 1000.0)}",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            )
+                                        }
                                     }
-                                    Text(
-                                        draft.text,
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        fontWeight = FontWeight.Medium,
-                                        maxLines = 3,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                    if (draft.savedAt > 0L) {
-                                        Spacer(Modifier.height(4.dp))
-                                        Text(
-                                            "Saved ${relativeTime(draft.savedAt / 1000.0)}",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        )
+                                    IconButton(
+                                        onClick = { pendingDeleteDraft = draft },
+                                        modifier = Modifier.testTag("delete_draft_${draft.key}"),
+                                    ) {
+                                        Icon(Icons.Rounded.Delete, "Delete draft", tint = MaterialTheme.colorScheme.onSurfaceVariant)
                                     }
-                                }
-                                IconButton(
-                                    onClick = { pendingDeleteDraft = draft },
-                                    modifier = Modifier.testTag("delete_draft_${draft.key}"),
-                                ) {
-                                    Icon(Icons.Rounded.Delete, "Delete draft", tint = MaterialTheme.colorScheme.onSurfaceVariant)
                                 }
                             }
                         }

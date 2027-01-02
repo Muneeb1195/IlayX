@@ -1,16 +1,19 @@
 package com.bennybar.luli_for_reddit.state
 
 import com.bennybar.luli_for_reddit.core.storage.Prefs
+import java.util.Locale
 
 /**
  * Per-account prefs keys: `<base>_<username lowercase>` ('' suffix while
  * logged out / anonymous), so local data (history, filters, the For You
- * model…) never leaks between accounts. Same scheme as the Flutter build.
+ * model…) never leaks between accounts. Uses [Locale.US] so Turkish/Azerbaijani
+ * locales never corrupt handles containing `I`.
  *
  * One-time migration: pre-multi-account installs stored under the bare key.
  */
 fun userScopedKey(prefs: Prefs, username: String, base: String): String {
-    val key = if (username.isEmpty()) base else "${base}_${username.lowercase()}"
+    val cleanUser = username.trim().removePrefix("@").lowercase(Locale.US)
+    val key = if (cleanUser.isEmpty()) base else "${base}_$cleanUser"
     if (key != base && !prefs.contains(key) && prefs.contains(base)) {
         prefs.getString(base)?.let { prefs.setString(key, it) }
         prefs.getStringList(base)?.let { prefs.setStringList(key, it) }

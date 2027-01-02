@@ -6,6 +6,7 @@ import java.util.Locale
 fun compactNumber(n: Int): String = compactNumber(n.toLong())
 
 fun compactNumber(n: Long): String = when {
+    n >= 1_000_000_000L -> String.format(Locale.US, "%.1fB", n / 1_000_000_000.0)
     n >= 1_000_000L -> String.format(Locale.US, "%.1fM", n / 1_000_000.0)
     n >= 1_000L -> String.format(Locale.US, "%.1fk", n / 1_000.0)
     else -> n.toString()

@@ -8,6 +8,8 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import java.util.Locale
+import java.util.concurrent.atomic.AtomicLong
 
 /**
  * Reference-counted keyed mutex pool that serializes concurrent operations sharing the same key
@@ -43,24 +45,71 @@ internal class KeyedMutexPool {
 }
 
 /**
+ * Tracks per-key monotonic intent versions so rapid double-taps (e.g., like -> unlike)
+ * never allow a superseded earlier network failure to roll back the newer optimistic state.
+ * Idle keys are pruned automatically on completion or account switch.
+ */
+internal class ActionIntentTracker {
+    private val lock = Any()
+    private val versions = HashMap<String, Long>()
+
+    fun nextVersion(key: String): Long = synchronized(lock) {
+        val next = (versions[key] ?: 0L) + 1L
+        versions[key] = next
+        next
+    }
+
+    fun isLatest(key: String, version: Long): Boolean = synchronized(lock) {
+        versions[key] == version
+    }
+
+    fun complete(key: String, version: Long) = synchronized(lock) {
+        if (versions[key] == version) {
+            versions.remove(key)
+        }
+    }
+
+    fun clear() = synchronized(lock) {
+        versions.clear()
+    }
+
+    internal fun trackedKeyCount(): Int = synchronized(lock) { versions.size }
+}
+
+/**
  * Centralized, app-scoped action runner for all X mutations (likes, reposts, bookmarks, polls,
  * follows, mutes, blocks, deletions, lists, and community memberships).
  *
  * Design guarantees:
  * 1. Runs on [AppContainer.scope] so navigating away, dismissing a bottom sheet, or removing a
  *    row from a `LazyColumn` (e.g. unbookmarking inside Bookmarks) NEVER cancels an in-flight API call.
- * 2. Serializes concurrent taps on the same target via [KeyedMutexPool] and prunes idle locks.
- * 3. Resolves [AppContainer.navigatorOrNull] lazily at feedback time so destroyed Activities are
+ * 2. Serializes concurrent taps on the same target via [KeyedMutexPool] and tracks intent versions
+ *    via [ActionIntentTracker] so superseded failures never corrupt newer optimistic state.
+ * 3. Guards every async completion/rollback with a monotonic [userGeneration] counter so switching
+ *    accounts mid-flight never mutates the newly active account's state or shows stale snackbars.
+ * 4. Resolves [AppContainer.navigatorOrNull] lazily at feedback time so destroyed Activities are
  *    never retained across long-running network calls or configuration changes.
- * 4. Synchronizes optimistic state, in-memory feeds (`bookmarks`), [ScreenStateStore], and
+ * 5. Synchronizes optimistic state, in-memory feeds (`bookmarks`), [ScreenStateStore], and
  *    [ContentFiltersStore], rolling back cleanly whenever a mutation fails.
  */
 class XActionCoordinator(private val app: AppContainer) : UserScoped {
     private val lockPool = KeyedMutexPool()
+    private val intentTracker = ActionIntentTracker()
+    private val userGeneration = AtomicLong(0L)
 
     private fun liveNav(): AppNavigator? = app.navigatorOrNull
 
+    private fun isSameGeneration(gen: Long): Boolean = userGeneration.get() == gen
+
+    private fun requireSignedIn(actionPhrase: String): Boolean {
+        if (app.session.isSignedIn) return true
+        liveNav()?.showSnackbar("Sign in to $actionPhrase")
+        return false
+    }
+
     override fun onUserChanged(username: String) {
+        userGeneration.incrementAndGet()
+        intentTracker.clear()
         lockPool.clearIdle()
     }
 
@@ -69,20 +118,30 @@ class XActionCoordinator(private val app: AppContainer) : UserScoped {
         @Suppress("UNUSED_PARAMETER") nav: AppNavigator? = null,
         targetLabel: String = "post",
     ) {
+        if (tweet.id.isBlank()) return
+        if (!requireSignedIn("like posts")) return
         val current = app.tweetOverrides.apply(tweet)
         val target = !current.viewerState.isLiked
+        val key = "like:${tweet.id}"
+        val gen = userGeneration.get()
+        val version = intentTracker.nextVersion(key)
         app.tweetOverrides.setLiked(tweet, target)
         app.forYou.learner.like(tweet, target)
         app.scope.launch {
-            lockPool.withKeyLock("like:${tweet.id}") {
+            lockPool.withKeyLock(key) {
                 try {
+                    if (!isSameGeneration(gen)) return@withKeyLock
                     app.repository.setLike(tweet.id, target).getOrThrow()
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Throwable) {
-                    app.tweetOverrides.setLiked(tweet, !target)
-                    app.forYou.learner.like(tweet, !target)
-                    liveNav()?.showActionError(if (target) "like $targetLabel" else "unlike $targetLabel", e)
+                    if (isSameGeneration(gen) && intentTracker.isLatest(key, version)) {
+                        app.tweetOverrides.setLiked(tweet, !target)
+                        app.forYou.learner.like(tweet, !target)
+                        liveNav()?.showActionError(if (target) "like $targetLabel" else "unlike $targetLabel", e)
+                    }
+                } finally {
+                    intentTracker.complete(key, version)
                 }
             }
         }
@@ -93,20 +152,30 @@ class XActionCoordinator(private val app: AppContainer) : UserScoped {
         @Suppress("UNUSED_PARAMETER") nav: AppNavigator? = null,
         targetLabel: String = "post",
     ) {
+        if (tweet.id.isBlank()) return
+        if (!requireSignedIn("repost")) return
         val current = app.tweetOverrides.apply(tweet)
         val target = !current.viewerState.isReposted
+        val key = "repost:${tweet.id}"
+        val gen = userGeneration.get()
+        val version = intentTracker.nextVersion(key)
         app.tweetOverrides.setReposted(tweet, target)
         app.forYou.learner.repost(tweet, target)
         app.scope.launch {
-            lockPool.withKeyLock("repost:${tweet.id}") {
+            lockPool.withKeyLock(key) {
                 try {
+                    if (!isSameGeneration(gen)) return@withKeyLock
                     app.repository.setRepost(tweet.id, target).getOrThrow()
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Throwable) {
-                    app.tweetOverrides.setReposted(tweet, !target)
-                    app.forYou.learner.repost(tweet, !target)
-                    liveNav()?.showActionError(if (target) "repost $targetLabel" else "undo repost", e)
+                    if (isSameGeneration(gen) && intentTracker.isLatest(key, version)) {
+                        app.tweetOverrides.setReposted(tweet, !target)
+                        app.forYou.learner.repost(tweet, !target)
+                        liveNav()?.showActionError(if (target) "repost $targetLabel" else "undo repost", e)
+                    }
+                } finally {
+                    intentTracker.complete(key, version)
                 }
             }
         }
@@ -117,6 +186,8 @@ class XActionCoordinator(private val app: AppContainer) : UserScoped {
         nav: AppNavigator? = null,
         showSnackbar: Boolean = true,
     ) {
+        if (tweet.id.isBlank()) return
+        if (!requireSignedIn("bookmark posts")) return
         val current = app.tweetOverrides.apply(tweet)
         val target = !current.viewerState.isBookmarked
         setBookmark(
@@ -135,6 +206,11 @@ class XActionCoordinator(private val app: AppContainer) : UserScoped {
         restoreIndex: Int? = null,
         onRemovedFromBookmarks: ((Tweet, Int) -> Unit)? = null,
     ) {
+        if (tweet.id.isBlank()) return
+        if (!requireSignedIn("bookmark posts")) return
+        val key = "bookmark:${tweet.id}"
+        val gen = userGeneration.get()
+        val version = intentTracker.nextVersion(key)
         app.tweetOverrides.setBookmarked(tweet, target)
         app.forYou.learner.bookmark(tweet, target)
 
@@ -161,10 +237,11 @@ class XActionCoordinator(private val app: AppContainer) : UserScoped {
         }
 
         app.scope.launch {
-            lockPool.withKeyLock("bookmark:${tweet.id}") {
+            lockPool.withKeyLock(key) {
                 try {
+                    if (!isSameGeneration(gen)) return@withKeyLock
                     app.repository.setBookmark(tweet.id, target).getOrThrow()
-                    if (showSnackbar) {
+                    if (showSnackbar && isSameGeneration(gen) && intentTracker.isLatest(key, version)) {
                         if (target) {
                             liveNav()?.showSnackbar("Bookmarked")
                         } else {
@@ -172,12 +249,14 @@ class XActionCoordinator(private val app: AppContainer) : UserScoped {
                                 message = "Removed from Bookmarks",
                                 actionLabel = "Undo",
                                 onAction = {
-                                    setBookmark(
-                                        tweet = removedFromBookmarks?.first ?: tweet,
-                                        target = true,
-                                        showSnackbar = false,
-                                        restoreIndex = removedFromBookmarks?.second,
-                                    )
+                                    if (isSameGeneration(gen)) {
+                                        setBookmark(
+                                            tweet = removedFromBookmarks?.first ?: tweet,
+                                            target = true,
+                                            showSnackbar = false,
+                                            restoreIndex = removedFromBookmarks?.second,
+                                        )
+                                    }
                                 },
                             )
                         }
@@ -185,14 +264,18 @@ class XActionCoordinator(private val app: AppContainer) : UserScoped {
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Throwable) {
-                    app.tweetOverrides.setBookmarked(tweet, !target)
-                    app.forYou.learner.bookmark(tweet, !target)
-                    if (target && insertedIntoBookmarks) {
-                        bookmarksController?.removeTweet(tweet.id)
-                    } else if (!target && removedFromBookmarks != null) {
-                        bookmarksController?.restoreTweet(removedFromBookmarks.first, removedFromBookmarks.second)
+                    if (isSameGeneration(gen) && intentTracker.isLatest(key, version)) {
+                        app.tweetOverrides.setBookmarked(tweet, !target)
+                        app.forYou.learner.bookmark(tweet, !target)
+                        if (target && insertedIntoBookmarks) {
+                            bookmarksController?.removeTweet(tweet.id)
+                        } else if (!target && removedFromBookmarks != null) {
+                            bookmarksController?.restoreTweet(removedFromBookmarks.first, removedFromBookmarks.second)
+                        }
+                        liveNav()?.showActionError(if (target) "bookmark post" else "remove bookmark", e)
                     }
-                    liveNav()?.showActionError(if (target) "bookmark post" else "remove bookmark", e)
+                } finally {
+                    intentTracker.complete(key, version)
                 }
             }
         }
@@ -204,16 +287,23 @@ class XActionCoordinator(private val app: AppContainer) : UserScoped {
         choiceIndex: Int,
         @Suppress("UNUSED_PARAMETER") nav: AppNavigator? = null,
     ) {
+        if (tweetId.isBlank() || choiceIndex !in poll.choices.indices) return
+        if (!requireSignedIn("vote in polls")) return
+        val gen = userGeneration.get()
         app.scope.launch {
             lockPool.withKeyLock("poll:$tweetId") {
                 try {
+                    if (!isSameGeneration(gen)) return@withKeyLock
                     val updated = app.repository.votePoll(tweetId, poll, choiceIndex).getOrThrow()
+                    if (!isSameGeneration(gen)) return@withKeyLock
                     app.tweetOverrides.setPoll(tweetId, updated)
                     liveNav()?.showSnackbar("Vote recorded")
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Throwable) {
-                    liveNav()?.showActionError("vote in poll", e)
+                    if (isSameGeneration(gen)) {
+                        liveNav()?.showActionError("vote in poll", e)
+                    }
                 }
             }
         }
@@ -224,10 +314,15 @@ class XActionCoordinator(private val app: AppContainer) : UserScoped {
         @Suppress("UNUSED_PARAMETER") nav: AppNavigator? = null,
         onDeleted: (() -> Unit)? = null,
     ) {
+        if (tweet.id.isBlank()) return
+        if (!requireSignedIn("delete posts")) return
+        val gen = userGeneration.get()
         app.scope.launch {
             lockPool.withKeyLock("delete:${tweet.id}") {
                 try {
+                    if (!isSameGeneration(gen)) return@withKeyLock
                     app.repository.deleteTweet(tweet.id).getOrThrow()
+                    if (!isSameGeneration(gen)) return@withKeyLock
                     app.tweetOverrides.markDeleted(tweet.id)
                     app.feed.existingController("bookmarks")?.removeTweet(tweet.id)
                     app.screenState.invalidateThread(tweet.id)
@@ -236,7 +331,9 @@ class XActionCoordinator(private val app: AppContainer) : UserScoped {
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Throwable) {
-                    liveNav()?.showActionError("delete post", e)
+                    if (isSameGeneration(gen)) {
+                        liveNav()?.showActionError("delete post", e)
+                    }
                 }
             }
         }
@@ -250,23 +347,32 @@ class XActionCoordinator(private val app: AppContainer) : UserScoped {
         @Suppress("UNUSED_PARAMETER") nav: AppNavigator? = null,
     ) {
         val cleanHandle = handle.trim().removePrefix("@")
+        if (userId.isBlank() && cleanHandle.isBlank()) return
+        if (!requireSignedIn("follow accounts")) return
+        val key = "follow:${userId.ifBlank { cleanHandle.lowercase(Locale.US) }}"
+        val gen = userGeneration.get()
+        val version = intentTracker.nextVersion(key)
         onStateChange(follow)
         if (cleanHandle.isNotBlank()) {
             app.screenState.updateProfileFollowing(cleanHandle, follow)
         }
-        val key = "follow:${userId.ifBlank { cleanHandle.lowercase() }}"
         app.scope.launch {
             lockPool.withKeyLock(key) {
                 try {
+                    if (!isSameGeneration(gen)) return@withKeyLock
                     app.repository.setFollow(userId, follow, cleanHandle).getOrThrow()
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Throwable) {
-                    onStateChange(!follow)
-                    if (cleanHandle.isNotBlank()) {
-                        app.screenState.updateProfileFollowing(cleanHandle, !follow)
+                    if (isSameGeneration(gen) && intentTracker.isLatest(key, version)) {
+                        onStateChange(!follow)
+                        if (cleanHandle.isNotBlank()) {
+                            app.screenState.updateProfileFollowing(cleanHandle, !follow)
+                        }
+                        liveNav()?.showActionError(if (follow) "follow @$cleanHandle" else "unfollow @$cleanHandle", e)
                     }
-                    liveNav()?.showActionError(if (follow) "follow @$cleanHandle" else "unfollow @$cleanHandle", e)
+                } finally {
+                    intentTracker.complete(key, version)
                 }
             }
         }
@@ -279,28 +385,38 @@ class XActionCoordinator(private val app: AppContainer) : UserScoped {
         @Suppress("UNUSED_PARAMETER") nav: AppNavigator? = null,
     ) {
         val cleanHandle = handle.trim().removePrefix("@")
-        val normalized = cleanHandle.lowercase()
+        val normalized = cleanHandle.lowercase(Locale.US)
+        if (userId.isBlank() && normalized.isBlank()) return
         val wasMutedLocally = normalized.isNotBlank() && normalized in app.contentFilters.value.mutedHandles
+        val key = "mute:${userId.ifBlank { normalized }}"
+        val gen = userGeneration.get()
+        val version = intentTracker.nextVersion(key)
         if (normalized.isNotBlank()) {
             if (mute) app.contentFilters.muteAccount(cleanHandle)
             else app.contentFilters.unmuteAccount(normalized)
         }
-        val key = "mute:${userId.ifBlank { normalized }}"
         app.scope.launch {
             lockPool.withKeyLock(key) {
                 try {
+                    if (!isSameGeneration(gen)) return@withKeyLock
                     if (app.session.isSignedIn && (userId.isNotBlank() || cleanHandle.isNotBlank())) {
                         app.repository.setMuteUser(userId, cleanHandle, mute).getOrThrow()
                     }
-                    liveNav()?.showSnackbar(if (mute) "Muted @$cleanHandle" else "Unmuted @$cleanHandle")
+                    if (isSameGeneration(gen) && intentTracker.isLatest(key, version)) {
+                        liveNav()?.showSnackbar(if (mute) "Muted @$cleanHandle" else "Unmuted @$cleanHandle")
+                    }
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Throwable) {
-                    if (normalized.isNotBlank()) {
-                        if (wasMutedLocally) app.contentFilters.muteAccount(cleanHandle)
-                        else app.contentFilters.unmuteAccount(normalized)
+                    if (isSameGeneration(gen) && intentTracker.isLatest(key, version)) {
+                        if (normalized.isNotBlank()) {
+                            if (wasMutedLocally) app.contentFilters.muteAccount(cleanHandle)
+                            else app.contentFilters.unmuteAccount(normalized)
+                        }
+                        liveNav()?.showActionError(if (mute) "mute @$cleanHandle" else "unmute @$cleanHandle", e)
                     }
-                    liveNav()?.showActionError(if (mute) "mute @$cleanHandle" else "unmute @$cleanHandle", e)
+                } finally {
+                    intentTracker.complete(key, version)
                 }
             }
         }
@@ -313,28 +429,38 @@ class XActionCoordinator(private val app: AppContainer) : UserScoped {
         @Suppress("UNUSED_PARAMETER") nav: AppNavigator? = null,
     ) {
         val cleanHandle = handle.trim().removePrefix("@")
-        val normalized = cleanHandle.lowercase()
+        val normalized = cleanHandle.lowercase(Locale.US)
+        if (userId.isBlank() && normalized.isBlank()) return
         val wasBlockedLocally = normalized.isNotBlank() && normalized in app.contentFilters.value.blockedHandles
+        val key = "block:${userId.ifBlank { normalized }}"
+        val gen = userGeneration.get()
+        val version = intentTracker.nextVersion(key)
         if (normalized.isNotBlank()) {
             if (block) app.contentFilters.add("blocked", cleanHandle)
             else app.contentFilters.remove("blocked", normalized)
         }
-        val key = "block:${userId.ifBlank { normalized }}"
         app.scope.launch {
             lockPool.withKeyLock(key) {
                 try {
+                    if (!isSameGeneration(gen)) return@withKeyLock
                     if (app.session.isSignedIn && (userId.isNotBlank() || cleanHandle.isNotBlank())) {
                         app.repository.setBlockUser(userId, cleanHandle, block).getOrThrow()
                     }
-                    liveNav()?.showSnackbar(if (block) "Blocked @$cleanHandle" else "Unblocked @$cleanHandle")
+                    if (isSameGeneration(gen) && intentTracker.isLatest(key, version)) {
+                        liveNav()?.showSnackbar(if (block) "Blocked @$cleanHandle" else "Unblocked @$cleanHandle")
+                    }
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Throwable) {
-                    if (normalized.isNotBlank()) {
-                        if (wasBlockedLocally) app.contentFilters.add("blocked", cleanHandle)
-                        else app.contentFilters.remove("blocked", normalized)
+                    if (isSameGeneration(gen) && intentTracker.isLatest(key, version)) {
+                        if (normalized.isNotBlank()) {
+                            if (wasBlockedLocally) app.contentFilters.add("blocked", cleanHandle)
+                            else app.contentFilters.remove("blocked", normalized)
+                        }
+                        liveNav()?.showActionError(if (block) "block @$cleanHandle" else "unblock @$cleanHandle", e)
                     }
-                    liveNav()?.showActionError(if (block) "block @$cleanHandle" else "unblock @$cleanHandle", e)
+                } finally {
+                    intentTracker.complete(key, version)
                 }
             }
         }
@@ -347,17 +473,29 @@ class XActionCoordinator(private val app: AppContainer) : UserScoped {
         previousJoined: Boolean = !join,
         @Suppress("UNUSED_PARAMETER") nav: AppNavigator? = null,
     ) {
+        if (communityId.isBlank()) return
+        if (!requireSignedIn("manage communities")) return
+        val key = "community:$communityId"
+        val gen = userGeneration.get()
+        val version = intentTracker.nextVersion(key)
         app.screenState.putCommunityMembership(communityId, join)
         app.scope.launch {
-            lockPool.withKeyLock("community:$communityId") {
+            lockPool.withKeyLock(key) {
                 try {
+                    if (!isSameGeneration(gen)) return@withKeyLock
                     app.repository.setCommunityMembership(communityId, join).getOrThrow()
-                    liveNav()?.showSnackbar(if (join) "Joined $communityName" else "Left $communityName")
+                    if (isSameGeneration(gen) && intentTracker.isLatest(key, version)) {
+                        liveNav()?.showSnackbar(if (join) "Joined $communityName" else "Left $communityName")
+                    }
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Throwable) {
-                    app.screenState.putCommunityMembership(communityId, previousJoined)
-                    liveNav()?.showActionError(if (join) "join community" else "leave community", e)
+                    if (isSameGeneration(gen) && intentTracker.isLatest(key, version)) {
+                        app.screenState.putCommunityMembership(communityId, previousJoined)
+                        liveNav()?.showActionError(if (join) "join community" else "leave community", e)
+                    }
+                } finally {
+                    intentTracker.complete(key, version)
                 }
             }
         }
@@ -372,11 +510,22 @@ class XActionCoordinator(private val app: AppContainer) : UserScoped {
         @Suppress("UNUSED_PARAMETER") nav: AppNavigator? = null,
         onFinished: ((Boolean) -> Unit)? = null,
     ) {
+        if (listId.isBlank() || userId.isBlank()) {
+            onFinished?.invoke(false)
+            return
+        }
+        if (!requireSignedIn("manage lists")) {
+            onFinished?.invoke(false)
+            return
+        }
         val cleanHandle = handle.trim().removePrefix("@")
+        val gen = userGeneration.get()
         app.scope.launch {
             lockPool.withKeyLock("list_member:$listId:$userId") {
                 try {
+                    if (!isSameGeneration(gen)) return@withKeyLock
                     app.repository.setListMember(listId, userId, add).getOrThrow()
+                    if (!isSameGeneration(gen)) return@withKeyLock
                     app.screenState.setListMembership(userId, listId, add)
                     app.screenState.invalidateLists()
                     liveNav()?.showSnackbar(
@@ -386,8 +535,10 @@ class XActionCoordinator(private val app: AppContainer) : UserScoped {
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Throwable) {
-                    liveNav()?.showActionError(if (add) "add to list" else "remove from list", e)
-                    onFinished?.invoke(false)
+                    if (isSameGeneration(gen)) {
+                        liveNav()?.showActionError(if (add) "add to list" else "remove from list", e)
+                        onFinished?.invoke(false)
+                    }
                 }
             }
         }
@@ -400,17 +551,25 @@ class XActionCoordinator(private val app: AppContainer) : UserScoped {
         @Suppress("UNUSED_PARAMETER") nav: AppNavigator? = null,
         onSuccess: (() -> Unit)? = null,
     ) {
+        val trimmedName = name.trim()
+        if (trimmedName.isEmpty()) return
+        if (!requireSignedIn("create lists")) return
+        val gen = userGeneration.get()
         app.scope.launch {
             lockPool.withKeyLock("list_create") {
                 try {
-                    app.repository.createList(name, description, isPrivate).getOrThrow()
+                    if (!isSameGeneration(gen)) return@withKeyLock
+                    app.repository.createList(trimmedName, description, isPrivate).getOrThrow()
+                    if (!isSameGeneration(gen)) return@withKeyLock
                     app.screenState.invalidateLists()
-                    liveNav()?.showSnackbar("Created list \"$name\"")
+                    liveNav()?.showSnackbar("Created list \"$trimmedName\"")
                     onSuccess?.invoke()
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Throwable) {
-                    liveNav()?.showActionError("create list", e)
+                    if (isSameGeneration(gen)) {
+                        liveNav()?.showActionError("create list", e)
+                    }
                 }
             }
         }
@@ -422,17 +581,24 @@ class XActionCoordinator(private val app: AppContainer) : UserScoped {
         @Suppress("UNUSED_PARAMETER") nav: AppNavigator? = null,
         onSuccess: (() -> Unit)? = null,
     ) {
+        if (listId.isBlank()) return
+        if (!requireSignedIn("delete lists")) return
+        val gen = userGeneration.get()
         app.scope.launch {
             lockPool.withKeyLock("list_delete:$listId") {
                 try {
+                    if (!isSameGeneration(gen)) return@withKeyLock
                     app.repository.deleteList(listId).getOrThrow()
+                    if (!isSameGeneration(gen)) return@withKeyLock
                     app.screenState.invalidateLists()
                     liveNav()?.showSnackbar("Deleted $listName")
                     onSuccess?.invoke()
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Throwable) {
-                    liveNav()?.showActionError("delete list", e)
+                    if (isSameGeneration(gen)) {
+                        liveNav()?.showActionError("delete list", e)
+                    }
                 }
             }
         }
