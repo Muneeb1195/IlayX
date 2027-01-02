@@ -19,19 +19,21 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
-import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Colorize
 import androidx.compose.material.icons.rounded.Contrast
 import androidx.compose.material.icons.rounded.DarkMode
+import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.Wallpaper
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -62,6 +64,10 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.unit.Dp
@@ -77,8 +83,10 @@ import com.bennybar.luli_for_reddit.settings.ThemeMode
 import com.bennybar.luli_for_reddit.settings.colorChoice
 import com.bennybar.luli_for_reddit.ui.theme.AppTheme
 import com.bennybar.luli_for_reddit.ui.theme.isAppInDarkTheme
+import com.bennybar.luli_for_reddit.ui.theme.safeOpaqueArgbInt
 import com.bennybar.luli_for_reddit.ui.theme.wallpaperSeed
 import kotlinx.coroutines.launch
+import java.util.Locale
 
 /** The accent presets: Bloom lavender (the default) first. */
 internal val ACCENT_SWATCHES = listOf(
@@ -93,6 +101,29 @@ internal val ACCENT_SWATCHES = listOf(
     0xFFD81B60L, // pink
 )
 
+private val ACCENT_SWATCH_LABELS = mapOf(
+    0xFF6750A4L to "Lavender",
+    0xFFEA4335L to "Red",
+    0xFFFF7043L to "Orange",
+    0xFFFFB300L to "Amber",
+    0xFF34A853L to "Green",
+    0xFF00897BL to "Teal",
+    0xFF1E88E5L to "Blue",
+    0xFF8E24AAL to "Purple",
+    0xFFD81B60L to "Pink",
+)
+
+internal fun formatHexColor(argb: Long): String = "#%06X".format(Locale.US, argb and 0xFFFFFF)
+
+internal fun swatchContrastTint(color: Color): Color =
+    if (color.luminance() > 0.5f) Color.Black else Color.White
+
+internal fun isHexFieldError(text: String): Boolean {
+    val trimmed = text.trim()
+    val body = trimmed.removePrefix("#")
+    return body.length >= 6 && parseHex(trimmed) == null
+}
+
 /** Settings → Theme & colours (#114): light or dark, the accent, the palette style, with a live preview. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -102,15 +133,25 @@ fun ThemeColorsScreen() {
         topBar = {
             TopAppBar(
                 title = { Text("Theme & colours") },
-                navigationIcon = { IconButton(onClick = { nav.pop() }) { Icon(Icons.AutoMirrored.Rounded.ArrowBack, "Back") } },
+                navigationIcon = {
+                    IconButton(
+                        onClick = { nav.pop() },
+                        modifier = Modifier.testTag("theme_colors_back_button"),
+                    ) { Icon(Icons.AutoMirrored.Rounded.ArrowBack, "Back") }
+                },
             )
         },
     ) { padding ->
         LazyColumn(
             Modifier.fillMaxSize(),
+            horizontalAlignment = Alignment.CenterHorizontally,
             contentPadding = PaddingValues(top = padding.calculateTopPadding(), bottom = padding.calculateBottomPadding() + 24.dp),
         ) {
-            item("content") { ThemeColorsContent() }
+            item("content") {
+                Box(Modifier.fillMaxWidth().widthIn(max = 720.dp)) {
+                    ThemeColorsContent()
+                }
+            }
         }
     }
 }
@@ -122,7 +163,7 @@ fun ThemeColorsScreen() {
 @Composable
 fun ThemeColorsContent(showPreview: Boolean = true) {
     val editingDark = remember { mutableStateOf<Boolean?>(null) }
-    Column {
+    Column(Modifier.fillMaxWidth()) {
         if (showPreview) Box(Modifier.padding(horizontal = 16.dp)) { ThemePreview() }
         ThemeModeControls()
         ThemeAccentControls(editingDark)
@@ -143,6 +184,7 @@ fun ThemeModeControls() {
                     selected = s.themeMode == mode,
                     onClick = { ctrl.setThemeMode(mode) },
                     shape = SegmentedButtonDefaults.itemShape(i, modes.size),
+                    modifier = Modifier.testTag("theme_mode_${mode.name.lowercase(Locale.US)}"),
                 ) { Text(label) }
             }
         }
@@ -247,22 +289,53 @@ fun ThemeAccentSwatches(editingDark: MutableState<Boolean?>, modifier: Modifier 
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             for (c in ACCENT_SWATCHES) {
-                SchemeSwatch(c, t.swatchDark, choice.paletteStyle, selected = choice.seedColor == c) { t.setSeed(c) }
+                val label = ACCENT_SWATCH_LABELS[c] ?: formatHexColor(c)
+                SchemeSwatch(
+                    seed = c,
+                    dark = t.swatchDark,
+                    style = choice.paletteStyle,
+                    selected = choice.seedColor == c,
+                    label = "$label accent colour",
+                    testTag = "theme_swatch_${label.lowercase(Locale.US)}",
+                ) { t.setSeed(c) }
             }
             // Any colour (#84): the last one picked, or a colour wheel until there is one.
             val custom = s.customSeedColor ?: choice.seedColor.takeIf { it !in ACCENT_SWATCHES }
             val customSelected = choice.seedColor !in ACCENT_SWATCHES
             val pick: () -> Unit = { scope.launch { pickCustomColor(custom ?: choice.seedColor)?.let(t.setCustom) } }
             if (custom != null) {
+                val customScheme = remember(custom, t.swatchDark, choice.paletteStyle) {
+                    AppTheme.fromSeed(Color(safeOpaqueArgbInt(custom)), t.swatchDark, choice.paletteStyle)
+                }
                 Box(contentAlignment = Alignment.Center) {
-                    SchemeSwatch(custom, t.swatchDark, choice.paletteStyle, selected = customSelected, onClick = pick)
-                    if (!customSelected) Icon(Icons.Rounded.Colorize, "Custom colour", tint = Color.White)
+                    SchemeSwatch(
+                        seed = custom,
+                        dark = t.swatchDark,
+                        style = choice.paletteStyle,
+                        selected = customSelected,
+                        label = "Custom colour ${formatHexColor(custom)}",
+                        testTag = "theme_swatch_custom",
+                        onClick = pick,
+                    )
+                    if (!customSelected) {
+                        Icon(
+                            Icons.Rounded.Colorize,
+                            contentDescription = null,
+                            tint = swatchContrastTint(customScheme.primary),
+                        )
+                    }
                 }
             } else {
                 Box(
-                    Modifier.size(56.dp).clip(CircleShape).background(cs.surfaceContainerHighest).clickable(onClick = pick),
+                    Modifier
+                        .size(56.dp)
+                        .clip(CircleShape)
+                        .background(cs.surfaceContainerHighest)
+                        .semantics { contentDescription = "Pick custom colour" }
+                        .testTag("theme_swatch_custom")
+                        .clickable(role = Role.Button, onClick = pick),
                     contentAlignment = Alignment.Center,
-                ) { Icon(Icons.Rounded.Colorize, "Custom colour") }
+                ) { Icon(Icons.Rounded.Colorize, contentDescription = null, tint = cs.onSurface) }
             }
         }
         HexField(choice.seedColor) { t.setCustom(it) }
@@ -283,7 +356,14 @@ fun ThemePaletteRow(editingDark: MutableState<Boolean?>) {
         LazyRow(horizontalArrangement = Arrangement.spacedBy(14.dp), contentPadding = PaddingValues(bottom = 8.dp)) {
             items(PaletteStyle.entries) { style ->
                 Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.width(72.dp)) {
-                    SchemeSwatch(t.seed, t.swatchDark, style, selected = t.choice.paletteStyle == style) { t.setStyle(style) }
+                    SchemeSwatch(
+                        seed = t.seed,
+                        dark = t.swatchDark,
+                        style = style,
+                        selected = t.choice.paletteStyle == style,
+                        label = "${style.label} palette style",
+                        testTag = "theme_palette_${style.name.lowercase(Locale.US)}",
+                    ) { t.setStyle(style) }
                     Spacer(Modifier.height(6.dp))
                     Text(style.label, style = MaterialTheme.typography.labelMedium, maxLines = 1)
                 }
@@ -307,8 +387,17 @@ private fun Heading(text: String) {
  * primary, the bottom halves its secondary and tertiary. Ringed when it's the one in use.
  */
 @Composable
-private fun SchemeSwatch(seed: Long, dark: Boolean, style: PaletteStyle, selected: Boolean, size: Dp = 56.dp, onClick: () -> Unit) {
-    val scheme = remember(seed, dark, style) { AppTheme.fromSeed(Color(seed.toInt()), dark, style) }
+private fun SchemeSwatch(
+    seed: Long,
+    dark: Boolean,
+    style: PaletteStyle,
+    selected: Boolean,
+    label: String,
+    testTag: String,
+    size: Dp = 56.dp,
+    onClick: () -> Unit,
+) {
+    val scheme = remember(seed, dark, style) { AppTheme.fromSeed(Color(safeOpaqueArgbInt(seed)), dark, style) }
     val ring = MaterialTheme.colorScheme.onSurface
     Box(
         Modifier
@@ -316,7 +405,9 @@ private fun SchemeSwatch(seed: Long, dark: Boolean, style: PaletteStyle, selecte
             .border(BorderStroke(if (selected) 3.dp else 0.dp, if (selected) ring else Color.Transparent), CircleShape)
             .padding(if (selected) 5.dp else 0.dp)
             .clip(CircleShape) // a round ripple (#422)
-            .clickable(onClick = onClick),
+            .semantics { contentDescription = label }
+            .testTag(testTag)
+            .selectable(selected = selected, role = Role.RadioButton, onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
         Canvas(Modifier.fillMaxSize()) {
@@ -326,17 +417,17 @@ private fun SchemeSwatch(seed: Long, dark: Boolean, style: PaletteStyle, selecte
             drawArc(scheme.secondary, 90f, 90f, true, Offset.Zero, Size(r * 2, r * 2))
             drawArc(scheme.tertiary, 0f, 90f, true, Offset.Zero, Size(r * 2, r * 2))
         }
-        if (selected) Icon(Icons.Rounded.Check, null, tint = if (scheme.primary.luminance() > 0.5f) Color.Black else Color.White)
+        if (selected) Icon(Icons.Rounded.Check, null, tint = swatchContrastTint(scheme.primary))
     }
 }
 
 /** Type a colour as #RRGGBB (#114); a full, valid one is applied at once. */
 @Composable
 private fun HexField(seed: Long, onColor: (Long) -> Unit) {
-    fun hexOf(c: Long) = "#%06X".format(c and 0xFFFFFF)
-    var text by remember { mutableStateOf(hexOf(seed)) }
+    var text by remember { mutableStateOf(formatHexColor(seed)) }
     // Follow a swatch picked above, unless the field already says that colour.
-    LaunchedEffect(seed) { if (parseHex(text) != seed) text = hexOf(seed) }
+    LaunchedEffect(seed) { if (parseHex(text) != seed) text = formatHexColor(seed) }
+    val invalid = isHexFieldError(text)
     OutlinedTextField(
         value = text,
         onValueChange = { v ->
@@ -344,10 +435,18 @@ private fun HexField(seed: Long, onColor: (Long) -> Unit) {
             parseHex(text)?.let { if (it != seed) onColor(it) }
         },
         label = { Text("Hex colour") },
+        supportingText = if (invalid) {
+            { Text("Enter a 6-digit hex code (e.g. #6750A4)") }
+        } else {
+            null
+        },
         singleLine = true,
-        isError = text.length == 7 && parseHex(text) == null,
+        isError = invalid,
         keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Characters),
-        modifier = Modifier.fillMaxWidth().padding(top = 14.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(top = 14.dp)
+            .testTag("theme_hex_field"),
         shape = RoundedCornerShape(18.dp),
     )
 }
@@ -359,7 +458,7 @@ internal fun parseHex(text: String): Long? {
     return 0xFF000000L or h.toLong(16)
 }
 
-/** A small post in the colours being picked, so a choice shows before it's made elsewhere. */
+/** A sample X post in the colours being picked, so a choice shows before it's applied elsewhere. */
 @Composable
 private fun ThemePreview() {
     val cs = MaterialTheme.colorScheme
@@ -371,39 +470,39 @@ private fun ThemePreview() {
             .padding(16.dp),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Box(Modifier.size(32.dp).background(cs.primaryContainer, CircleShape), contentAlignment = Alignment.Center) {
-                Text("r", color = cs.onPrimaryContainer, fontWeight = FontWeight.Bold)
+            Box(Modifier.size(34.dp).background(cs.primaryContainer, CircleShape), contentAlignment = Alignment.Center) {
+                Text("I", color = cs.onPrimaryContainer, fontWeight = FontWeight.Bold)
             }
             Spacer(Modifier.width(10.dp))
             Column {
-                Text("r/earthporn", style = MaterialTheme.typography.labelLarge)
-                Text("5h", style = MaterialTheme.typography.labelSmall, color = cs.onSurfaceVariant)
+                Text("Ilay", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
+                Text("@ilay_x · 2h", style = MaterialTheme.typography.labelSmall, color = cs.onSurfaceVariant)
             }
             Spacer(Modifier.weight(1f))
             Text(
-                "OC",
+                "Preview",
                 Modifier.background(cs.tertiaryContainer, RoundedCornerShape(8.dp)).padding(horizontal = 8.dp, vertical = 2.dp),
                 color = cs.onTertiaryContainer,
                 fontSize = 12.sp,
             )
         }
         Spacer(Modifier.height(10.dp))
-        Text("Morning fog over the lake, after a week of rain", style = MaterialTheme.typography.titleMedium)
+        Text("Morning fog rolling over the lake after a week of rain", style = MaterialTheme.typography.titleMedium)
         Spacer(Modifier.height(10.dp))
         Box(Modifier.fillMaxWidth().height(72.dp).background(cs.secondaryContainer, RoundedCornerShape(16.dp)))
         Spacer(Modifier.height(12.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
             Button(onClick = {}, contentPadding = PaddingValues(horizontal = 14.dp)) {
-                Icon(Icons.Rounded.ArrowUpward, null, Modifier.size(18.dp))
-                Spacer(Modifier.width(4.dp))
+                Icon(Icons.Rounded.Favorite, null, Modifier.size(18.dp))
+                Spacer(Modifier.width(6.dp))
                 Text("4.2k")
             }
-            FilledTonalButton(onClick = {}) { Text("Comments") }
+            FilledTonalButton(onClick = {}) { Text("Replies") }
         }
     }
 }
 
-/** "Follow system · Lavender · Tonal spot": the Settings row's summary. */
+/** "Follow system · #6750A4 · Expressive": the Settings row's summary. */
 internal fun themeSummary(s: Settings): String {
     val mode = when (s.themeMode) {
         ThemeMode.SYSTEM -> "Follow system"
@@ -411,7 +510,7 @@ internal fun themeSummary(s: Settings): String {
         ThemeMode.DARK -> "Dark"
     }
     fun colours(c: ColorChoice) =
-        "${if (c.useDynamicColor) "Wallpaper colours" else "#%06X".format(c.seedColor and 0xFFFFFF)} · ${c.paletteStyle.label}"
+        "${if (c.useDynamicColor) "Wallpaper colours" else formatHexColor(c.seedColor)} · ${c.paletteStyle.label}"
     val light = colours(s.colorChoice(false))
     // Dark mode's own colours (#356) after light mode's.
     return if (s.separateDarkColors) "$mode · $light · Dark: ${colours(s.colorChoice(true))}" else "$mode · $light"

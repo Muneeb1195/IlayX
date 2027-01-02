@@ -7,43 +7,14 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import androidx.browser.customtabs.CustomTabsIntent
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.navigationBarsPadding
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.size
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.OpenInNew
-import androidx.compose.material.icons.rounded.ContentCopy
-import androidx.compose.material.icons.rounded.OpenInBrowser
-import androidx.compose.material.icons.rounded.Share
-import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.Icon
-import androidx.compose.material3.ListItem
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.SnackbarResult
-import androidx.compose.material3.Text
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
-import androidx.compose.ui.Alignment
-import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Rect
-import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.navigation.NavHostController
@@ -61,9 +32,7 @@ import com.bennybar.luli_for_reddit.core.routeForXUrl
 import com.bennybar.luli_for_reddit.feature.media.GalleryImage
 import com.bennybar.luli_for_reddit.feature.media.openTweetVideo
 import com.bennybar.luli_for_reddit.feature.media.toGalleryImage
-import com.bennybar.luli_for_reddit.model.MediaAttachment
 import com.bennybar.luli_for_reddit.model.MediaType
-import com.bennybar.luli_for_reddit.model.SearchTab
 import com.bennybar.luli_for_reddit.model.Tweet
 import com.bennybar.luli_for_reddit.model.XArticle
 import com.bennybar.luli_for_reddit.ui.Overlays
@@ -71,6 +40,7 @@ import com.bennybar.luli_for_reddit.ui.friendlyError
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
+import java.util.Collections
 
 val LocalNavigator = staticCompositionLocalOf<AppNavigator> { error("No navigator") }
 
@@ -91,6 +61,7 @@ class AppNavigator(
     val snackbar = SnackbarHostState()
     var snackbarBottomPadding: Dp by mutableStateOf(0.dp)
     private var snackbarJob: Job? = null
+    private val resolvingLinks = Collections.synchronizedSet(HashSet<String>())
 
     fun push(route: Route) {
         viewers.clear()
@@ -223,13 +194,14 @@ class AppNavigator(
 
     fun openGallery(images: List<GalleryImage>, title: String? = null, initialIndex: Int = 0, source: String? = null) {
         if (images.isEmpty()) return
+        val safeIndex = initialIndex.coerceIn(0, images.lastIndex)
         viewers.open(
             MediaViewer.Gallery(
                 urls = images.map { it.url },
                 widths = images.map { it.width ?: 0 },
                 heights = images.map { it.height ?: 0 },
                 title = title,
-                initialIndex = initialIndex,
+                initialIndex = safeIndex,
                 source = source,
             ),
         )
@@ -283,7 +255,9 @@ class AppNavigator(
 
     // ── Links, sharing, copy & snackbars ─────────────────────────────────────────
 
-    fun openLink(href: String?) {
+    fun openLink(href: String?) = openLinkInternal(href, depth = 0)
+
+    private fun openLinkInternal(href: String?, depth: Int) {
         if (href.isNullOrBlank()) return
         var raw = href.trim()
         if (raw.startsWith("@")) {
@@ -301,13 +275,18 @@ class AppNavigator(
             return
         }
         val uri = runCatching { Uri.parse(cleaned) }.getOrNull() ?: return
-        if (isTcoLink(uri)) {
+        if (isTcoLink(uri) && depth < MAX_LINK_RESOLVE_DEPTH) {
+            if (!resolvingLinks.add(cleaned)) return
             scope.launch {
-                val resolved = resolveAndCleanUrl(cleaned)
-                if (resolved.isNotBlank() && resolved != cleaned && !isTcoLink(resolved)) {
-                    openLink(resolved)
-                } else {
-                    openInBrowser(Uri.parse(resolved.ifBlank { cleaned }))
+                try {
+                    val resolved = resolveAndCleanUrl(cleaned)
+                    if (resolved.isNotBlank() && resolved != cleaned && !isTcoLink(resolved)) {
+                        openLinkInternal(resolved, depth + 1)
+                    } else {
+                        openInBrowser(Uri.parse(resolved.ifBlank { cleaned }))
+                    }
+                } finally {
+                    resolvingLinks.remove(cleaned)
                 }
             }
             return
@@ -319,99 +298,20 @@ class AppNavigator(
         }
     }
 
-    @OptIn(ExperimentalMaterial3Api::class)
     fun showLinkActionsSheet(href: String) {
         val raw = href.trim().let { if (it.startsWith("/")) "${XConstants.BASE_URL}$it" else it }
         val initialClean = LinkUtils.cleanUrl(raw)
-        if (initialClean.isBlank()) return
+        if (initialClean.isBlank() || !XDeepLinks.isSafeExternalUrl(initialClean)) {
+            showSnackbar("Unsupported or unsafe link.")
+            return
+        }
         scope.launch {
             Overlays.show<Unit> { done ->
-                var resolvedUrl by remember(initialClean) { mutableStateOf(initialClean) }
-                var resolving by remember(initialClean) { mutableStateOf(isTcoLink(initialClean)) }
-                LaunchedEffect(initialClean) {
-                    if (isTcoLink(initialClean)) {
-                        resolving = true
-                        val unwrapped = resolveAndCleanUrl(initialClean)
-                        if (unwrapped.isNotBlank()) resolvedUrl = unwrapped
-                        resolving = false
-                    }
-                }
-                ModalBottomSheet(onDismissRequest = { done(null) }) {
-                    Column(Modifier.fillMaxWidth().navigationBarsPadding().padding(bottom = 12.dp)) {
-                        val host = LinkUtils.extractHost(resolvedUrl)
-                        if (host.isNotBlank()) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 20.dp, vertical = 2.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            ) {
-                                Text(
-                                    text = host,
-                                    style = MaterialTheme.typography.titleSmall,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = MaterialTheme.colorScheme.onSurface,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                                if (resolving) {
-                                    CircularProgressIndicator(Modifier.size(14.dp), strokeWidth = 2.dp)
-                                }
-                            }
-                        }
-                        Text(
-                            resolvedUrl,
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.padding(horizontal = 20.dp, vertical = 6.dp),
-                        )
-                        ListItem(
-                            headlineContent = { Text("Open in app") },
-                            leadingContent = { Icon(Icons.Rounded.OpenInBrowser, null) },
-                            modifier = Modifier
-                                .clickable {
-                                    done(null)
-                                    val target = resolvedUrl
-                                    val uri = runCatching { Uri.parse(target) }.getOrNull()
-                                    val route = uri?.let { routeForXUrl(it) }
-                                    if (route != null) push(route) else openInAppBrowser(target)
-                                }
-                                .testTag("link_action_open_in_app"),
-                        )
-                        ListItem(
-                            headlineContent = { Text("Open in external browser") },
-                            leadingContent = { Icon(Icons.AutoMirrored.Rounded.OpenInNew, null) },
-                            modifier = Modifier
-                                .clickable {
-                                    done(null)
-                                    openExternal(resolvedUrl)
-                                }
-                                .testTag("link_action_open_external"),
-                        )
-                        ListItem(
-                            headlineContent = { Text("Copy link") },
-                            leadingContent = { Icon(Icons.Rounded.ContentCopy, null) },
-                            modifier = Modifier
-                                .clickable {
-                                    done(null)
-                                    copyToClipboard(resolvedUrl, "Link copied")
-                                }
-                                .testTag("link_action_copy"),
-                        )
-                        ListItem(
-                            headlineContent = { Text("Share link") },
-                            leadingContent = { Icon(Icons.Rounded.Share, null) },
-                            modifier = Modifier
-                                .clickable {
-                                    done(null)
-                                    share(resolvedUrl)
-                                }
-                                .testTag("link_action_share"),
-                        )
-                        Spacer(Modifier.height(8.dp))
-                    }
-                }
+                LinkActionsBottomSheet(
+                    initialCleanUrl = initialClean,
+                    navigator = this@AppNavigator,
+                    onDismiss = { done(null) },
+                )
             }
         }
     }
@@ -430,22 +330,7 @@ class AppNavigator(
             return
         }
         val safeUri = uri ?: return
-        val scheme = safeUri.scheme?.lowercase()
-        try {
-            if (scheme == "https" || scheme == "http") {
-                val tab = CustomTabsIntent.Builder().setShowTitle(true).build()
-                externalViewIntent(context, safeUri).`package`?.let(tab.intent::setPackage)
-                tab.launchUrl(context, safeUri)
-            } else {
-                context.startActivity(externalViewIntent(context, safeUri))
-            }
-        } catch (_: ActivityNotFoundException) {
-            showSnackbar("No app can open this link.")
-        } catch (_: SecurityException) {
-            showSnackbar("Couldn't open this link.")
-        } catch (_: IllegalArgumentException) {
-            showSnackbar("Unsupported or unsafe link.")
-        }
+        launchBrowser(safeUri, preferCustomTabs = true)
     }
 
     fun openInBrowser(uri: Uri) {
@@ -456,25 +341,18 @@ class AppNavigator(
             return
         }
         val target = safeUri ?: return
-        val scheme = target.scheme?.lowercase()
-        try {
-            if (app.settings.value.inAppBrowser && (scheme == "https" || scheme == "http")) {
-                val tab = CustomTabsIntent.Builder().setShowTitle(true).build()
-                externalViewIntent(context, target).`package`?.let(tab.intent::setPackage)
-                tab.launchUrl(context, target)
-            } else {
-                context.startActivity(externalViewIntent(context, target))
-            }
-        } catch (_: ActivityNotFoundException) {
-            showSnackbar("No app can open this link.")
-        } catch (_: SecurityException) {
-            showSnackbar("Couldn't open this link.")
-        } catch (_: IllegalArgumentException) {
-            showSnackbar("Unsupported or unsafe link.")
-        }
+        launchBrowser(target, preferCustomTabs = app.settings.value.inAppBrowser)
     }
 
-    fun openInBrowser(url: String) = openInBrowser(Uri.parse(LinkUtils.cleanUrl(url)))
+    fun openInBrowser(url: String) {
+        val cleaned = LinkUtils.cleanUrl(url)
+        val uri = runCatching { Uri.parse(cleaned) }.getOrNull()
+        if (uri == null || !isSafeExternalUri(uri)) {
+            showSnackbar("Unsupported or unsafe link.")
+            return
+        }
+        openInBrowser(uri)
+    }
 
     fun openExternal(url: String) {
         val cleaned = LinkUtils.cleanUrl(url)
@@ -484,12 +362,36 @@ class AppNavigator(
             return
         }
         val safeUri = uri ?: return
+        launchBrowser(safeUri, preferCustomTabs = false)
+    }
+
+    private fun launchBrowser(target: Uri, preferCustomTabs: Boolean) {
+        val scheme = target.scheme?.lowercase()
+        val isHttp = scheme == "https" || scheme == "http"
+        if (preferCustomTabs && isHttp) {
+            try {
+                val tab = CustomTabsIntent.Builder().setShowTitle(true).build()
+                externalViewIntent(context, target).`package`?.let(tab.intent::setPackage)
+                tab.launchUrl(context, target)
+                return
+            } catch (_: ActivityNotFoundException) {
+                // Fall back to standard external VIEW intent below
+            } catch (_: SecurityException) {
+                showSnackbar("Couldn't open this link.")
+                return
+            } catch (_: IllegalArgumentException) {
+                showSnackbar("Unsupported or unsafe link.")
+                return
+            }
+        }
         try {
-            context.startActivity(externalViewIntent(context, safeUri))
+            context.startActivity(externalViewIntent(context, target))
         } catch (_: ActivityNotFoundException) {
-            openInBrowser(safeUri)
+            showSnackbar("No app can open this link.")
         } catch (_: SecurityException) {
             showSnackbar("Couldn't open this link.")
+        } catch (_: IllegalArgumentException) {
+            showSnackbar("Unsupported or unsafe link.")
         }
     }
 
@@ -529,5 +431,9 @@ class AppNavigator(
             if (signedOut) "Sign in to $action."
             else "Couldn't $action: ${friendlyError(error)}",
         )
+    }
+
+    companion object {
+        private const val MAX_LINK_RESOLVE_DEPTH = 2
     }
 }

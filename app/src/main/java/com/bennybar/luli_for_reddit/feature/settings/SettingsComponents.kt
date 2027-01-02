@@ -62,6 +62,8 @@ import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
@@ -124,7 +126,9 @@ internal fun SettingsBloomSearchBar(
                     singleLine = true,
                     textStyle = MaterialTheme.typography.bodyMedium.copy(color = cs.onSurface),
                     cursorBrush = SolidColor(cs.primary),
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .semantics { contentDescription = "Search settings" },
                 )
             }
             if (query.isNotEmpty()) {
@@ -626,6 +630,7 @@ internal fun SettingsSwitchRow(
     title: String,
     subtitle: String,
     checked: Boolean,
+    tag: String? = null,
     onCheckedChange: (Boolean) -> Unit,
 ) {
     val cs = MaterialTheme.colorScheme
@@ -641,14 +646,16 @@ internal fun SettingsSwitchRow(
             )
         },
         colors = ListItemDefaults.colors(containerColor = Color.Transparent),
-        modifier = Modifier.toggleable(
-            value = checked,
-            role = Role.Switch,
-            onValueChange = {
-                Haptics.selection(view)
-                onCheckedChange(it)
-            },
-        ),
+        modifier = Modifier
+            .then(if (tag != null) Modifier.testTag(tag) else Modifier)
+            .toggleable(
+                value = checked,
+                role = Role.Switch,
+                onValueChange = {
+                    Haptics.selection(view)
+                    onCheckedChange(it)
+                },
+            ),
     )
 }
 

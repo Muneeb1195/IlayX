@@ -6,6 +6,10 @@ import androidx.lifecycle.DefaultLifecycleObserver
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.ProcessLifecycleOwner
 import com.bennybar.luli_for_reddit.app
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Settings › App lock: Ilay asks for the phone's fingerprint, face or PIN when it starts and
@@ -16,6 +20,10 @@ object AppLock {
     const val AWAY_MS = 60_000L
 
     private val stateLock = Any()
+    private val started = AtomicBoolean(false)
+    private val _unlockEvents = MutableStateFlow(0)
+    val unlockEvents: StateFlow<Int> = _unlockEvents.asStateFlow()
+
     @Volatile
     private var unlocked = false
     @Volatile
@@ -37,22 +45,29 @@ object AppLock {
         return !stillUnlocked
     }
 
-    fun start() {
+    /** Registers the process lifecycle observer once per process (idempotent). */
+    fun start(): Boolean {
+        if (!started.compareAndSet(false, true)) return false
         ProcessLifecycleOwner.get().lifecycle.addObserver(object : DefaultLifecycleObserver {
             // After the activity's own onStart, which asks [locked] itself.
-            override fun onStart(owner: LifecycleOwner) {
-                synchronized(stateLock) {
-                    relockIfAwayLocked(SystemClock.elapsedRealtime())
-                    leftAt = null
-                }
-            }
+            override fun onStart(owner: LifecycleOwner) = onProcessForeground(SystemClock.elapsedRealtime())
 
-            override fun onStop(owner: LifecycleOwner) {
-                synchronized(stateLock) {
-                    leftAt = SystemClock.elapsedRealtime()
-                }
-            }
+            override fun onStop(owner: LifecycleOwner) = onProcessBackground(SystemClock.elapsedRealtime())
         })
+        return true
+    }
+
+    internal fun onProcessForeground(now: Long) {
+        synchronized(stateLock) {
+            relockIfAwayLocked(now)
+            leftAt = null
+        }
+    }
+
+    internal fun onProcessBackground(now: Long) {
+        synchronized(stateLock) {
+            leftAt = now
+        }
     }
 
     private fun relockIfAwayLocked(now: Long) {
@@ -78,14 +93,16 @@ object AppLock {
             unlocked = true
             leftAt = null
         }
+        _unlockEvents.value = _unlockEvents.value + 1
     }
 
     /** Test-only helper to inspect or reset internal state deterministically. */
-    internal fun resetForTest(isUnlocked: Boolean = false, leftAtMs: Long? = null) {
+    internal fun resetForTest(isUnlocked: Boolean = false, leftAtMs: Long? = null, startedFlag: Boolean? = null) {
         synchronized(stateLock) {
             unlocked = isUnlocked
             leftAt = leftAtMs
         }
+        if (startedFlag != null) started.set(startedFlag)
     }
 
     internal fun snapshotStateForTest(): Pair<Boolean, Long?> = synchronized(stateLock) {

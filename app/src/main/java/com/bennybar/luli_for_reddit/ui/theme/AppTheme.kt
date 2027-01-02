@@ -289,7 +289,7 @@ fun rememberColorScheme(settings: Settings, dark: Boolean): ColorScheme {
             choice.useDynamicColor && Build.VERSION.SDK_INT >= 31 ->
                 if (dark) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
             choice.seedColor == Settings.DEFAULT_SEED && style == PaletteStyle.TONAL_SPOT -> if (dark) AppTheme.bloomDark else AppTheme.bloomLight
-            else -> AppTheme.fromSeed(Color(choice.seedColor.toInt()), dark, style)
+            else -> AppTheme.fromSeed(Color(safeOpaqueArgbInt(choice.seedColor)), dark, style)
         }
         if (dark && settings.amoled) {
             // True-black background with slightly lifted containers so
@@ -307,6 +307,18 @@ fun rememberColorScheme(settings: Settings, dark: Boolean): ColorScheme {
         }
         scheme
     }
+}
+
+internal fun safeOpaqueArgbInt(argb: Long): Int =
+    ((argb and 0x00FFFFFFL) or 0xFF000000L).toInt()
+
+internal fun safeDensityFontScale(textScale: Double): Float =
+    if (textScale.isFinite()) textScale.coerceIn(0.75, 1.5).toFloat() else 1f
+
+internal fun resolveTextScales(settings: Settings): TextScales {
+    val post = if (settings.postTextScale.isFinite()) settings.postTextScale.coerceIn(0.8, 1.6).toFloat() else 1f
+    val comment = if (settings.commentTextScale.isFinite()) settings.commentTextScale.coerceIn(0.8, 1.6).toFloat() else 1f
+    return TextScales(title = 1f, postText = post, comment = comment)
 }
 
 @Composable
@@ -337,6 +349,7 @@ fun IlayTheme(settings: Settings, content: @Composable () -> Unit) {
         }
     }
     val density = LocalDensity.current
+    val textScales = remember(settings.postTextScale, settings.commentTextScale) { resolveTextScales(settings) }
     MaterialExpressiveTheme(
         colorScheme = scheme,
         typography = remember(settings.appFont) { AppTheme.typography(settings.appFont) },
@@ -346,8 +359,8 @@ fun IlayTheme(settings: Settings, content: @Composable () -> Unit) {
         CompositionLocalProvider(
             LocalVoteColors provides if (dark) AppTheme.voteDark else AppTheme.voteLight,
             LocalActionColors provides if (dark) XActionColors.dark else XActionColors.light,
-            LocalDensity provides Density(density.density, settings.textScale.toFloat()),
-            LocalTextScales provides TextScales(1f, settings.postTextScale.toFloat(), settings.postTextScale.toFloat()),
+            LocalDensity provides Density(density.density, safeDensityFontScale(settings.textScale)),
+            LocalTextScales provides textScales,
             LocalCornerScale provides settings.cornerRoundness.factor,
             LocalCommentCornerScale provides settings.commentCornerRoundness.factor,
             content = content,

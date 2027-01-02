@@ -41,15 +41,35 @@ object XDeepLinks {
     private val URL_IN_TEXT_REGEX = Regex("""(?:https?://|www\.)[^\s<>"]+""", RegexOption.IGNORE_CASE)
     private val HANDLE_REGEX = Regex("""^[A-Za-z0-9_]{1,15}$""")
 
+    private const val MAX_SHARED_TEXT_SCAN_CHARS = 8_192
+    private val DM_CONVERSATION_ID_REGEX = Regex("""^\d+(?:-\d+)?$""")
+
+    /** Returns true only for safe HTTP/HTTPS URLs with a non-blank host and no control characters. */
+    fun isSafeHttpUrl(rawUrl: String?): Boolean {
+        val trimmed = LinkUtils.normalizeUrl(rawUrl)
+        if (trimmed.isEmpty() || trimmed.any { it.isISOControl() }) return false
+        val colon = trimmed.indexOf(':')
+        if (colon <= 0) return false
+        val scheme = trimmed.substring(0, colon).lowercase()
+        if (scheme != "https" && scheme != "http") return false
+        val uri = runCatching { URI(trimmed) }.getOrNull() ?: return false
+        return !uri.host.isNullOrBlank()
+    }
+
     /** Returns true only for safe user-facing external schemes (`https`, `http`, `mailto`). */
     fun isSafeExternalUrl(rawUrl: String?): Boolean {
         val trimmed = LinkUtils.normalizeUrl(rawUrl)
-        if (trimmed.isEmpty()) return false
+        if (trimmed.isEmpty() || trimmed.any { it.isISOControl() }) return false
         val colon = trimmed.indexOf(':')
         if (colon <= 0) return false
         val scheme = trimmed.substring(0, colon).lowercase()
         if (scheme !in SAFE_EXTERNAL_SCHEMES) return false
-        if (scheme == "mailto") return trimmed.length > "mailto:".length
+        if (scheme == "mailto") {
+            val recipient = trimmed.substring("mailto:".length).substringBefore('?')
+            return recipient.isNotBlank() &&
+                !recipient.any { it.isWhitespace() } &&
+                recipient.contains('@')
+        }
         val uri = runCatching { URI(trimmed) }.getOrNull() ?: return false
         return !uri.host.isNullOrBlank()
     }
@@ -91,11 +111,13 @@ object XDeepLinks {
         return host == "t.co"
     }
 
-    /** Extracts the first X/Twitter URL from shared plain text. */
-    fun xUrlInText(text: String?): String? =
-        URL_IN_TEXT_REGEX.findAll(text ?: return null)
+    /** Extracts the first X/Twitter URL from shared plain text (bounded scan to prevent UI stalls). */
+    fun xUrlInText(text: String?): String? {
+        val bounded = text?.take(MAX_SHARED_TEXT_SCAN_CHARS) ?: return null
+        return URL_IN_TEXT_REGEX.findAll(bounded)
             .map { LinkUtils.cleanUrl(LinkUtils.trimUrlTrailingPunctuation(it.value).first) }
             .firstOrNull { isXHost(runCatching { URI(it).host }.getOrNull()) }
+    }
 
     /** Pure JVM route resolver from a raw URL string (unit-testable without android.net.Uri). */
     fun routeForUrlString(rawUrl: String): Route? {
@@ -136,6 +158,17 @@ object XDeepLinks {
             return if (cid.isNotBlank()) Route.CommunityFeed(communityId = cid, communityName = "Community") else Route.Communities
         }
 
+        // Home / Explore / Compose
+        if (segs[0].equals("home", ignoreCase = true) || segs[0].equals("explore", ignoreCase = true)) {
+            return Route.Home
+        }
+        if (segs[0].equals("compose", ignoreCase = true)) {
+            val action = segs.getOrNull(1)
+            if (action == null || action.equals("post", ignoreCase = true) || action.equals("tweet", ignoreCase = true)) {
+                return Route.Compose()
+            }
+        }
+
         // Search: /search?q=...
         if (segs[0].equals("search", ignoreCase = true)) {
             val q = extractQueryParam(uri.rawQuery, "q").orEmpty()
@@ -149,7 +182,10 @@ object XDeepLinks {
         }
 
         // Messages / Notifications / Bookmarks
-        if (segs[0].equals("messages", ignoreCase = true)) return Route.Inbox(initialTab = 3)
+        if (segs[0].equals("messages", ignoreCase = true)) {
+            val convId = segs.getOrNull(1)?.takeIf { DM_CONVERSATION_ID_REGEX.matches(it) }
+            return if (convId != null) Route.DmThread(conversationId = convId, title = "Messages") else Route.Inbox(initialTab = 3)
+        }
         if (segs[0].equals("notifications", ignoreCase = true)) return Route.Inbox(initialTab = 0)
         if (segs.size >= 2 && segs[0].equals("i", ignoreCase = true) && segs[1].equals("bookmarks", ignoreCase = true)) {
             return Route.Bookmarks

@@ -3,6 +3,7 @@ package com.bennybar.luli_for_reddit
 import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
+import android.os.SystemClock
 import android.view.View
 import androidx.activity.BackEventCompat
 import androidx.activity.ComponentActivity
@@ -66,6 +67,7 @@ import com.bennybar.luli_for_reddit.core.Analytics
 import com.bennybar.luli_for_reddit.core.AppLock
 import com.bennybar.luli_for_reddit.core.LauncherShortcuts
 import com.bennybar.luli_for_reddit.core.XDeepLinks
+import com.bennybar.luli_for_reddit.core.isSafeExternalUri
 import com.bennybar.luli_for_reddit.core.isTcoLink
 import com.bennybar.luli_for_reddit.core.resolveTcoLink
 import com.bennybar.luli_for_reddit.core.routeForXUrl
@@ -120,9 +122,11 @@ private var activityCreatedInProcess = false
 
 class IlayActivity : ComponentActivity() {
     private val pendingLink = MutableStateFlow<Uri?>(null)
+    private val pendingMessage = MutableStateFlow<String?>(null)
+    private val lockGateActive = MutableStateFlow(false)
     private var lastLink: String? = null
     private var lastLinkAt = 0L
-    private var lastInboxSync = System.currentTimeMillis()
+    private var lastInboxSync = SystemClock.elapsedRealtime()
 
     override fun onCreate(savedInstanceState: Bundle?) {
         val splash = installSplashScreen()
@@ -135,13 +139,14 @@ class IlayActivity : ComponentActivity() {
         )
         if (savedInstanceState != null && !activityCreatedInProcess) app.restoredProcess = true
         activityCreatedInProcess = true
+        lockGateActive.value = AppLock.locked
         if (savedInstanceState == null) {
             if (intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY == 0) handleIntent(intent)
         }
         setContent {
             val settings by app.settings.state.collectAsStateWithLifecycle()
             LaunchedEffect(settings.appLock) { setRecentsScreenshotEnabled(!settings.appLock) }
-            IlayTheme(settings) { AppRoot(pendingLink) }
+            IlayTheme(settings) { AppRoot(pendingLink, pendingMessage, lockGateActive) }
         }
         keepStatusBarSpace(findViewById(android.R.id.content))
         OneShotPreDrawListener.add(window.decorView) { Analytics.firstFrameDrawn() }
@@ -165,9 +170,15 @@ class IlayActivity : ComponentActivity() {
             return
         }
         val shared = intent.action == Intent.ACTION_SEND
-        val rawUri = if (shared) xUrlInText(intent.getStringExtra(Intent.EXTRA_TEXT))?.let(Uri::parse) else intent.data
+        val rawUri = if (shared) {
+            val extracted = xUrlInText(intent.getStringExtra(Intent.EXTRA_TEXT))
+                ?: xUrlInText(intent.getStringExtra(Intent.EXTRA_SUBJECT))
+            extracted?.let(Uri::parse)
+        } else {
+            intent.data
+        }
         if (rawUri == null) {
-            if (shared) window.decorView.post { app.navigatorOrNull?.showSnackbar("No X link found in shared text") }
+            if (shared) pendingMessage.value = "No X link found in shared text"
             return
         }
         if (!shared && intent.action != Intent.ACTION_VIEW) return
@@ -177,8 +188,8 @@ class IlayActivity : ComponentActivity() {
         } else {
             rawUri
         }
-        val now = System.currentTimeMillis()
-        if (uri.toString() == lastLink && now - lastLinkAt < 2_000) return
+        val now = SystemClock.elapsedRealtime()
+        if (uri.toString() == lastLink && now - lastLinkAt < 2_000L) return
         lastLink = uri.toString()
         lastLinkAt = now
         pendingLink.value = uri
@@ -187,26 +198,27 @@ class IlayActivity : ComponentActivity() {
     override fun onStart() {
         super.onStart()
         val locked = AppLock.locked
+        lockGateActive.value = locked
         findViewById<View>(android.R.id.content).visibility = if (locked) View.INVISIBLE else View.VISIBLE
         if (locked) startActivity(Intent(this, LockActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NO_ANIMATION))
     }
 
     override fun onStop() {
         super.onStop()
-        app.history.flush()
-        app.forYou.flush()
-        Analytics.flushPostsOpened()
+        app.flushOnStop()
     }
 
     override fun onResume() {
         super.onResume()
         // Restore content visibility after LockActivity unlocks even in multi-window / foldable
         // modes where onStop/onStart may not run on the underlying activity.
-        findViewById<View>(android.R.id.content).visibility = if (AppLock.locked) View.INVISIBLE else View.VISIBLE
+        val locked = AppLock.locked
+        lockGateActive.value = locked
+        findViewById<View>(android.R.id.content).visibility = if (locked) View.INVISIBLE else View.VISIBLE
         app.session.reloadIfNeeded()
         app.updater.onResumeRecheckPermission()
-        val now = System.currentTimeMillis()
-        if (now - lastInboxSync > 2 * 60_000) {
+        val now = SystemClock.elapsedRealtime()
+        if (now - lastInboxSync > 2 * 60_000L) {
             lastInboxSync = now
             app.inbox.onAppResumed()
         }
@@ -215,7 +227,11 @@ class IlayActivity : ComponentActivity() {
 
 @OptIn(ExperimentalSharedTransitionApi::class)
 @Composable
-private fun AppRoot(pendingLink: MutableStateFlow<Uri?>) {
+private fun AppRoot(
+    pendingLink: MutableStateFlow<Uri?>,
+    pendingMessage: MutableStateFlow<String?>,
+    lockGateActive: MutableStateFlow<Boolean>,
+) {
     val context = LocalContext.current
     val controller = rememberNavController()
     val scope = rememberCoroutineScope()
@@ -230,6 +246,9 @@ private fun AppRoot(pendingLink: MutableStateFlow<Uri?>) {
 
     val session by app.session.state.collectAsStateWithLifecycle()
     val link by pendingLink.collectAsStateWithLifecycle()
+    val message by pendingMessage.collectAsStateWithLifecycle()
+    val locked by lockGateActive.collectAsStateWithLifecycle()
+    val unlockTick by AppLock.unlockEvents.collectAsStateWithLifecycle()
 
     if (session == SessionState.Loading) {
         Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surface))
@@ -246,9 +265,16 @@ private fun AppRoot(pendingLink: MutableStateFlow<Uri?>) {
         if (!showHome && !atLogin) navigator.resetTo(Route.Login)
     }
 
-    LaunchedEffect(link, showHome) {
+    LaunchedEffect(message, locked, unlockTick) {
+        val text = message ?: return@LaunchedEffect
+        if (locked || AppLock.locked) return@LaunchedEffect
+        pendingMessage.value = null
+        navigator.showSnackbar(text)
+    }
+
+    LaunchedEffect(link, showHome, locked, unlockTick) {
         val uri = link ?: return@LaunchedEffect
-        if (!showHome) return@LaunchedEffect
+        if (!showHome || locked || AppLock.locked) return@LaunchedEffect
         pendingLink.value = null
         if (uri == HOME_SHORTCUT) {
             navigator.resetTo(Route.Home)
@@ -260,8 +286,11 @@ private fun AppRoot(pendingLink: MutableStateFlow<Uri?>) {
         }
         val target = if (isTcoLink(uri)) resolveTcoLink(uri) ?: uri else uri
         val route = routeForXUrl(target)
-        if (route != null) navigator.pushFromLink(route)
-        else navigator.openInBrowser(target)
+        if (route != null) {
+            navigator.pushFromLink(route)
+        } else if (isSafeExternalUri(target)) {
+            navigator.openInBrowser(target)
+        }
     }
 
     CompositionLocalProvider(LocalNavigator provides navigator) {

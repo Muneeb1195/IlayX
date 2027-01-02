@@ -62,17 +62,47 @@ object Translate {
     fun normalizeLanguageCode(input: String): String? {
         val parts = input.trim().replace('_', '-').split('-')
         if (parts.isEmpty() || parts.size > 3) return null
-        val language = parts[0].takeIf { it.length in 2..3 && it.all { c -> c in 'a'..'z' || c in 'A'..'Z' } }?.lowercase() ?: return null
+        val language = parts[0].takeIf { it.length in 2..3 && it.all { c -> c in 'a'..'z' || c in 'A'..'Z' } }?.lowercase(Locale.US) ?: return null
         var script: String? = null
         var region: String? = null
         for (p in parts.drop(1)) when {
             p.length == 4 && p.all { c -> c in 'a'..'z' || c in 'A'..'Z' } && script == null && region == null ->
-                script = p.lowercase().replaceFirstChar { it.uppercase() }
+                script = p.lowercase(Locale.US).replaceFirstChar { it.uppercase(Locale.US) }
             ((p.length == 2 && p.all { c -> c in 'a'..'z' || c in 'A'..'Z' }) || (p.length == 3 && p.all(Char::isDigit))) && region == null ->
-                region = p.uppercase()
+                region = p.uppercase(Locale.US)
             else -> return null
         }
         return listOfNotNull(norm(language), script, region).joinToString("-")
+    }
+
+    internal fun formatCachedSourceLabel(sourceLangHint: String): String {
+        val clean = sourceLangHint.trim()
+        if (clean.isEmpty() || clean.equals("und", ignoreCase = true) || clean.equals("zxx", ignoreCase = true)) {
+            return "Detected"
+        }
+        return languageName(clean)
+    }
+
+    internal fun deeplTargetLang(to: String): String = when (to.lowercase(Locale.US)) {
+        "en" -> "EN-US"
+        "pt" -> "PT-BR"
+        "zh" -> "ZH-HANS"
+        else -> to.uppercase(Locale.US)
+    }
+
+    internal fun mergeBatchTranslations(
+        originals: List<String>,
+        cached: List<String?>,
+        missingIndices: List<Int>,
+        fresh: List<String>,
+    ): List<String> {
+        val out = cached.toMutableList()
+        missingIndices.forEachIndexed { j, idx ->
+            if (idx in out.indices) {
+                out[idx] = fresh.getOrNull(j) ?: originals.getOrNull(idx).orEmpty()
+            }
+        }
+        return originals.indices.map { idx -> out.getOrNull(idx) ?: originals[idx] }
     }
 
     fun sameLanguage(code: String, language: String): Boolean =
@@ -93,7 +123,7 @@ object Translate {
 
         // Check cache first
         val cached = withContext(Dispatchers.IO) { cache.get("x_native", targetLang, text) }
-        if (cached != null) return Result.success(cached to sourceLangHint.ifBlank { "auto" })
+        if (cached != null) return Result.success(cached to formatCachedSourceLabel(sourceLangHint))
 
         // 1. Try X's native Strato translation endpoint
         val native = app.repository.translateTweetNative(tweetId, targetLang).getOrNull()
@@ -162,11 +192,9 @@ object Translate {
             }
         }
         val missing = texts.indices.filter { cached[it] == null }
-        if (missing.isEmpty()) return cached.map { it!! }
+        if (missing.isEmpty()) return texts.indices.map { cached[it] ?: texts[it] }
         val fresh = translateNow(context, missing.map { texts[it] }, from, to, onDevice) ?: return null
-        val out = cached.toMutableList()
-        missing.forEachIndexed { j, i -> out[i] = fresh[j] }
-        return out.map { it!! }
+        return mergeBatchTranslations(texts, cached, missing, fresh)
     }
 
     private suspend fun translateNow(context: Context, texts: List<String>, from: String, to: String, onDevice: Boolean): List<String>? {
@@ -176,14 +204,20 @@ object Translate {
                 return it
             }
         }
-        if (!fallbackReady()) return null
         val s = app.settings.value
         return when (s.translateService) {
-            "azure" -> azure(texts, from, to, app.secureStore.azureTranslatorKey()!!, s.azureRegion)
-            "deepl" -> deepl(texts, to, app.secureStore.deeplKey()!!)
+            "azure" -> {
+                val key = app.secureStore.azureTranslatorKey()?.takeIf { it.isNotBlank() } ?: return null
+                azure(texts, from, to, key, s.azureRegion)
+            }
+            "deepl" -> {
+                val key = app.secureStore.deeplKey()?.takeIf { it.isNotBlank() } ?: return null
+                deepl(texts, to, key)
+            }
             else -> {
+                val key = app.secureStore.openaiKey()?.takeIf { it.isNotBlank() } ?: return null
                 val base = if (s.aiUseCustomUrl) s.aiBaseUrl else "https://api.openai.com"
-                AiService.translate(base, app.secureStore.openaiKey()!!, s.aiModel, texts, englishName(to)) { batch, done ->
+                AiService.translate(base, key, s.aiModel, texts, englishName(to)) { batch, done ->
                     keep(s.translateService, to, batch, done)
                 }
             }
@@ -192,7 +226,8 @@ object Translate {
 
     private suspend fun keep(service: String, to: String, texts: List<String>, translated: List<String>) = withContext(Dispatchers.IO) {
         texts.forEachIndexed { i, text ->
-            if (translated[i] != text) cache.put(service, to, text, translated[i])
+            val t = translated.getOrNull(i) ?: return@forEachIndexed
+            if (t.isNotBlank() && t != text) cache.put(service, to, text, t)
         }
     }
 
@@ -256,12 +291,7 @@ object Translate {
 
     private suspend fun deepl(texts: List<String>, to: String, key: String): List<String> {
         val host = if (key.endsWith(":fx")) "https://api-free.deepl.com" else "https://api.deepl.com"
-        val target = when (to) {
-            "en" -> "EN-US"
-            "pt" -> "PT-BR"
-            "zh" -> "ZH-HANS"
-            else -> to.uppercase()
-        }
+        val target = deeplTargetLang(to)
         val out = ArrayList<String>(texts.size)
         for (batch in batches(texts, 100_000, 50)) {
             val body = buildJsonObject {
@@ -287,11 +317,12 @@ object Translate {
     }
 
     fun batches(texts: List<String>, maxChars: Int, maxCount: Int): List<List<String>> {
+        val safeCount = maxCount.coerceAtLeast(1)
         val out = mutableListOf<MutableList<String>>()
         var chars = 0
         for (t in texts) {
             val last = out.lastOrNull()
-            if (last == null || last.size >= maxCount || chars + t.length > maxChars) {
+            if (last == null || last.size >= safeCount || chars + t.length > maxChars) {
                 out += mutableListOf(t)
                 chars = t.length
             } else {

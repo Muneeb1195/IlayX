@@ -19,15 +19,18 @@ import java.io.InputStream
  * are intentionally excluded so backups stay private and safe to import.
  */
 object Backup {
+    internal const val SUPPORTED_VERSION = 1
     internal const val MAX_IMPORT_BYTES = 5 * 1024 * 1024
     internal const val MAX_IMPORT_KEYS = 2_000
     internal const val MAX_STRING_VALUE_CHARS = 500_000
     internal const val MAX_LIST_ITEMS = 5_000
+    internal const val MAX_LIST_ITEM_CHARS = 10_000
 
     internal fun isExcludedKey(key: String): Boolean =
         key.startsWith("draft_") ||
             key.startsWith("draftinfo_") ||
             key.startsWith("__") ||
+            key == "appLock" ||
             key == "backupFolderUri" ||
             key == "mediaFolderUri" ||
             key == "mediaFolderName" ||
@@ -38,6 +41,11 @@ object Backup {
             key.startsWith("x_inbox_last_seen_id") ||
             key.startsWith("x_last_notified_") ||
             key.startsWith("in_app_update_")
+
+    internal fun isSafeStringValue(value: String): Boolean =
+        value.length <= MAX_STRING_VALUE_CHARS &&
+            !value.startsWith(Prefs.DOUBLE_TAG) &&
+            !value.startsWith(Prefs.LIST_TAG)
 
     private fun skip(key: String) = isExcludedKey(key)
 
@@ -65,8 +73,8 @@ object Backup {
                 when (v) {
                     is Boolean -> put(k, buildJsonObject { put("t", "b"); put("v", v) })
                     is Long -> put(k, buildJsonObject { put("t", "i"); put("v", v) })
-                    is Double -> put(k, buildJsonObject { put("t", "d"); put("v", v) })
-                    is String -> put(k, buildJsonObject { put("t", "s"); put("v", v) })
+                    is Double -> if (v.isFinite()) put(k, buildJsonObject { put("t", "d"); put("v", v) })
+                    is String -> if (isSafeStringValue(v)) put(k, buildJsonObject { put("t", "s"); put("v", v) })
                     is List<*> -> put(k, buildJsonObject {
                         put("t", "l"); put("v", JsonArray(v.map { JsonPrimitive(it.toString()) }))
                     })
@@ -75,7 +83,7 @@ object Backup {
         }
         val root = buildJsonObject {
             put("app", "ilay_for_x")
-            put("version", 1)
+            put("version", SUPPORTED_VERSION)
             put("data", data)
         }
         return PrettyJson.encodeToString(JsonElement.serializer(), root)
@@ -87,9 +95,13 @@ object Backup {
         }
         val decoded = runCatching { AppJson.parseToJsonElement(json).jsonObject }.getOrNull()
         val appId = decoded?.get("app")?.str()
+        val version = decoded?.get("version")?.long()
         val data = decoded?.get("data") as? JsonObject
         if (appId != "ilay_for_x" || data == null) {
             throw IllegalArgumentException("Not a valid Ilay for X backup file.")
+        }
+        if (version != SUPPORTED_VERSION.toLong()) {
+            throw IllegalArgumentException("Unsupported backup version (${version ?: "missing"}).")
         }
         if (data.size > MAX_IMPORT_KEYS) {
             throw IllegalArgumentException("Backup file contains too many entries.")
@@ -102,10 +114,13 @@ object Backup {
             when ((o["t"] as? JsonPrimitive)?.content) {
                 "b" -> v.bool()?.let { p.setBool(key, it); n++ }
                 "i" -> v.long()?.let { p.setLong(key, it); n++ }
-                "d" -> v.double()?.let { p.setDouble(key, it); n++ }
-                "s" -> v.str()?.takeIf { it.length <= MAX_STRING_VALUE_CHARS }?.let { p.setString(key, it); n++ }
+                "d" -> v.double()?.takeIf { it.isFinite() }?.let { p.setDouble(key, it); n++ }
+                "s" -> v.str()?.takeIf(::isSafeStringValue)?.let { p.setString(key, it); n++ }
                 "l" -> (v as? JsonArray)
-                    ?.takeIf { list -> list.size <= MAX_LIST_ITEMS && list.all { it is JsonPrimitive } }
+                    ?.takeIf { list ->
+                        list.size <= MAX_LIST_ITEMS &&
+                            list.all { it is JsonPrimitive && it.content.length <= MAX_LIST_ITEM_CHARS }
+                    }
                     ?.let { list -> p.setStringList(key, list.map { it.jsonPrimitive.content }); n++ }
             }
         }

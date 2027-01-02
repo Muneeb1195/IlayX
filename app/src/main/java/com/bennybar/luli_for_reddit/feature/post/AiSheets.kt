@@ -341,7 +341,17 @@ fun SharedSummarySheet(
     var loading by remember { mutableStateOf(true) }
 
     LaunchedEffect(link) {
-        val route = link?.let { XDeepLinks.routeForUrlString(it) }
+        loading = true
+        error = null
+        tweet = null
+        thread = null
+        val raw = link?.trim().orEmpty()
+        val resolved = if (raw.isNotEmpty() && XDeepLinks.isTcoShortLink(raw)) {
+            com.bennybar.luli_for_reddit.core.resolveAndCleanUrl(raw)
+        } else {
+            raw
+        }
+        val route = resolved.takeIf { it.isNotBlank() }?.let { XDeepLinks.routeForUrlString(it) }
         val id = (route as? Route.Thread)?.tweetId
         if (id == null) {
             error = "No X post link found in the shared text."
@@ -367,7 +377,7 @@ fun SharedSummarySheet(
             }
             error != null -> Column(Modifier.padding(24.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Text(error!!, color = MaterialTheme.colorScheme.error)
-                Button(onClick = done) { Text("Close") }
+                Button(onClick = done, modifier = Modifier.testTag("shared_summary_close")) { Text("Close") }
             }
             tweet != null -> Column {
                 SummarySheetContent(
@@ -381,7 +391,10 @@ fun SharedSummarySheet(
                     },
                 )
                 Box(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 8.dp)) {
-                    OutlinedButton(onClick = { onOpen(tweet!!) }, modifier = Modifier.fillMaxWidth()) {
+                    OutlinedButton(
+                        onClick = { onOpen(tweet!!) },
+                        modifier = Modifier.fillMaxWidth().testTag("shared_summary_open_thread"),
+                    ) {
                         Text("Open thread in Ilay for X")
                     }
                 }

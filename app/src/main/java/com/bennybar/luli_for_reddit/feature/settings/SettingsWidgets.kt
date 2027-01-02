@@ -21,10 +21,12 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -197,14 +199,41 @@ internal class PickOption<T>(
 internal suspend fun <T> pickOption(options: List<PickOption<T>>, current: T?): T? =
     Overlays.show<PickOption<T>> { done ->
         OverlaySheet<PickOption<T>>(done) { close ->
-            Column(Modifier.fillMaxWidth()) {
+            val cs = MaterialTheme.colorScheme
+            Column(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp)) {
                 for (o in options) {
+                    val selected = o.value == current
                     ListItem(
-                        headlineContent = { Text(o.label, fontWeight = if (o.value == current) FontWeight.SemiBold else FontWeight.Normal) },
+                        headlineContent = {
+                            Text(
+                                o.label,
+                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                                color = if (selected) cs.onSecondaryContainer else Color.Unspecified,
+                            )
+                        },
                         supportingContent = o.subtitle?.let { { Text(it) } },
-                        leadingContent = o.icon?.let { { Icon(it, null) } },
-                        colors = clearItem,
-                        modifier = Modifier.clickable { close(o) },
+                        leadingContent = o.icon?.let {
+                            {
+                                Icon(
+                                    it,
+                                    null,
+                                    tint = if (selected) cs.onSecondaryContainer else cs.onSurfaceVariant,
+                                )
+                            }
+                        },
+                        trailingContent = if (selected) {
+                            { Icon(Icons.Rounded.Check, contentDescription = "Selected", tint = cs.primary) }
+                        } else {
+                            null
+                        },
+                        colors = if (selected) {
+                            ListItemDefaults.colors(containerColor = cs.secondaryContainer.copy(alpha = 0.7f))
+                        } else {
+                            clearItem
+                        },
+                        modifier = Modifier
+                            .padding(vertical = 2.dp)
+                            .selectable(selected = selected, role = Role.RadioButton) { close(o) },
                     )
                 }
             }

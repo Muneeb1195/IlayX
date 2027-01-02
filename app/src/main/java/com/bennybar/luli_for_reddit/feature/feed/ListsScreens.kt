@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -158,12 +159,13 @@ fun ListsScreen() {
                     lists.isEmpty() -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                         Text("You haven't created or followed any X Lists yet.", color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
-                    else -> LazyColumn(
-                        state = listState,
-                        contentPadding = PaddingValues(14.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp),
-                        modifier = Modifier.fillMaxSize(),
-                    ) {
+                    else -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
+                        LazyColumn(
+                            state = listState,
+                            contentPadding = PaddingValues(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                            modifier = Modifier.fillMaxSize().widthIn(max = 720.dp),
+                        ) {
                         items(lists, key = { it.id }, contentType = { "list_card" }) { list ->
                             val pinned = list.id in settings.pinnedListIds
                             val owned = list.ownerHandle.equals(app.session.handle, ignoreCase = true)
@@ -181,6 +183,7 @@ fun ListsScreen() {
                                 )
                             }
                         }
+                    }
                     }
                 }
             }
@@ -228,6 +231,9 @@ fun ListsScreen() {
     }
 }
 
+private const val MAX_LIST_NAME_CHARS = 25
+private const val MAX_LIST_DESC_CHARS = 100
+
 @Composable
 private fun CreateListDialog(
     onDismiss: () -> Unit,
@@ -244,17 +250,19 @@ private fun CreateListDialog(
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 OutlinedTextField(
                     value = name,
-                    onValueChange = { name = it },
+                    onValueChange = { if (it.length <= MAX_LIST_NAME_CHARS) name = it },
                     label = { Text("Name") },
+                    supportingText = { Text("${name.length}/$MAX_LIST_NAME_CHARS") },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth().testTag("create_list_name"),
                 )
                 OutlinedTextField(
                     value = description,
-                    onValueChange = { description = it },
+                    onValueChange = { if (it.length <= MAX_LIST_DESC_CHARS) description = it },
                     label = { Text("Description (optional)") },
+                    supportingText = { Text("${description.length}/$MAX_LIST_DESC_CHARS") },
                     maxLines = 3,
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier.fillMaxWidth().testTag("create_list_description"),
                 )
                 Row(
                     Modifier.fillMaxWidth(),
@@ -262,7 +270,11 @@ private fun CreateListDialog(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text("Make private", style = MaterialTheme.typography.bodyMedium)
-                    Switch(checked = isPrivate, onCheckedChange = { isPrivate = it })
+                    Switch(
+                        checked = isPrivate,
+                        onCheckedChange = { isPrivate = it },
+                        modifier = Modifier.testTag("create_list_private_switch"),
+                    )
                 }
             }
         },
@@ -359,10 +371,13 @@ fun ListFeedScreen(listId: String, listName: String) {
                 title = listName.ifBlank { "List" },
                 collapsing = collapsing,
                 actions = {
-                    IconButton(onClick = {
-                        app.settings.togglePinnedList(listId, listName)
-                        nav.showSnackbar(if (pinned) "Unpinned from Home" else "Pinned to Home")
-                    }) {
+                    IconButton(
+                        onClick = {
+                            app.settings.togglePinnedList(listId, listName)
+                            nav.showSnackbar(if (pinned) "Unpinned from Home" else "Pinned to Home")
+                        },
+                        modifier = Modifier.testTag("list_feed_pin_button"),
+                    ) {
                         Icon(
                             if (pinned) Icons.Rounded.PushPin else Icons.Outlined.PushPin,
                             if (pinned) "Unpin list" else "Pin list",

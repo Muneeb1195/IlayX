@@ -40,12 +40,16 @@ object LinkUtils {
         }
     }
 
+    private const val MAX_REDIRECT_UNWRAP_DEPTH = 3
+
     /**
      * Unwraps `/i/redirect?url=...` wrappers and strips known tracking parameters
      * (`utm_*`, `fbclid`, `gclid`, `si`, `igsh`, and X share params `s`/`t`) while
      * preserving meaningful parameters (such as YouTube `t` timestamps and search `q`).
      */
-    fun cleanUrl(raw: String?): String {
+    fun cleanUrl(raw: String?): String = cleanUrlInternal(raw, depth = 0)
+
+    private fun cleanUrlInternal(raw: String?, depth: Int): String {
         val normalized = normalizeUrl(raw)
         if (normalized.isEmpty()) return ""
 
@@ -58,12 +62,18 @@ object LinkUtils {
         val host = uri.host?.lowercase()?.trimEnd('.') ?: return normalized
         if (host.isBlank()) return normalized
 
-        // Unwrap X's /i/redirect?url=<encoded> wrapper if it points to a safe http(s) URL.
+        // Unwrap X's /i/redirect?url=<encoded> wrapper (bounded depth to prevent recursive DoS).
         val path = uri.rawPath.orEmpty()
-        if (XDeepLinks.isXHost(host) && path.equals("/i/redirect", ignoreCase = true)) {
+        if (depth < MAX_REDIRECT_UNWRAP_DEPTH &&
+            XDeepLinks.isXHost(host) &&
+            path.equals("/i/redirect", ignoreCase = true)
+        ) {
             val target = extractQueryParam(uri.rawQuery, "url")
-            if (!target.isNullOrBlank() && XDeepLinks.isSafeExternalUrl(target)) {
-                return cleanUrl(target)
+            if (!target.isNullOrBlank() &&
+                XDeepLinks.isSafeHttpUrl(target) &&
+                !normalizeUrl(target).equals(normalized, ignoreCase = true)
+            ) {
+                return cleanUrlInternal(target, depth + 1)
             }
         }
 
@@ -223,11 +233,11 @@ object LinkUtils {
         if (html.isNullOrBlank()) return null
         META_REFRESH_REGEX.find(html)?.groupValues?.getOrNull(1)?.trim()?.let { candidate ->
             val unescaped = candidate.replace("&amp;", "&").trim('"', '\'', ' ')
-            if (XDeepLinks.isSafeExternalUrl(unescaped)) return unescaped
+            if (XDeepLinks.isSafeHttpUrl(unescaped)) return unescaped
         }
         JS_REPLACE_REGEX.find(html)?.groupValues?.getOrNull(1)?.trim()?.let { candidate ->
             val unescaped = candidate.replace("\\/", "/").replace("&amp;", "&").trim()
-            if (XDeepLinks.isSafeExternalUrl(unescaped)) return unescaped
+            if (XDeepLinks.isSafeHttpUrl(unescaped)) return unescaped
         }
         return null
     }

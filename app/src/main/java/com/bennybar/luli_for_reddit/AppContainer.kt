@@ -174,6 +174,30 @@ class AppContainer(val context: Context) {
         if (digestLazy.isInitialized()) digestLazy.value.onUserChanged(handle)
     }
 
+    /** Re-hydrates all preference-backed stores and reconciles side effects immediately after a backup restore. */
+    fun reloadAfterBackupRestore() {
+        settings.reload()
+        val handle = currentUserHandle
+        recentProfiles.onUserChanged(handle)
+        contentFilters.onUserChanged(handle)
+        history.onUserChanged(handle)
+        offline.onUserChanged(handle)
+        summaries.onUserChanged(handle)
+        if (forYouLazy.isInitialized()) forYouLazy.value.onUserChanged(handle)
+        runCatching { InboxNotifications.syncSchedule(context, settings.value) }
+        runCatching {
+            val desired = com.bennybar.luli_for_reddit.core.AppIcon.parse(settings.value.appIcon)
+            com.bennybar.luli_for_reddit.core.AppIcon.apply(context, desired)
+        }
+    }
+
+    /** Flushes pending local history, analytics, and For You telemetry (only if initialized) on activity stop. */
+    fun flushOnStop() {
+        history.flush()
+        if (forYouLazy.isInitialized()) forYouLazy.value.flush()
+        com.bennybar.luli_for_reddit.core.Analytics.flushPostsOpened()
+    }
+
     /** Trims non-essential in-memory caches and releases idle video decoders under OS memory pressure. */
     fun onTrimMemory(level: Int) {
         @Suppress("DEPRECATION")

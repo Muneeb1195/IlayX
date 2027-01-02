@@ -43,6 +43,14 @@ private sealed interface PromptResult {
     data object Delete : PromptResult
 }
 
+/** Safely extracts the built-in summary style index from [picked], or null if invalid/custom. */
+internal fun parseBuiltInStyleIndex(picked: String): Int? =
+    if (picked.startsWith(SummaryPrompt.BUILT_IN)) {
+        picked.removePrefix(SummaryPrompt.BUILT_IN).toIntOrNull()?.takeIf { it in SummaryPrompts.builtIns.indices }
+    } else {
+        null
+    }
+
 /**
  * Settings › AI › Summary style: the built-in styles, the user's own prompts
  * and "New prompt…" (a custom style written there and then).
@@ -55,10 +63,13 @@ internal suspend fun pickSummaryStyle() {
         PickOption(NEW_PROMPT, "New prompt…", "Write your own instructions", Icons.Rounded.Add)
     when (val picked = pickOption(options, current) ?: return) {
         NEW_PROMPT -> newPrompt(select = true)
-        else -> if (picked.startsWith(SummaryPrompt.BUILT_IN)) {
-            app.settings.setAiSummaryStyle(picked.removePrefix(SummaryPrompt.BUILT_IN).toInt())
-        } else {
-            app.settings.setAiSummaryPrompt(picked)
+        else -> {
+            val builtInIdx = parseBuiltInStyleIndex(picked)
+            if (builtInIdx != null) {
+                app.settings.setAiSummaryStyle(builtInIdx)
+            } else if (!picked.startsWith(SummaryPrompt.BUILT_IN)) {
+                app.settings.setAiSummaryPrompt(picked)
+            }
         }
     }
 }
@@ -74,7 +85,7 @@ internal suspend fun manageMyPrompts() {
             NEW_PROMPT -> newPrompt(select = false)
             COPY_BUILT_IN -> {
                 val id = pickOption(SummaryPrompts.builtIns.map { PickOption(it.id, it.name, it.instruction.take(80)) }, null) ?: continue
-                val base = SummaryPrompts.builtIns.first { it.id == id }
+                val base = SummaryPrompts.builtIns.firstOrNull { it.id == id } ?: continue
                 newPrompt(select = false, name = "${base.name} (mine)", instruction = base.instruction)
             }
             else -> {

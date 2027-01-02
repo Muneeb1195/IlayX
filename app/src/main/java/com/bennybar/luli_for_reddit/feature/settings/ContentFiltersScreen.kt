@@ -1,6 +1,7 @@
 package com.bennybar.luli_for_reddit.feature.settings
 
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -10,6 +11,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
@@ -54,11 +56,15 @@ fun ContentFiltersScreen() {
     var hashtagInput by remember { mutableStateOf("") }
 
     Scaffold(topBar = { BloomTopBar("Content Filters") }) { pad ->
-        LazyColumn(
-            contentPadding = PaddingValues(16.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp),
+        Box(
             modifier = Modifier.fillMaxSize().padding(pad),
+            contentAlignment = Alignment.TopCenter,
         ) {
+            LazyColumn(
+                contentPadding = PaddingValues(16.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp),
+                modifier = Modifier.fillMaxWidth().widthIn(max = 720.dp),
+            ) {
             item(key = "hide_promoted") {
                 Surface(
                     shape = RoundedCornerShape(22.dp),
@@ -147,6 +153,7 @@ fun ContentFiltersScreen() {
                 )
             }
         }
+        }
     }
 }
 
@@ -161,6 +168,7 @@ private fun FilterChipSection(
     onAdd: () -> Unit,
     onRemove: (String) -> Unit,
 ) {
+    val slug = remember(title) { title.lowercase().replace(Regex("[^a-z0-9]+"), "_").trim('_') }
     Surface(
         shape = RoundedCornerShape(22.dp),
         color = MaterialTheme.colorScheme.surfaceContainerLow,
@@ -177,10 +185,14 @@ private fun FilterChipSection(
                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
                     keyboardActions = KeyboardActions(onDone = { if (input.isNotBlank()) onAdd() }),
                     shape = RoundedCornerShape(16.dp),
-                    modifier = Modifier.weight(1f),
+                    modifier = Modifier.weight(1f).testTag("filter_input_$slug"),
                 )
-                IconButton(enabled = input.isNotBlank(), onClick = onAdd) {
-                    Icon(Icons.Rounded.Add, "Add")
+                IconButton(
+                    enabled = input.isNotBlank(),
+                    onClick = onAdd,
+                    modifier = Modifier.testTag("filter_add_$slug"),
+                ) {
+                    Icon(Icons.Rounded.Add, "Add to $title")
                 }
             }
             if (items.isNotEmpty()) {

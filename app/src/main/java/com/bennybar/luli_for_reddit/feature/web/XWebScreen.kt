@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.ContentCopy
@@ -55,11 +56,15 @@ import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
 import com.bennybar.luli_for_reddit.app
 import com.bennybar.luli_for_reddit.core.LinkUtils
 import com.bennybar.luli_for_reddit.core.XConstants
+import com.bennybar.luli_for_reddit.core.XDeepLinks
 import com.bennybar.luli_for_reddit.core.net.WebSessionCookies
 import com.bennybar.luli_for_reddit.core.net.XWebViewSupport
 import com.bennybar.luli_for_reddit.nav.LocalNavigator
@@ -67,6 +72,14 @@ import com.bennybar.luli_for_reddit.ui.Loading
 import kotlinx.coroutines.launch
 
 internal fun shouldAutoRecoverWebViewCrash(crashCount: Int): Boolean = crashCount <= 2
+
+/** Resolves a safe shareable/external HTTP(S) URL from WebView state, never exposing `about:blank` or unsafe schemes. */
+internal fun resolveShareableWebUrl(currentUrl: String?, fallbackUrl: String): String {
+    val cleaned = LinkUtils.cleanUrl(currentUrl)
+    if (XDeepLinks.isSafeHttpUrl(cleaned)) return cleaned
+    val fallbackClean = LinkUtils.cleanUrl(fallbackUrl)
+    return if (XDeepLinks.isSafeHttpUrl(fallbackClean)) fallbackClean else XConstants.ACCOUNT_SETTINGS_URL
+}
 
 /**
  * Signed-in in-app X Web utility (adapted from Ilay's `RedditWebScreen`).
@@ -121,10 +134,17 @@ fun XWebScreen(
         }
     }
 
+    LifecycleEventEffect(Lifecycle.Event.ON_PAUSE) {
+        runCatching { web?.onPause() }
+    }
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
+        runCatching { web?.onResume() }
+    }
+
     Scaffold(
         topBar = {
             TopAppBar(
-                title = { Text(title) },
+                title = { Text(title, maxLines = 1, overflow = TextOverflow.Ellipsis) },
                 navigationIcon = {
                     IconButton(
                         onClick = { nav.pop() },
@@ -160,7 +180,7 @@ fun XWebScreen(
                     }
                     IconButton(
                         onClick = {
-                            val current = LinkUtils.cleanUrl(web?.url ?: safeInitialUrl).ifBlank { safeInitialUrl }
+                            val current = resolveShareableWebUrl(web?.url, safeInitialUrl)
                             nav.copyToClipboard(current, "Link copied")
                         },
                         modifier = Modifier.testTag("x_web_copy_link"),
@@ -169,7 +189,7 @@ fun XWebScreen(
                     }
                     IconButton(
                         onClick = {
-                            val current = LinkUtils.cleanUrl(web?.url ?: safeInitialUrl).ifBlank { safeInitialUrl }
+                            val current = resolveShareableWebUrl(web?.url, safeInitialUrl)
                             nav.openExternal(current)
                         },
                         modifier = Modifier.testTag("x_web_open_external"),
@@ -221,13 +241,14 @@ fun XWebScreen(
                     Column(
                         modifier = Modifier
                             .align(Alignment.Center)
+                            .widthIn(max = 480.dp)
                             .padding(24.dp),
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
                         Icon(
                             Icons.Rounded.Warning,
-                            contentDescription = null,
+                            contentDescription = "Warning",
                             tint = MaterialTheme.colorScheme.error,
                             modifier = Modifier.size(40.dp),
                         )
@@ -316,8 +337,12 @@ fun XWebScreen(
                                             request: WebResourceRequest?,
                                         ): Boolean {
                                             val target = request?.url ?: return true
-                                            if (XWebViewSupport.shouldBlockExternalScheme(target.scheme)) return true
                                             val targetStr = target.toString()
+                                            if (target.scheme.equals("http", ignoreCase = true)) {
+                                                nav.openLink(targetStr)
+                                                return true
+                                            }
+                                            if (XWebViewSupport.shouldBlockExternalScheme(target.scheme)) return true
                                             if (!XWebViewSupport.isTrustedInteractiveXUrl(targetStr)) {
                                                 nav.openLink(targetStr)
                                                 return true

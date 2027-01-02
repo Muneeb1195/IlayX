@@ -33,9 +33,33 @@ object LauncherShortcuts {
     const val ACTION_COMPOSE = "com.bennybar.luli_for_reddit.SHORTCUT_COMPOSE"
     private const val MAX_PROFILES = 2
 
+    private val HANDLE_REGEX = Regex("""^[A-Za-z0-9_]{1,15}$""")
+
+    /** Sanitizes, validates, and case-insensitively deduplicates profile shortcut candidates. */
+    internal fun sanitizeProfileShortcuts(
+        profiles: List<Pair<String, String>>,
+        maxProfiles: Int = MAX_PROFILES,
+    ): List<Pair<String, String>> {
+        if (maxProfiles <= 0) return emptyList()
+        val seen = HashSet<String>()
+        val out = ArrayList<Pair<String, String>>(maxProfiles)
+        for ((rawHandle, avatar) in profiles) {
+            val clean = rawHandle.trim().removePrefix("@")
+            if (!HANDLE_REGEX.matches(clean)) continue
+            val key = clean.lowercase(java.util.Locale.US)
+            if (seen.add(key)) {
+                out += clean to avatar.trim()
+                if (out.size >= maxProfiles) break
+            }
+        }
+        return out
+    }
+
     fun start(context: Context, scope: CoroutineScope, recentProfiles: Flow<List<RecentProfile>>) {
         scope.launch {
-            recentProfiles.map { list -> list.take(MAX_PROFILES).map { it.handle to it.avatarUrl } }
+            recentProfiles.map { list ->
+                sanitizeProfileShortcuts(list.map { it.handle to it.avatarUrl })
+            }
                 .distinctUntilChanged()
                 .collectLatest { publish(context, it) }
         }
@@ -55,8 +79,9 @@ object LauncherShortcuts {
             .setIntent(Intent(ACTION_COMPOSE).setComponent(activity))
             .setRank(1)
             .build()
-        val profileShortcuts = profiles.mapIndexed { i, (handle, avatar) ->
-            ShortcutInfoCompat.Builder(context, "x_${handle.lowercase()}")
+        val safeProfiles = sanitizeProfileShortcuts(profiles)
+        val profileShortcuts = safeProfiles.mapIndexed { i, (handle, avatar) ->
+            ShortcutInfoCompat.Builder(context, "x_${handle.lowercase(java.util.Locale.US)}")
                 .setShortLabel("@$handle")
                 .setLongLabel("@$handle on X")
                 .setIcon(
