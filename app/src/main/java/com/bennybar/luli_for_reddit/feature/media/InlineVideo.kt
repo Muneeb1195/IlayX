@@ -247,9 +247,15 @@ class InlineVideoPool(private val context: Context) {
     }
 
     /** Releases the pooled ExoPlayer decoder under memory pressure or sign-out; recreated on demand. */
-    fun releasePlayer() {
-        val p = player ?: return
-        activeUrl?.let { url -> positions[url] = p.currentPosition }
+    fun releasePlayer(clearPositions: Boolean = false) {
+        val p = player ?: run {
+            if (clearPositions) positions.clear()
+            return
+        }
+        activeUrl?.let { url ->
+            positions[url] = if (_ended.value || p.playbackState == Player.STATE_ENDED) 0L else p.currentPosition
+        }
+        if (clearPositions) positions.clear()
         sound(p, muted = true)
         p.stop()
         p.clearMediaItems()
@@ -354,7 +360,12 @@ class InlineVideoPool(private val context: Context) {
     }
 
     /** Where the feed's clip for [url] is (or was left), for the full-screen viewer to continue. */
-    fun position(url: String): Long? = if (url == activeUrl) player?.currentPosition else positions[url]
+    fun position(url: String): Long? = if (url == activeUrl) {
+        val p = player
+        if (_ended.value || p?.playbackState == Player.STATE_ENDED) 0L else p?.currentPosition
+    } else {
+        positions[url]
+    }
 
     fun attach(view: TextureView) = player().setVideoTextureView(view)
     fun detach(view: TextureView) {
@@ -372,7 +383,11 @@ class InlineVideoPool(private val context: Context) {
         if (bestKey == current && best?.url == activeUrl) return
 
         val p = player
-        activeUrl?.let { url -> p?.let { positions[url] = it.currentPosition } }
+        activeUrl?.let { url ->
+            p?.let {
+                positions[url] = if (_ended.value || it.playbackState == Player.STATE_ENDED) 0L else it.currentPosition
+            }
+        }
         if (best == null) {
             _active.value = null
             activeUrl = null

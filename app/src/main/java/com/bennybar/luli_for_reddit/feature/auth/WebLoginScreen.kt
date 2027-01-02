@@ -196,7 +196,7 @@ fun WebLoginScreen(
         scope.launch {
             try {
                 app.session.loginWithWebSession(fullCookie)
-                if (clearFirst) nav.pop()
+                if (clearFirst || app.session.hasAccount) nav.pop()
             } catch (e: CancellationException) {
                 done = false
                 signingIn = false
@@ -309,7 +309,8 @@ fun WebLoginScreen(
                 title = { Text(if (clearFirst) "Add X Account" else "Sign in to X") },
                 navigationIcon = {
                     IconButton(
-                        onClick = { nav.pop() },
+                        onClick = { if (!signingIn) nav.pop() },
+                        enabled = !signingIn,
                         modifier = Modifier.testTag("web_login_close"),
                     ) {
                         Icon(Icons.Rounded.Close, contentDescription = "Close")

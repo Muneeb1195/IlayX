@@ -49,7 +49,8 @@ object GitHubReleaseChecker {
             .header("User-Agent", "Ilay-for-X/${XConstants.APP_VERSION}")
             .build()
         Http.client.await(req).use { resp ->
-            if (!resp.isSuccessful) return@withContext null
+            if (resp.code == 404) return@withContext null
+            if (!resp.isSuccessful) error("GitHub Releases returned HTTP ${resp.code}")
             val body = resp.body.string()
             val abis = runCatching { Build.SUPPORTED_ABIS?.toList() }.getOrNull().orEmpty()
             parseLatestReleaseJson(body, abis)

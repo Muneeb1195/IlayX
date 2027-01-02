@@ -467,7 +467,8 @@ fun CommunityFeedScreen(communityId: String, communityName: String) {
         },
         modifier = Modifier.collapsingHeader(collapsing),
         floatingActionButton = {
-            if (app.session.isSignedIn) {
+            val sessionState by app.session.state.collectAsStateWithLifecycle()
+            if (sessionState is com.bennybar.luli_for_reddit.auth.SessionState.LoggedIn) {
                 FloatingActionButton(
                     onClick = { nav.openComposer(communityId = communityId, communityName = resolvedName) },
                     modifier = Modifier.testTag("community_compose_fab"),

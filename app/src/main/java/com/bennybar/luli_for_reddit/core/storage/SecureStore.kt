@@ -65,7 +65,7 @@ internal object AesGcmEnvelope {
         if (!encoded.startsWith(PREFIX)) return null
         val packed = runCatching { Base64.getDecoder().decode(encoded.removePrefix(PREFIX)) }.getOrNull()
             ?: return null
-        if (packed.size <= IV_BYTES + (TAG_BITS / 8)) return null
+        if (packed.size < IV_BYTES + (TAG_BITS / 8)) return null
         val iv = packed.copyOfRange(0, IV_BYTES)
         val ciphertext = packed.copyOfRange(IV_BYTES, packed.size)
         return runCatching {
@@ -86,13 +86,14 @@ internal object AesGcmEnvelope {
 class SecureStore(private val context: Context) {
     private val mutex = Mutex()
     private val accountsMutex = Mutex()
+    private val keyLock = Any()
     @Volatile private var cachedKey: SecretKey? = null
     @Volatile private var prefs: SharedPreferences? = null
 
     private fun openPrefs(): SharedPreferences =
         prefs ?: context.getSharedPreferences(FILE_V2, Context.MODE_PRIVATE).also { prefs = it }
 
-    private fun getOrCreateSecretKey(): SecretKey {
+    private fun getOrCreateSecretKey(): SecretKey = synchronized(keyLock) {
         cachedKey?.let { return it }
         val ks = KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
         val existing = (ks.getEntry(KEY_ALIAS, null) as? KeyStore.SecretKeyEntry)?.secretKey
@@ -183,8 +184,17 @@ class SecureStore(private val context: Context) {
             ?: accountsMap().values.firstOrNull { it.handle.equals(handle, ignoreCase = true) }
     }
 
-    private suspend fun accountsMap(): MutableMap<String, XAccountSession> {
-        val raw = readOrNull(K_X_ACCOUNTS)
+    private suspend fun accountsMap(requireReadableIfPresent: Boolean = false): MutableMap<String, XAccountSession> {
+        val raw = if (requireReadableIfPresent) {
+            val exists = withContext(Dispatchers.IO) { openPrefs().contains(KEY_PREFIX + K_X_ACCOUNTS) }
+            val value = read(K_X_ACCOUNTS)
+            if (exists && value == null) {
+                throw IllegalStateException("Stored accounts could not be decrypted; aborting update to prevent data loss.")
+            }
+            value
+        } else {
+            readOrNull(K_X_ACCOUNTS)
+        }
         if (raw.isNullOrEmpty()) return linkedMapOf()
         return runCatching {
             val obj = AppJson.parseToJsonElement(raw).jsonObject
@@ -194,7 +204,9 @@ class SecureStore(private val context: Context) {
                 if (parsed != null) out[k.lowercase()] = parsed
             }
             out
-        }.getOrElse { linkedMapOf() }
+        }.getOrElse {
+            if (requireReadableIfPresent) throw it else linkedMapOf()
+        }
     }
 
     private suspend fun saveAccountsMap(map: Map<String, XAccountSession>) {
@@ -211,7 +223,7 @@ class SecureStore(private val context: Context) {
     suspend fun accountHandles(): List<String> = accountsMap().values.map { it.handle }
 
     suspend fun saveActiveAccount(account: XAccountSession) = accountsMutex.withLock {
-        val m = accountsMap()
+        val m = accountsMap(requireReadableIfPresent = true)
         m[account.handle.lowercase()] = account
         saveAccountsMap(m)
         write(K_ACTIVE_HANDLE, account.handle)
@@ -223,7 +235,7 @@ class SecureStore(private val context: Context) {
      */
     suspend fun updateAccountCookie(accountHandle: String, newCookieHeader: String) = accountsMutex.withLock {
         val key = accountHandle.lowercase()
-        val m = accountsMap()
+        val m = accountsMap(requireReadableIfPresent = true)
         val existing = m[key] ?: return@withLock
         val auth = WebSessionCookies.cookieValue(newCookieHeader, "auth_token").orEmpty().ifBlank { existing.authToken }
         val ct0 = WebSessionCookies.cookieValue(newCookieHeader, "ct0").orEmpty().ifBlank { existing.ct0 }
@@ -242,7 +254,7 @@ class SecureStore(private val context: Context) {
         avatarUrl: String,
     ) = accountsMutex.withLock {
         val key = accountHandle.lowercase()
-        val m = accountsMap()
+        val m = accountsMap(requireReadableIfPresent = true)
         val existing = m[key] ?: return@withLock
         m[key] = existing.copy(
             userId = userId.ifBlank { existing.userId },
@@ -253,13 +265,13 @@ class SecureStore(private val context: Context) {
     }
 
     suspend fun activateAccount(handle: String): XAccountSession? = accountsMutex.withLock {
-        val acct = accountsMap()[handle.lowercase()] ?: return@withLock null
+        val acct = accountsMap(requireReadableIfPresent = true)[handle.lowercase()] ?: return@withLock null
         write(K_ACTIVE_HANDLE, acct.handle)
         acct
     }
 
     suspend fun removeAccountEntry(handle: String) = accountsMutex.withLock {
-        val m = accountsMap()
+        val m = accountsMap(requireReadableIfPresent = true)
         m.remove(handle.lowercase())
         saveAccountsMap(m)
     }

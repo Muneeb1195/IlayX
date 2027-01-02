@@ -185,7 +185,7 @@ class InAppUpdateManager(
             val outDir = File(context.cacheDir, "updates").apply { mkdirs() }
             val safeTag = SAFE_TAG_REGEX.replace(release.tagName, "_")
             val finalFile = File(outDir, "ilay-for-x-$safeTag.apk")
-            val partFile = File(outDir, "ilay-for-x-$safeTag.apk.part")
+            val partFile = File(outDir, "ilay-for-x-$safeTag.$gen.apk.part")
 
             try {
                 withContext(Dispatchers.IO) {
@@ -307,8 +307,12 @@ class InAppUpdateManager(
     /** Called from Activity.onResume() to continue install right after the user grants unknown-sources permission. */
     fun onResumeRecheckPermission() {
         val current = _state.value
-        if (current is UpdateUiState.NeedsInstallPermission && current.apkFile.exists() && canInstallPackages()) {
-            installVerifiedApk(current.release, current.apkFile)
+        if (current is UpdateUiState.NeedsInstallPermission && canInstallPackages()) {
+            if (current.apkFile.exists()) {
+                installVerifiedApk(current.release, current.apkFile)
+            } else {
+                _state.value = UpdateUiState.Available(release = current.release, bannerDismissed = false)
+            }
         }
     }
 

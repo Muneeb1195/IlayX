@@ -155,8 +155,11 @@ fun FrontpageTab(bottomBarSpace: Dp) {
         if (selectedFeedKey != resolvedFeedKey) selectedFeedKey = resolvedFeedKey
     }
     val active = choices.firstOrNull { it.feedKey == resolvedFeedKey } ?: choices.first()
+    val sessionState by app.session.state.collectAsStateWithLifecycle()
+    val isSignedIn = sessionState is com.bennybar.luli_for_reddit.auth.SessionState.LoggedIn
+    val activeUserKey = (sessionState as? com.bennybar.luli_for_reddit.auth.SessionState.LoggedIn)?.session?.identity.orEmpty()
 
-    val controller = remember(active) {
+    val controller = remember(active, activeUserKey) {
         when (active) {
             HomeFeedChoice.IlayMix -> app.feed.ilayMix()
             HomeFeedChoice.ForYou -> app.feed.forYou()
@@ -248,7 +251,7 @@ fun FrontpageTab(bottomBarSpace: Dp) {
             )
         }
 
-        if (app.session.isSignedIn) {
+        if (isSignedIn) {
             val bottomBarVisible = LocalBottomBarVisible.current
             val fabBottomPadding by animateDpAsState(
                 targetValue = if (bottomBarVisible) (bottomBarSpace - 6.dp).coerceAtLeast(16.dp) else 16.dp,

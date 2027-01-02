@@ -294,7 +294,7 @@ fun TweetListView(
     }
 
     // Mark tweets as read when scrolled past (original Ilay markReadOnScroll), throttled off fling ticks.
-    LaunchedEffect(listState, settings.markReadOnScroll, visibleTweets) {
+    LaunchedEffect(listState, settings.markReadOnScroll, settings.trackHistory, visibleTweets) {
         if (!settings.markReadOnScroll || !settings.trackHistory) return@LaunchedEffect
         var prevFirst = listState.firstVisibleItemIndex
         snapshotFlow { listState.firstVisibleItemIndex }

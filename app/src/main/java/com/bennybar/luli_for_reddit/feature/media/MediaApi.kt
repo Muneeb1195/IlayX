@@ -421,7 +421,7 @@ fun MediaViewerHost(stack: ViewerStack) {
         }
     }
     val covered = stack.entries.isNotEmpty()
-    LaunchedEffect(covered) { app.media.inlinePlayer.setCovered(covered) }
+    LaunchedEffect(covered) { app.media.setCoveredIfInitialized(covered) }
     for (entry in stack.entries) {
         key(entry.id) {
             val growth = remember(entry.id) { Growth(entry.viewer) }

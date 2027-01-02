@@ -55,11 +55,27 @@ object XMediaAuth {
         return true
     }
 
-    /** OkHttp interceptor shared by Coil, ExoPlayer, and SaveMedia for authenticated DM media. */
+    /** OkHttp network interceptor shared by Coil, ExoPlayer, and SaveMedia for authenticated DM media. */
     fun interceptor(accountProvider: () -> XAccountSession?): Interceptor = Interceptor { chain ->
         val orig = chain.request()
         if (!orig.url.isHttps || !isAuthenticatedDmMediaHost(orig.url.host)) {
-            return@Interceptor chain.proceed(orig)
+            // Strip any credentials that OkHttp might have carried forward across a 3xx redirect.
+            val stripped = if (
+                orig.header("Cookie") != null ||
+                orig.header("Authorization") != null ||
+                orig.header("x-csrf-token") != null ||
+                orig.header("x-twitter-auth-type") != null
+            ) {
+                orig.newBuilder()
+                    .removeHeader("Cookie")
+                    .removeHeader("Authorization")
+                    .removeHeader("x-csrf-token")
+                    .removeHeader("x-twitter-auth-type")
+                    .build()
+            } else {
+                orig
+            }
+            return@Interceptor chain.proceed(stripped)
         }
         val acct = runCatching { accountProvider() }.getOrNull() ?: return@Interceptor chain.proceed(orig)
         val builder = orig.newBuilder()

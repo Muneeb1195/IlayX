@@ -42,7 +42,7 @@ class XMediaUploader(
         forDm: Boolean = false,
         onProgress: ((Float) -> Unit)? = null,
     ): Result<String> = withContext(Dispatchers.IO) {
-        runCatching {
+        runCatchingCancellable {
             val mimeType = resolver.getType(uri)?.takeIf { it.isNotBlank() } ?: "image/jpeg"
             val category = when {
                 forDm -> MediaCategory.DM_IMAGE
@@ -85,7 +85,7 @@ class XMediaUploader(
         onProgress: ((Float) -> Unit)?,
         openStream: () -> InputStream,
     ): Result<String> = withContext(Dispatchers.IO) {
-        runCatching {
+        runCatchingCancellable {
             validateUploadSize(totalBytes, category)
             onProgress?.invoke(0.05f)
 
@@ -181,6 +181,16 @@ class XMediaUploader(
                     runCatching { JSONObject(resp.body.string()).optJSONObject("processing_info") }.getOrNull()
                 }
                 attempts++
+            }
+            if (processing != null) {
+                val finalState = processing.optString("state")
+                if (finalState == "failed") {
+                    val errMsg = processing.optJSONObject("error")?.optString("message").orEmpty()
+                    error(errMsg.ifBlank { "X media processing failed" })
+                }
+                if (finalState != "succeeded") {
+                    error("X media processing timed out (state=${finalState.ifBlank { "unknown" }})")
+                }
             }
             onProgress?.invoke(1f)
             mediaId

@@ -211,7 +211,8 @@ object XGraphqlParser {
         var focal: Tweet? = null
         val replyBranches = mutableListOf<ReplyBranch>()
         var bottomCursor: String? = null
-        var passedFocal = false
+        val hasFocalInPayload = containsFocalTweet(instructions, focalTweetId)
+        var passedFocal = !hasFocalInPayload
 
         for (i in 0 until instructions.length()) {
             val inst = instructions.optJSONObject(i) ?: continue
@@ -219,7 +220,7 @@ object XGraphqlParser {
             for (j in 0 until entries.length()) {
                 val entry = entries.optJSONObject(j) ?: continue
                 val entryId = entry.optString("entryId")
-                val content = entry.optJSONObject("content") ?: continue
+                val content = entry.optJSONObject("content") ?: entry.optJSONObject("item") ?: continue
                 val entryType = content.optString("entryType").ifBlank { content.optString("__typename") }
 
                 if (entryType.contains("Cursor", ignoreCase = true) || entryId.startsWith("cursor-")) {
@@ -236,8 +237,11 @@ object XGraphqlParser {
                 if (itemContent != null) {
                     val itemType = itemContent.optString("itemType")
                     if (itemType == "TimelineTimelineCursor") {
+                        val cType = itemContent.optString("cursorType")
                         val cVal = itemContent.optString("value")
-                        if (cVal.isNotBlank()) bottomCursor = cVal
+                        if (cVal.isNotBlank() && !cType.equals("Top", ignoreCase = true) && !entryId.startsWith("cursor-top")) {
+                            bottomCursor = cVal
+                        }
                         continue
                     }
                     val tweetRes = itemContent.optJSONObject("tweet_results")?.optJSONObject("result") ?: continue
@@ -658,14 +662,28 @@ object XGraphqlParser {
         for (i in 0 until instructions.length()) {
             val entries = instructions.optJSONObject(i)?.optJSONArray("entries") ?: continue
             for (j in 0 until entries.length()) {
-                val userRes = entries.optJSONObject(j)
-                    ?.optJSONObject("content")
-                    ?.optJSONObject("itemContent")
+                val content = entries.optJSONObject(j)?.optJSONObject("content") ?: continue
+                val userRes = content
+                    .optJSONObject("itemContent")
                     ?.optJSONObject("user_results")
                     ?.optJSONObject("result")
-                    ?: continue
-                parseUserObject(userRes)?.let { u ->
-                    if (seen.add(u.handle.lowercase())) users.add(u)
+                if (userRes != null) {
+                    parseUserObject(userRes)?.let { u ->
+                        if (seen.add(u.handle.lowercase())) users.add(u)
+                    }
+                    continue
+                }
+                val items = content.optJSONArray("items") ?: continue
+                for (k in 0 until items.length()) {
+                    val modUserRes = items.optJSONObject(k)
+                        ?.optJSONObject("item")
+                        ?.optJSONObject("itemContent")
+                        ?.optJSONObject("user_results")
+                        ?.optJSONObject("result")
+                        ?: continue
+                    parseUserObject(modUserRes)?.let { u ->
+                        if (seen.add(u.handle.lowercase())) users.add(u)
+                    }
                 }
             }
         }
@@ -704,91 +722,96 @@ object XGraphqlParser {
     }
 
     fun parseUserObject(rawUser: JSONObject): XUser? {
-        val core = rawUser.optJSONObject("core")
-        val legacy = rawUser.optJSONObject("legacy")
-        val avatarObj = rawUser.optJSONObject("avatar")
-        val locationObj = rawUser.optJSONObject("location")
-        val verificationObj = rawUser.optJSONObject("verification")
-        val relationshipObj = rawUser.optJSONObject("relationship_perspectives")
-        val relCounts = rawUser.optJSONObject("relationship_counts")
-        val profileBioObj = rawUser.optJSONObject("profile_bio")
+        val unwrapped = if (rawUser.optString("__typename") == "UserWithVisibilityResults") {
+            rawUser.optJSONObject("user") ?: rawUser
+        } else {
+            rawUser.optJSONObject("user") ?: rawUser
+        }
+        val core = unwrapped.optJSONObject("core")
+        val legacy = unwrapped.optJSONObject("legacy")
+        val avatarObj = unwrapped.optJSONObject("avatar")
+        val locationObj = unwrapped.optJSONObject("location")
+        val verificationObj = unwrapped.optJSONObject("verification")
+        val relationshipObj = unwrapped.optJSONObject("relationship_perspectives")
+        val relCounts = unwrapped.optJSONObject("relationship_counts")
+        val profileBioObj = unwrapped.optJSONObject("profile_bio")
 
         val handle = core?.optString("screen_name").orEmpty()
             .ifBlank { legacy?.optString("screen_name").orEmpty() }
-            .ifBlank { rawUser.optString("screen_name") }
+            .ifBlank { unwrapped.optString("screen_name") }
         if (handle.isBlank()) return null
 
         val displayName = core?.optString("name").orEmpty()
             .ifBlank { legacy?.optString("name").orEmpty() }
-            .ifBlank { rawUser.optString("name") }
+            .ifBlank { unwrapped.optString("name") }
             .ifBlank { handle }
 
-        val id = rawUser.optString("rest_id")
+        val id = unwrapped.optString("rest_id")
             .ifBlank { legacy?.optString("id_str").orEmpty() }
-            .ifBlank { rawUser.optString("id_str") }
+            .ifBlank { unwrapped.optString("id_str") }
             .ifBlank { handle }
 
         val avatarRaw = avatarObj?.optString("image_url").orEmpty()
             .ifBlank { legacy?.optString("profile_image_url_https").orEmpty() }
-            .ifBlank { rawUser.optString("profile_image_url_https") }
+            .ifBlank { unwrapped.optString("profile_image_url_https") }
         val avatar = avatarRaw.replace("_normal", "_400x400")
 
         val banner = listOf(
             legacy?.optString("profile_banner_url"),
-            rawUser.optJSONObject("profile_banner")?.optString("image_url"),
-            rawUser.optJSONObject("banner")?.optString("image_url"),
-            rawUser.optString("profile_banner_url"),
+            unwrapped.optJSONObject("profile_banner")?.optString("image_url"),
+            unwrapped.optJSONObject("banner")?.optString("image_url"),
+            unwrapped.optString("profile_banner_url"),
         ).firstNotNullOfOrNull { c ->
             c?.trim()?.takeIf { it.isNotBlank() && !it.equals("null", ignoreCase = true) }
         }.orEmpty()
 
         val rawBio = profileBioObj?.optString("description").orEmpty()
             .ifBlank { legacy?.optString("description").orEmpty() }
-            .ifBlank { rawUser.optString("description") }
+            .ifBlank { unwrapped.optString("description") }
         val descUrls = profileBioObj?.optJSONObject("entities")?.optJSONObject("description")?.optJSONArray("urls")
             ?: legacy?.optJSONObject("entities")?.optJSONObject("description")?.optJSONArray("urls")
-            ?: rawUser.optJSONObject("entities")?.optJSONObject("description")?.optJSONArray("urls")
+            ?: unwrapped.optJSONObject("entities")?.optJSONObject("description")?.optJSONArray("urls")
         val (bio, bioLinks) = parseBioWithLinks(rawBio, descUrls)
 
         val websiteUrls = profileBioObj?.optJSONObject("entities")?.optJSONObject("url")?.optJSONArray("urls")
             ?: legacy?.optJSONObject("entities")?.optJSONObject("url")?.optJSONArray("urls")
-            ?: rawUser.optJSONObject("entities")?.optJSONObject("url")?.optJSONArray("urls")
+            ?: unwrapped.optJSONObject("entities")?.optJSONObject("url")?.optJSONArray("urls")
         val rawWebsiteUrl = websiteUrls?.optJSONObject(0)
             ?.let { it.optString("expanded_url").ifBlank { it.optString("url") } }.orEmpty()
             .ifBlank { profileBioObj?.optString("url").orEmpty() }
             .ifBlank { legacy?.optString("url").orEmpty() }
-            .ifBlank { rawUser.optString("url") }
+            .ifBlank { unwrapped.optString("url") }
         val websiteUrl = LinkUtils.cleanUrl(rawWebsiteUrl)
 
         val createdAt = core?.optString("created_at").orEmpty()
             .ifBlank { legacy?.optString("created_at").orEmpty() }
-            .ifBlank { rawUser.optString("created_at") }
+            .ifBlank { unwrapped.optString("created_at") }
 
         val location = locationObj?.optString("location").orEmpty()
             .ifBlank { legacy?.optString("location").orEmpty() }
-            .ifBlank { rawUser.optString("location") }
+            .ifBlank { unwrapped.optString("location") }
 
         val followers = listOfNotNull(
             legacy?.optLong("followers_count", -1L)?.takeIf { it >= 0L },
             legacy?.optLong("normal_followers_count", -1L)?.takeIf { it >= 0L },
             relCounts?.optLong("followers", -1L)?.takeIf { it >= 0L },
-            rawUser.optLong("followers_count", -1L).takeIf { it >= 0L },
+            unwrapped.optLong("followers_count", -1L).takeIf { it >= 0L },
         ).maxOrNull() ?: 0L
 
         val following = listOfNotNull(
             legacy?.optLong("friends_count", -1L)?.takeIf { it >= 0L },
             relCounts?.optLong("following", -1L)?.takeIf { it >= 0L },
-            rawUser.optLong("friends_count", -1L).takeIf { it >= 0L },
+            unwrapped.optLong("friends_count", -1L).takeIf { it >= 0L },
         ).maxOrNull() ?: 0L
 
         val statuses = listOfNotNull(
             legacy?.optLong("statuses_count", -1L)?.takeIf { it >= 0L },
-            rawUser.optLong("statuses_count", -1L).takeIf { it >= 0L },
+            unwrapped.optLong("statuses_count", -1L).takeIf { it >= 0L },
         ).maxOrNull() ?: 0L
 
         val verifiedTypeRaw = verificationObj?.optString("verified_type").orEmpty()
             .ifBlank { legacy?.optString("verified_type").orEmpty() }
-        val isBlue = rawUser.optBoolean("is_blue_verified") ||
+        val isBlue = unwrapped.optBoolean("is_blue_verified") ||
             verificationObj?.optBoolean("verified") == true ||
             legacy?.optBoolean("verified") == true
         val verifiedType = when {
@@ -798,7 +821,7 @@ object XGraphqlParser {
             else -> VerifiedType.NONE
         }
 
-        val interstitial = rawUser.optString("profile_interstitial_type")
+        val interstitial = unwrapped.optString("profile_interstitial_type")
             .ifBlank { legacy?.optString("profile_interstitial_type").orEmpty() }
 
         return XUser(
@@ -822,10 +845,10 @@ object XGraphqlParser {
             isMuted = relationshipObj?.optBoolean("muting") == true || legacy?.optBoolean("muting") == true,
             isBlocked = relationshipObj?.optBoolean("blocking") == true || legacy?.optBoolean("blocking") == true,
             isSensitive = legacy?.optBoolean("possibly_sensitive") == true ||
-                rawUser.optBoolean("possibly_sensitive") ||
+                unwrapped.optBoolean("possibly_sensitive") ||
                 isSensitiveProfileInterstitial(interstitial),
             isProtected = legacy?.optBoolean("protected") == true ||
-                rawUser.optJSONObject("privacy")?.optBoolean("protected") == true,
+                unwrapped.optJSONObject("privacy")?.optBoolean("protected") == true,
             followsViewer = relationshipObj?.optBoolean("followed_by") == true ||
                 legacy?.optBoolean("followed_by") == true,
         )
@@ -964,13 +987,15 @@ object XGraphqlParser {
             }
         }
 
-        val parsedTweets = mutableListOf<Tweet>()
+        val parsedTweetsById = LinkedHashMap<String, Tweet>()
+        val quotedIds = HashSet<String>()
         if (tweetsMap != null) {
             val keys = tweetsMap.keys()
             while (keys.hasNext()) {
                 val tJson = tweetsMap.optJSONObject(keys.next()) ?: continue
                 val uJson = usersMap?.optJSONObject(tJson.optString("user_id_str"))
                 val qId = tJson.optString("quoted_status_id_str")
+                if (qId.isNotBlank()) quotedIds.add(qId)
                 val quoted = if (qId.isNotBlank()) {
                     tweetsMap.optJSONObject(qId)?.let { qtJson ->
                         val qUser = usersMap?.optJSONObject(qtJson.optString("user_id_str"))
@@ -979,11 +1004,45 @@ object XGraphqlParser {
                 } else {
                     null
                 }
-                parsedTweets.add(parseLegacyTweet(tJson, uJson, quoted))
+                val parsed = parseLegacyTweet(tJson, uJson, quoted)
+                parsedTweetsById[parsed.id] = parsed
             }
         }
-        val sorted = parsedTweets.sortedByDescending { it.createdAtEpochMs }
-        return TimelinePage(tweets = sorted) to parsedUsers
+        // Extract ordering & bottomCursor from timeline.instructions when present; avoid duplicating quoted tweets.
+        val timelineInstructions = root.optJSONObject("timeline")?.optJSONArray("instructions")
+        val orderedIds = mutableListOf<String>()
+        var bottomCursor: String? = null
+        if (timelineInstructions != null) {
+            for (i in 0 until timelineInstructions.length()) {
+                val inst = timelineInstructions.optJSONObject(i) ?: continue
+                val addEntries = inst.optJSONObject("addEntries")?.optJSONArray("entries")
+                    ?: inst.optJSONArray("entries")
+                    ?: continue
+                for (j in 0 until addEntries.length()) {
+                    val entry = addEntries.optJSONObject(j) ?: continue
+                    val entryId = entry.optString("entryId")
+                    val content = entry.optJSONObject("content") ?: continue
+                    val operation = content.optJSONObject("operation")
+                    val cursor = operation?.optJSONObject("cursor")
+                    if (cursor != null) {
+                        val cType = cursor.optString("cursorType")
+                        val cVal = cursor.optString("value")
+                        if (cVal.isNotBlank() && (cType.equals("Bottom", ignoreCase = true) || entryId.startsWith("cursor-bottom"))) {
+                            bottomCursor = cVal
+                        }
+                        continue
+                    }
+                    val tid = content.optJSONObject("item")?.optJSONObject("content")?.optJSONObject("tweet")?.optString("id").orEmpty()
+                    if (tid.isNotBlank()) orderedIds.add(tid)
+                }
+            }
+        }
+        val sorted = if (orderedIds.isNotEmpty()) {
+            orderedIds.distinct().mapNotNull { parsedTweetsById[it] }
+        } else {
+            parsedTweetsById.values.filter { it.id !in quotedIds }.sortedByDescending { it.createdAtEpochMs }
+        }
+        return TimelinePage(tweets = sorted, bottomCursor = bottomCursor) to parsedUsers
     }
 
     // =========================================================================
@@ -1630,6 +1689,34 @@ object XGraphqlParser {
         if (rawType.isBlank()) return false
         val l = rawType.lowercase(Locale.US)
         return l.contains("sensitive") || l.contains("adult") || l.contains("nsfw")
+    }
+
+    private fun containsFocalTweet(instructions: JSONArray, focalTweetId: String): Boolean {
+        if (focalTweetId.isBlank()) return false
+        for (i in 0 until instructions.length()) {
+            val inst = instructions.optJSONObject(i) ?: continue
+            val entries = inst.optJSONArray("entries") ?: inst.optJSONArray("moduleItems") ?: continue
+            for (j in 0 until entries.length()) {
+                val entry = entries.optJSONObject(j) ?: continue
+                val content = entry.optJSONObject("content") ?: entry.optJSONObject("item") ?: continue
+                val itemContent = content.optJSONObject("itemContent")
+                if (itemContent != null) {
+                    val res = itemContent.optJSONObject("tweet_results")?.optJSONObject("result")
+                    if (res?.optString("rest_id") == focalTweetId || res?.optJSONObject("tweet")?.optString("rest_id") == focalTweetId) {
+                        return true
+                    }
+                }
+                val items = content.optJSONArray("items") ?: continue
+                for (k in 0 until items.length()) {
+                    val res = items.optJSONObject(k)?.optJSONObject("item")?.optJSONObject("itemContent")
+                        ?.optJSONObject("tweet_results")?.optJSONObject("result")
+                    if (res?.optString("rest_id") == focalTweetId || res?.optJSONObject("tweet")?.optString("rest_id") == focalTweetId) {
+                        return true
+                    }
+                }
+            }
+        }
+        return false
     }
 
     private fun findInstructionsArray(node: JSONObject): JSONArray? {

@@ -63,19 +63,11 @@ class IlayApp : Application(), SingletonImageLoader.Factory {
                 ) {
                     builder.header("Referer", "https://x.com/")
                 }
-                if (com.bennybar.luli_for_reddit.core.net.XMediaAuth.isAuthenticatedDmMediaHost(host)) {
-                    val acct = runCatching { app.session.account }.getOrNull()
-                    if (acct != null) {
-                        com.bennybar.luli_for_reddit.core.net.XMediaAuth.applyHeadersIfScoped(
-                            builder = builder,
-                            request = orig,
-                            cookieHeader = acct.cookieHeader,
-                            ct0 = acct.ct0,
-                        )
-                    }
-                }
                 chain.proceed(builder.build())
             }
+            .addNetworkInterceptor(
+                com.bennybar.luli_for_reddit.core.net.XMediaAuth.interceptor { app.session.account },
+            )
             .build()
 
         return ImageLoader.Builder(context)

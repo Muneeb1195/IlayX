@@ -269,8 +269,12 @@ fun ThreadDetailScreen(tweetId: String, authorHandle: String = "") {
             runCatchingCancellable { app.repository.tweetDetail(tweetId, cursor = cursor, rankingMode = replySort.mode) }
                 .onSuccess { more ->
                     val current = thread ?: return@onSuccess
-                    val existing = current.replyBranches.flatMap { it.tweets }.mapTo(HashSet()) { it.id }
-                    val added = more.replyBranches.filter { br -> br.tweets.any { it.id !in existing } }
+                    val seenIds = current.replyBranches.flatMap { it.tweets }.mapTo(HashSet()) { it.id }
+                    val added = more.replyBranches.mapNotNull { br ->
+                        val fresh = br.tweets.filter { seenIds.add(it.id) }
+                        if (fresh.isNotEmpty() || !br.showMoreCursor.isNullOrBlank()) br.copy(tweets = fresh)
+                        else null
+                    }
                     val updated = current.copy(
                         replyBranches = current.replyBranches + added,
                         bottomCursor = more.bottomCursor,
@@ -357,10 +361,14 @@ fun ThreadDetailScreen(tweetId: String, authorHandle: String = "") {
     val view = rememberView()
     val railColors = rememberDepthRailColors()
     val focusRequester = remember { FocusRequester() }
+    val sessionState by app.session.state.collectAsStateWithLifecycle()
+    val isSignedIn = sessionState is com.bennybar.luli_for_reddit.auth.SessionState.LoggedIn
+    var initialCollapseApplied by remember(tweetId) { mutableStateOf(false) }
     LaunchedEffect(thread?.replyBranches) {
-        if (settings.collapseTopLevel && collapsedIds.isEmpty()) {
+        if (settings.collapseTopLevel && !initialCollapseApplied && !thread?.replyBranches.isNullOrEmpty()) {
             val topIds = thread?.replyBranches.orEmpty().mapNotNull { it.tweets.firstOrNull()?.id }.toSet()
             if (topIds.isNotEmpty()) setCollapsedIds(topIds)
+            initialCollapseApplied = true
         }
     }
     LaunchedEffect(settings.volumeKeyNavigation) {
@@ -445,7 +453,7 @@ fun ThreadDetailScreen(tweetId: String, authorHandle: String = "") {
             }
         },
         bottomBar = {
-            if (focal != null && app.session.isSignedIn) {
+            if (focal != null && isSignedIn) {
                 Surface(
                     tonalElevation = 3.dp,
                     color = MaterialTheme.colorScheme.surfaceContainer,

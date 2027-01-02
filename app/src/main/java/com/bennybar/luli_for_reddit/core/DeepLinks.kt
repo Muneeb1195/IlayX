@@ -248,16 +248,16 @@ suspend fun resolveAndCleanUrl(rawUrl: String): String {
 
     val res = ShortLinkResolverCache.coalescer.run(normalized) {
         withContext(Dispatchers.IO) {
-            runCatching {
+            com.bennybar.luli_for_reddit.core.net.runCatchingCancellable {
                 var current = normalized
                 repeat(4) {
                     if (!LinkPreviewResolver.isSafePublicUrl(current) ||
                         !LinkPreviewResolver.resolvesToPublicAddressesOnly(current)
                     ) {
-                        return@runCatching current
+                        return@runCatchingCancellable current
                     }
                     // Try lightweight HEAD first, then bounded GET if t.co answers 200 OK with HTML meta-refresh.
-                    val nextFromHead = runCatching {
+                    val nextFromHead = com.bennybar.luli_for_reddit.core.net.runCatchingCancellable {
                         val req = Request.Builder()
                             .url(current)
                             .header("User-Agent", XConstants.WEB_USER_AGENT)
@@ -268,7 +268,7 @@ suspend fun resolveAndCleanUrl(rawUrl: String): String {
                         }
                     }.getOrNull()
 
-                    val nextRaw = nextFromHead ?: runCatching {
+                    val nextRaw = nextFromHead ?: com.bennybar.luli_for_reddit.core.net.runCatchingCancellable {
                         val req = Request.Builder()
                             .url(current)
                             .header("User-Agent", XConstants.WEB_USER_AGENT)
@@ -289,16 +289,16 @@ suspend fun resolveAndCleanUrl(rawUrl: String): String {
                         }
                     }.getOrNull()
 
-                    if (nextRaw.isNullOrBlank()) return@runCatching LinkUtils.cleanUrl(current)
+                    if (nextRaw.isNullOrBlank()) return@runCatchingCancellable LinkUtils.cleanUrl(current)
                     val resolvedHop = runCatching { URI(current).resolve(nextRaw).toString() }.getOrNull()
-                        ?: return@runCatching LinkUtils.cleanUrl(current)
+                        ?: return@runCatchingCancellable LinkUtils.cleanUrl(current)
                     if (!LinkPreviewResolver.isSafePublicUrl(resolvedHop)) {
-                        return@runCatching LinkUtils.cleanUrl(current)
+                        return@runCatchingCancellable LinkUtils.cleanUrl(current)
                     }
                     val cleanedHop = LinkUtils.cleanUrl(resolvedHop)
                     if (!XDeepLinks.isTcoShortLink(cleanedHop)) {
                         ShortLinkResolverCache.cache.put(normalized, cleanedHop)
-                        return@runCatching cleanedHop
+                        return@runCatchingCancellable cleanedHop
                     }
                     current = cleanedHop
                 }

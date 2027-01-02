@@ -15,6 +15,11 @@ class UserColors(private val prefs: Prefs) {
     /** Lowercase username to 0xRRGGBB. */
     val colors: StateFlow<Map<String, Int>> = _colors
 
+    /** Re-reads stored user colors from [Prefs] (e.g. after restoring a backup). */
+    fun reload() {
+        _colors.value = load()
+    }
+
     private fun load(): Map<String, Int> =
         prefs.getStringList(KEY).orEmpty().mapNotNull { e ->
             val name = e.substringBefore('=', "").ifEmpty { return@mapNotNull null }

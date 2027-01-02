@@ -42,6 +42,11 @@ class XClient(
         onRateLimitUpdate = onRateLimitUpdate,
     )
 
+    /** Registers a callback invoked when response `Set-Cookie` headers rotate cookies/ct0. */
+    fun setOnAccountCookiesUpdated(cb: ((XAccountSession) -> Unit)?) {
+        transport.onAccountCookiesUpdated = cb
+    }
+
     /** Called by SessionManager whenever the active account changes or signs out. */
     fun setActiveAccount(account: XAccountSession?) = transport.setActiveAccount(account)
 
@@ -70,11 +75,14 @@ class XClient(
             .put("latestControlAvailable", true)
             .put("requestContext", if (cursor.isNullOrBlank()) "launch" else "ptr")
             .put("withCommunity", true)
+            .put("seenTweetIds", JSONArray())
         if (!cursor.isNullOrBlank()) vars.put("cursor", cursor)
         val getRes = transport.executeGraphqlGet("HomeTimeline", vars, account, forceNetwork = forceNetwork)
         val err = getRes.exceptionOrNull()
         if (err is XApiException.NotFoundOrInvalidTxId || (err is XApiException && err.httpCode == 405)) {
-            return transport.executeGraphqlPost("HomeTimeline", vars, account, allowSelfHeal = false)
+            val postRes = transport.executeGraphqlPost("HomeTimeline", vars, account, allowSelfHeal = false, forceHttpMethod = true)
+            if (postRes.isSuccess) registry.recordMethod("HomeTimeline", "POST")
+            return postRes
         }
         return getRes
     }
@@ -90,11 +98,14 @@ class XClient(
             .put("includePromotedContent", false)
             .put("latestControlAvailable", true)
             .put("requestContext", if (cursor.isNullOrBlank()) "launch" else "ptr")
+            .put("seenTweetIds", JSONArray())
         if (!cursor.isNullOrBlank()) vars.put("cursor", cursor)
         val getRes = transport.executeGraphqlGet("HomeLatestTimeline", vars, account, forceNetwork = forceNetwork)
         val err = getRes.exceptionOrNull()
         if (err is XApiException.NotFoundOrInvalidTxId || (err is XApiException && err.httpCode == 405)) {
-            return transport.executeGraphqlPost("HomeLatestTimeline", vars, account, allowSelfHeal = false)
+            val postRes = transport.executeGraphqlPost("HomeLatestTimeline", vars, account, allowSelfHeal = false, forceHttpMethod = true)
+            if (postRes.isSuccess) registry.recordMethod("HomeLatestTimeline", "POST")
+            return postRes
         }
         return getRes
     }
@@ -112,6 +123,7 @@ class XClient(
     ): Result<String> {
         val vars = JSONObject()
             .put("focalTweetId", tweetId)
+            .put("referrer", "profile")
             .put("with_rux_injections", false)
             .put("rankingMode", rankingMode)
             .put("includePromotedContent", false)
@@ -119,7 +131,6 @@ class XClient(
             .put("withQuickPromoteEligibilityTweetFields", true)
             .put("withBirdwatchNotes", true)
             .put("withVoice", true)
-            .put("withV2Timeline", true)
         if (!cursor.isNullOrBlank()) vars.put("cursor", cursor)
         return transport.executeGraphqlGet(
             operationName = "TweetDetail",
@@ -187,21 +198,22 @@ class XClient(
     }
 
     suspend fun fetchUserByScreenName(account: XAccountSession, handle: String): Result<String> {
+        val clean = handle.trim().removePrefix("@")
+        val encoded = java.net.URLEncoder.encode(clean, "UTF-8")
         val vars = JSONObject()
-            .put("screen_name", handle.trim().removePrefix("@"))
-            .put("withSafetyModeUserFields", true)
+            .put("screen_name", clean)
+            .put("withGrokTranslatedBio", false)
         return transport.executeGraphqlGet(
             operationName = "UserByScreenName",
             variables = vars,
             account = account,
-            refererOverride = "${XConstants.BASE_URL}/${handle.trim().removePrefix("@")}",
+            refererOverride = "${XConstants.BASE_URL}/$encoded",
         )
     }
 
     suspend fun fetchUserByRestId(account: XAccountSession, userId: String): Result<String> {
         val vars = JSONObject()
             .put("userId", userId)
-            .put("withSafetyModeUserFields", true)
         return transport.executeGraphqlGet("UserByRestId", vars, account)
     }
 
@@ -222,15 +234,12 @@ class XClient(
             .put("count", count)
             .put("includePromotedContent", false)
             .put("withVoice", true)
-            .put("withV2Timeline", true)
         when (operationName) {
             "UserTweets" -> {
                 vars.put("withQuickPromoteEligibilityTweetFields", true)
             }
             "UserTweetsAndReplies" -> {
-                vars.put("includePromotedContent", true)
                 vars.put("withCommunity", true)
-                vars.put("withVoice", true)
             }
             "UserMedia" -> {
                 vars.put("withClientEventToken", false)
@@ -238,7 +247,7 @@ class XClient(
             }
             "Likes" -> {
                 vars.put("withClientEventToken", false)
-                vars.put("withBirdwatchNotes", true)
+                vars.put("withBirdwatchNotes", false)
             }
             "UserHighlightsTweets" -> Unit
         }
@@ -265,7 +274,7 @@ class XClient(
     ): Result<String> {
         val vars = JSONObject()
             .put("count", count)
-            .put("includePromotedContent", true)
+            .put("includePromotedContent", false)
         if (!cursor.isNullOrBlank()) vars.put("cursor", cursor)
         return transport.executeGraphqlGet(
             operationName = "Bookmarks",
@@ -294,15 +303,32 @@ class XClient(
             .put("count", count)
             .put("querySource", "typed_query")
             .put("product", product)
+            .put("withGrokTranslatedBio", false)
         if (!cursor.isNullOrBlank()) vars.put("cursor", cursor)
-        return transport.executeGraphqlGet(
+        val referer = searchPageUrl(query, product)
+        val getRes = transport.executeGraphqlGet(
             operationName = "SearchTimeline",
             variables = vars,
             account = account,
-            refererOverride = searchPageUrl(query, product),
+            refererOverride = referer,
             useFastClient = true,
             allowBrowserHeal = allowBrowserHeal,
         )
+        val err = getRes.exceptionOrNull()
+        if (err is XApiException.NotFoundOrInvalidTxId || (err is XApiException && err.httpCode == 405)) {
+            val postRes = transport.executeGraphqlPost(
+                operationName = "SearchTimeline",
+                variables = vars,
+                account = account,
+                refererOverride = referer,
+                useFastClient = true,
+                allowSelfHeal = false,
+                forceHttpMethod = true,
+            )
+            if (postRes.isSuccess) registry.recordMethod("SearchTimeline", "POST")
+            return postRes
+        }
+        return getRes
     }
 
     suspend fun searchAdaptiveFallback(
@@ -481,8 +507,6 @@ class XClient(
     suspend fun fetchCommunityDetail(account: XAccountSession, communityId: String): Result<String> {
         val vars = JSONObject()
             .put("communityId", communityId)
-            .put("withDmMuting", false)
-            .put("withSafetyModeUserFields", true)
         return transport.executeGraphqlCandidates(
             candidates = XConstants.COMMUNITY_DETAIL_CANDIDATES,
             variables = vars,
@@ -842,7 +866,7 @@ class XClient(
 
     companion object {
         internal fun profileTabUrl(handle: String, operationName: String): String {
-            val clean = handle.trim().removePrefix("@")
+            val clean = java.net.URLEncoder.encode(handle.trim().removePrefix("@"), "UTF-8")
             val suffix = when (operationName) {
                 "UserTweetsAndReplies" -> "/with_replies"
                 "UserMedia" -> "/media"

@@ -259,7 +259,7 @@ fun TweetCard(
                 !isFocal && display == PostDisplay.COMPACT -> {
                     CompactTweetRow(
                         effective = effective,
-                        shownText = shownBody,
+                        shownText = rawBody,
                         dimText = dimText,
                         forYouReason = forYouReason,
                         settings = settings,
@@ -279,7 +279,7 @@ fun TweetCard(
                 !isFocal && display == PostDisplay.MINI -> {
                     MiniTweetCard(
                         effective = effective,
-                        shownText = shownBody,
+                        shownText = rawBody,
                         dimText = dimText,
                         forYouReason = forYouReason,
                         settings = settings,
@@ -299,7 +299,7 @@ fun TweetCard(
                 !isFocal && display == PostDisplay.COMPACT_CARDS -> {
                     CompactCardsTweetCard(
                         effective = effective,
-                        shownText = shownBody,
+                        shownText = rawBody,
                         dimText = dimText,
                         forYouReason = forYouReason,
                         settings = settings,

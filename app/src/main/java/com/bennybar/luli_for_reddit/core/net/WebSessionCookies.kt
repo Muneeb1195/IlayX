@@ -172,8 +172,8 @@ object WebSessionCookies {
         for (part in header.split(';')) {
             val eq = part.indexOf('=')
             if (eq <= 0) continue
-            val name = part.substring(0, eq).trim()
-            val value = part.substring(eq + 1).trim()
+            val name = part.substring(0, eq).trim().filter { it.code in 0x21..0x7E && it != ';' && it != '=' }
+            val value = part.substring(eq + 1).trim().filter { it.code in 0x21..0x7E && it != ';' }
             if (name.isNotEmpty() && value.isNotEmpty()) {
                 map[name] = value
             }

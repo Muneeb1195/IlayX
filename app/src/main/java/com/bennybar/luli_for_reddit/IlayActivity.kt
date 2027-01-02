@@ -321,11 +321,12 @@ private fun AppRoot(
                                 else slideOutHorizontally(tween(280, easing = Emphasized)) { it }
                             },
                             predictivePopEnterTransition = {
-                                if (initialState.destination.hasRoute<Route.Search>()) EnterTransition.None
+                                if (initialState.isSideBarPage() || initialState.destination.hasRoute<Route.Search>()) EnterTransition.None
                                 else slideInHorizontally(tween(280, easing = LinearEasing)) { -it / 4 }
                             },
                             predictivePopExitTransition = {
-                                if (initialState.destination.hasRoute<Route.Search>()) searchOut(LinearEasing)
+                                if (initialState.isSideBarPage()) ExitTransition.None
+                                else if (initialState.destination.hasRoute<Route.Search>()) searchOut(LinearEasing)
                                 else slideOutHorizontally(tween(280, easing = LinearEasing)) { it }
                             },
                         ) {

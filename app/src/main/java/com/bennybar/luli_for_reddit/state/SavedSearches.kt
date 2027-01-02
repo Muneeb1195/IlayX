@@ -20,11 +20,25 @@ data class SavedSearch(
     val key: String get() = "${query.lowercase()}|$tab"
 }
 
-class SavedSearches(private val prefs: Prefs, private val username: () -> String) {
+class SavedSearches(private val prefs: Prefs, private val username: () -> String) : UserScoped {
     private fun prefKey() = userScopedKey(prefs, username(), "x_saved_searches")
 
     private val _items = MutableStateFlow<List<SavedSearch>>(emptyList())
     val items: StateFlow<List<SavedSearch>> = _items
+
+    init {
+        refresh()
+    }
+
+    override fun onUserChanged(username: String) {
+        _items.value = runCatching {
+            AppJson.parseToJsonElement(
+                prefs.getString(userScopedKey(prefs, username, "x_saved_searches")) ?: return@runCatching emptyList(),
+            ).arr().orEmpty().mapNotNull { j ->
+                SavedSearch(j["q"].str() ?: return@mapNotNull null, j["tab"].str() ?: "Top")
+            }
+        }.getOrDefault(emptyList())
+    }
 
     fun refresh() {
         _items.value = runCatching {

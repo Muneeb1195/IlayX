@@ -80,8 +80,14 @@ class MediaModule(private val c: AppContainer) : UserScoped {
                 }
                 val dir = DocumentsContract.buildDocumentUriUsingTree(tree, DocumentsContract.getTreeDocumentId(tree))
                 val target = DocumentsContract.createDocument(resolver, dir, mime, name) ?: return@withContext false
-                resolver.openOutputStream(target)!!.use { out -> file.inputStream().use { it.copyTo(out) } }
-                true
+                try {
+                    val out = resolver.openOutputStream(target) ?: error("Could not open destination output stream")
+                    out.use { stream -> file.inputStream().use { it.copyTo(stream) } }
+                    true
+                } catch (t: Throwable) {
+                    runCatching { DocumentsContract.deleteDocument(resolver, target) }
+                    throw t
+                }
             } catch (ce: kotlinx.coroutines.CancellationException) {
                 throw ce
             } catch (_: Exception) {
@@ -89,14 +95,20 @@ class MediaModule(private val c: AppContainer) : UserScoped {
             }
         }
 
-    fun releaseIdlePlayer() {
+    fun setCoveredIfInitialized(value: Boolean) {
         if (inlinePlayerLazy.isInitialized()) {
-            inlinePlayerLazy.value.releasePlayer()
+            inlinePlayerLazy.value.setCovered(value)
+        }
+    }
+
+    fun releaseIdlePlayer(clearPositions: Boolean = false) {
+        if (inlinePlayerLazy.isInitialized()) {
+            inlinePlayerLazy.value.releasePlayer(clearPositions = clearPositions)
         }
     }
 
     override fun onUserChanged(username: String) {
-        releaseIdlePlayer()
+        releaseIdlePlayer(clearPositions = true)
     }
 
     private companion object {

@@ -61,19 +61,28 @@ class HistoryStore(
     val ids: StateFlow<Set<String>> = _ids
 
     override fun onUserChanged(username: String) {
-        // Capture any unsaved history for the previous account before mutating keys.
+        flushPendingAndLoad(username, flushOutgoing = true)
+    }
+
+    /** Re-reads persisted history after a backup restore without flushing stale pre-restore state over it. */
+    fun reloadFromPrefs(username: String) {
+        flushPendingAndLoad(username, flushOutgoing = false)
+    }
+
+    private fun flushPendingAndLoad(username: String, flushOutgoing: Boolean) {
         val outgoing = synchronized(lock) {
             debounceJob?.cancel()
             debounceJob = null
-            if (dirty) {
+            if (flushOutgoing && dirty) {
                 dirty = false
                 captureSnapshotLocked()
             } else {
+                dirty = false
                 null
             }
         }
         if (outgoing != null) {
-            dispatchSnapshot(outgoing)
+            writeSnapshot(outgoing)
         }
 
         val nextKey = userScopedKey(prefs, username, BASE)
@@ -119,9 +128,9 @@ class HistoryStore(
             readKey = nextReadKey
             read = nextRead
             dirty = false
+            _state.value = list
             buildIdSetLocked(list)
         }
-        _state.value = list
         _ids.value = idSet
     }
 

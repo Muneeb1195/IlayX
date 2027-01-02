@@ -38,7 +38,8 @@ object Backup {
             key == "aiUseCustomUrl" ||
             key == SessionManager.HAS_ACCOUNT ||
             key.startsWith("x_endpoint_") ||
-            key.startsWith("x_inbox_last_seen_id") ||
+            key.startsWith("x_txid_material_") ||
+            key.startsWith("x_inbox_last_seen_") ||
             key.startsWith("x_last_notified_") ||
             key.startsWith("in_app_update_")
 
@@ -95,7 +96,7 @@ object Backup {
         }
         val decoded = runCatching { AppJson.parseToJsonElement(json).jsonObject }.getOrNull()
         val appId = decoded?.get("app")?.str()
-        val version = decoded?.get("version")?.long()
+        val version = (decoded?.get("version") as? JsonPrimitive)?.content?.toLongOrNull()
         val data = decoded?.get("data") as? JsonObject
         if (appId != "ilay_for_x" || data == null) {
             throw IllegalArgumentException("Not a valid Ilay for X backup file.")
@@ -113,7 +114,7 @@ object Backup {
             val v = o["v"] ?: continue
             when ((o["t"] as? JsonPrimitive)?.content) {
                 "b" -> v.bool()?.let { p.setBool(key, it); n++ }
-                "i" -> v.long()?.let { p.setLong(key, it); n++ }
+                "i" -> (v as? JsonPrimitive)?.content?.toLongOrNull()?.let { p.setLong(key, it); n++ }
                 "d" -> v.double()?.takeIf { it.isFinite() }?.let { p.setDouble(key, it); n++ }
                 "s" -> v.str()?.takeIf(::isSafeStringValue)?.let { p.setString(key, it); n++ }
                 "l" -> (v as? JsonArray)

@@ -30,55 +30,103 @@ object XConstants {
     const val MOBILE_WEB_USER_AGENT =
         "Mozilla/5.0 (Linux; Android 15; Pixel 9) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/135.0.0.0 Mobile Safari/537.36"
 
-    /** Current 2026 X web GraphQL queryId defaults; auto-refreshed live from x.com bundles & XHiddenBrowser. */
+    /** Current 2027-01-02 live X web GraphQL queryId defaults; auto-refreshed live from x.com bundles & XHiddenBrowser. */
     val DEFAULT_QUERY_IDS: Map<String, String> = mapOf(
         // Home timelines
-        "HomeTimeline" to "c-CzHF1LboFilMpsx4ZCrQ",
-        "HomeLatestTimeline" to "zhX91MhJ6mSk7B8e6pX6Gg",
+        "HomeTimeline" to "gAjp1FPX2H4BOg7InW6LUA",
+        "HomeLatestTimeline" to "wMAJeFu5zFKGqVJYUtf1KA",
         // Tweet & Thread detail
-        "TweetDetail" to "nBS-WpgA6ZG0CyNHD517Sg",
-        "TweetResultByRestId" to "zAz9764BcLZOJ0JU2wrd1A",
+        "TweetDetail" to "lAupyVZsL-_LtGuRfwzAaQ",
+        "TweetResultByRestId" to "U8lc5aomF5krJzZ9vJ9wxg",
         // User profile & timelines
-        "Viewer" to "k3027HkuTDZoVeJLN7yoSQ",
-        "UserByScreenName" to "xmU6X_CKVnQ5lSrCbAmJsg",
-        "UserByRestId" to "tDlaNbHIz7-5e1p8-iQ1YQ",
-        "UserTweets" to "QWF3SzpHmykQHsQMixG0cg",
-        "UserTweetsAndReplies" to "bt4IlYidHArbGf5dFeFXtw",
-        "UserMedia" to "cEjpJXA15Ok78yO4TUQPeQ",
-        "UserHighlightsTweets" to "t6_qM_8hR4sN2vK5wL9pQx",
-        "Likes" to "l6iN0J7k3sP5rU8wX2zV1A",
-        "Following" to "iSicc7LrzWGBgDPL0tM_TQ",
-        "Followers" to "rRXFSG5vR6drKr5M37YOTw",
+        "Viewer" to "TpQxQtWMTMnIAMPlMGMqNw",
+        "UserByScreenName" to "AMIBMjtxEEATh4z8V9GtRg",
+        "UserByRestId" to "mxaYWwt52eAb6OAzYHMVzg",
+        "UserTweets" to "mN2hRhHZqFTDnh7vOo1O7A",
+        "UserTweetsAndReplies" to "JttRpZ1SFc67ffAiIdivOw",
+        "UserMedia" to "o3AFZstutfMe1EMu7T_Rqg",
+        "UserHighlightsTweets" to "j7E8uutJpI4SGW0nCl-h3g",
+        "Likes" to "T3d9dQSqYsXq277yhUgNJQ",
+        "Following" to "28TzLNUpOoduwH1w8n3vlw",
+        "Followers" to "RE3xM4v1QcKYtlhEEcEuig",
         // Bookmarks & Search
-        "Bookmarks" to "fjf5b5Lu82lYMSBRhppK2g",
-        "SearchTimeline" to "M1jEez78PEfVfbQLvlWMvQ",
+        "Bookmarks" to "-o3LMml9J5Q8INq3-2dxlw",
+        "SearchTimeline" to "sWZ1gDRWJeyq091NSuyu8A",
         // Lists
-        "ListLatestTweetsTimeline" to "2tLOJWwGuSzejMTYItbSDw",
-        "ListsManagementPageTimeline" to "oJzDnoFH4Jd00gNaossiQQ",
-        "CreateList" to "hQGxW8sB7kY2mP4rT9vN1A",
+        "ListLatestTweetsTimeline" to "7yT614JXCjkdG42WhigQ6A",
+        "ListsManagementPageTimeline" to "-FupKF05Ug3TnndpCupGbQ",
+        "CreateList" to "zdGzorOEOslDL4XEbe2INw",
         "DeleteList" to "UnN9Th1BDbeLjpgjGSpL3Q",
-        "ListAddMember" to "lLNsL7mW6gP8vR4kX9zJ2Q",
-        "ListRemoveMember" to "cvDFnM2xR5tL8pQ1vW3kZA",
+        "ListAddMember" to "-Kf1YVC1rNKkPvPFk7YXZw",
+        "ListRemoveMember" to "_2o1-wSMWGFSi5HUscn1Hw",
         // Communities
-        "CommunityTweetsTimeline" to "3X0g8K2nR4pL9vM5tW1qZA",
-        "CommunityQuery" to "lR8f2M4nK9pT5vW1xY3qBA",
-        "CommunitiesMainPageTimeline" to "35hmoaT3YKhWrsmfwRracg",
-        "JoinCommunity" to "b9M4nK7pT2vW5xY8qZ1rDA",
-        "LeaveCommunity" to "d7K2mP5nR9tL4xW8qZ3bEA",
+        "CommunityTweetsTimeline" to "vg996pAgb55qJhjvxOu18g",
+        "CommunityQuery" to "-ElI1vg3dYbttVMhBhGdLw",
+        "CommunitiesFetchOneQuery" to "WP5rIK_ORn3JzCDlDzC1Cg",
+        "CommunitiesMainPageTimeline" to "bOf38Oa42nBd_U24yJNd2w",
+        "CommunitiesExploreTimeline" to "KmejGPdsCh3mIiG5_-DPBA",
+        "CommunitiesRankedTimeline" to "Qgpb4qZukC6zZnJ7Po3GAw",
+        "CommunitiesMembershipsSlice" to "8-kNxc96lbqWqGPNyRkTVA",
+        "CommunitiesMembershipsTimeline" to "_C_LBOOkiibB3ruX40FrCw",
+        "JoinCommunity" to "3jItWhb1PKC9lute3hWWXA",
+        "LeaveCommunity" to "0qehtlwzUschfhKTAv0lKQ",
         // Mutations
         "FavoriteTweet" to "lI07N6Otwv1PhnEgXILM7A",
-        "UnfavoriteTweet" to "ZYKSe-w7KEslx3Jh4ea50w",
-        "CreateRetweet" to "ojPdsZsimiJrUGLR1sjUtA",
-        "DeleteRetweet" to "iQtK4dl5hBmXewYZuEOKVw",
+        "UnfavoriteTweet" to "ZYKSe-w7KEslx3JhSIk5LA",
+        "CreateRetweet" to "mbRO74GrOvSfRcJnlMapnQ",
+        "DeleteRetweet" to "ZyZigVsNiFO6v1dEks1eWg",
         "CreateBookmark" to "aoDbu3RHznuiSkQ9aNM67Q",
         "DeleteBookmark" to "Wlmlj2-xzyS1GN3a6cj-mQ",
-        "CreateTweet" to "SiM_cAu83R0wnrpmKQQSEw",
-        "DeleteTweet" to "VaenaVgh5q5ih7kvyVjgtg",
+        "CreateTweet" to "XDnXQiTvqHPuGYj-cyt0dQ",
+        "DeleteTweet" to "nxpZCY2K-I6QoFHAHeojFQ",
     )
 
-    /** Comprehensive feature flags covering X's 2025/2026 GraphQL schema. */
+    /** Exact 43 live feature flags required by X's timeline GraphQL operations. */
     const val DEFAULT_FEATURES_JSON =
-        """{"rweb_tipjar_consumption_enabled":true,"responsive_web_graphql_exclude_directive_enabled":true,"verified_phone_label_enabled":false,"creator_subscriptions_tweet_preview_api_enabled":true,"responsive_web_graphql_timeline_navigation_enabled":true,"responsive_web_graphql_skip_user_profile_image_extensions_enabled":false,"communities_web_enable_tweet_community_results_fetch":true,"c9s_tweet_anatomy_moderator_badge_enabled":true,"articles_preview_enabled":true,"responsive_web_edit_tweet_api_enabled":true,"graphql_is_translatable_rweb_tweet_is_translatable_enabled":true,"view_counts_everywhere_api_enabled":true,"longform_notetweets_consumption_enabled":true,"responsive_web_twitter_article_tweet_consumption_enabled":true,"tweet_awards_web_tipping_enabled":false,"creator_subscriptions_quote_tweet_preview_enabled":false,"freedom_of_speech_not_reach_fetch_enabled":true,"standardized_nudges_misinfo":true,"tweet_with_visibility_results_prefer_gql_limited_actions_policy_enabled":true,"rweb_video_timestamps_enabled":true,"longform_notetweets_rich_text_read_enabled":true,"longform_notetweets_inline_media_enabled":true,"responsive_web_enhance_cards_enabled":false,"responsive_web_grok_analyze_button_fetch_trends_enabled":false,"responsive_web_grok_analyze_post_followups_enabled":false,"responsive_web_grok_share_attachment_enabled":false,"responsive_web_jetfuel_frame":false,"rweb_video_screen_enabled":false,"profile_label_improvements_pcf_label_in_post_enabled":true,"premium_content_api_read_enabled":false,"responsive_web_twitter_article_notes_tab_enabled":true,"hidden_profile_subscriptions_enabled":true,"highlights_tweets_tab_ui_enabled":true,"subscriptions_verification_info_is_identity_verified_enabled":true,"subscriptions_verification_info_verified_since_enabled":true,"responsive_web_media_download_video_enabled":false,"rweb_lists_timeline_redesign_enabled":true}"""
+        """{"rweb_video_screen_enabled":false,"rweb_cashtags_enabled":true,"responsive_web_jetfuel_supplementary_frame_enabled":false,"profile_label_improvements_pcf_label_in_post_enabled":true,"responsive_web_profile_redirect_enabled":true,"rweb_tipjar_consumption_enabled":false,"verified_phone_label_enabled":false,"creator_subscriptions_tweet_preview_api_enabled":true,"responsive_web_graphql_timeline_navigation_enabled":true,"premium_content_api_read_enabled":false,"communities_web_enable_tweet_community_results_fetch":true,"c9s_tweet_anatomy_moderator_badge_enabled":true,"responsive_web_grok_analyze_button_fetch_trends_enabled":false,"responsive_web_grok_analyze_post_followups_enabled":false,"rweb_cashtags_composer_attachment_enabled":true,"responsive_web_jetfuel_frame":true,"rweb_sports_post_context_enabled":true,"x_elections_post_context_enabled":true,"responsive_web_grok_share_attachment_enabled":true,"responsive_web_grok_annotations_enabled":true,"articles_preview_enabled":true,"responsive_web_edit_tweet_api_enabled":true,"rweb_conversational_replies_downvote_enabled":false,"graphql_is_translatable_rweb_tweet_is_translatable_enabled":true,"view_counts_everywhere_api_enabled":true,"longform_notetweets_consumption_enabled":true,"responsive_web_twitter_article_tweet_consumption_enabled":true,"content_disclosure_indicator_enabled":true,"content_disclosure_ai_generated_indicator_enabled":true,"responsive_web_grok_show_grok_translated_post":true,"responsive_web_grok_analysis_button_from_backend":true,"post_ctas_fetch_enabled":false,"freedom_of_speech_not_reach_fetch_enabled":true,"standardized_nudges_misinfo":true,"tweet_with_visibility_results_prefer_gql_limited_actions_policy_enabled":true,"longform_notetweets_rich_text_read_enabled":true,"longform_notetweets_inline_media_enabled":false,"responsive_web_nested_quote_preview_enabled":true,"responsive_web_grok_image_annotation_enabled":true,"responsive_web_grok_imagine_annotation_enabled":true,"responsive_web_made_on_x_label_enabled":false,"responsive_web_grok_community_note_auto_translation_is_enabled":true,"responsive_web_enhance_cards_enabled":false}"""
+
+    /** 5 feature flags required by CreateList, ListAddMember, ListRemoveMember, CommunitiesMembershipsSlice, JoinCommunity, LeaveCommunity. */
+    const val BASIC_USER_FEATURES_JSON =
+        """{"profile_label_improvements_pcf_label_in_post_enabled":true,"responsive_web_profile_redirect_enabled":true,"rweb_tipjar_consumption_enabled":false,"verified_phone_label_enabled":false,"responsive_web_graphql_timeline_navigation_enabled":true}"""
+
+    /** 7 feature flags required by Viewer. */
+    const val VIEWER_FEATURES_JSON =
+        """{"subscriptions_upsells_api_enabled":false,"profile_label_improvements_pcf_label_in_post_enabled":true,"responsive_web_profile_redirect_enabled":true,"rweb_tipjar_consumption_enabled":false,"verified_phone_label_enabled":false,"creator_subscriptions_tweet_preview_api_enabled":true,"responsive_web_graphql_timeline_navigation_enabled":true}"""
+
+    /** 12 feature flags required by UserByScreenName. */
+    const val USER_BY_SCREEN_NAME_FEATURES_JSON =
+        """{"hidden_profile_subscriptions_enabled":true,"profile_label_improvements_pcf_label_in_post_enabled":true,"responsive_web_profile_redirect_enabled":true,"rweb_tipjar_consumption_enabled":false,"verified_phone_label_enabled":false,"subscriptions_verification_info_is_identity_verified_enabled":true,"subscriptions_verification_info_verified_since_enabled":true,"highlights_tweets_tab_ui_enabled":true,"responsive_web_twitter_article_notes_tab_enabled":true,"subscriptions_feature_can_gift_premium":false,"creator_subscriptions_tweet_preview_api_enabled":true,"responsive_web_graphql_timeline_navigation_enabled":true}"""
+
+    /** 10 feature flags required by UserByRestId. */
+    const val USER_BY_REST_ID_FEATURES_JSON =
+        """{"hidden_profile_subscriptions_enabled":true,"profile_label_improvements_pcf_label_in_post_enabled":true,"responsive_web_profile_redirect_enabled":true,"rweb_tipjar_consumption_enabled":false,"verified_phone_label_enabled":false,"highlights_tweets_tab_ui_enabled":true,"responsive_web_twitter_article_notes_tab_enabled":true,"subscriptions_feature_can_gift_premium":false,"creator_subscriptions_tweet_preview_api_enabled":true,"responsive_web_graphql_timeline_navigation_enabled":true}"""
+
+    /** 39 feature flags required by CreateTweet. */
+    const val CREATE_TWEET_FEATURES_JSON =
+        """{"rweb_cashtags_enabled":true,"profile_label_improvements_pcf_label_in_post_enabled":true,"responsive_web_profile_redirect_enabled":true,"rweb_tipjar_consumption_enabled":false,"verified_phone_label_enabled":false,"creator_subscriptions_tweet_preview_api_enabled":true,"responsive_web_graphql_timeline_navigation_enabled":true,"premium_content_api_read_enabled":false,"communities_web_enable_tweet_community_results_fetch":true,"c9s_tweet_anatomy_moderator_badge_enabled":true,"responsive_web_grok_analyze_button_fetch_trends_enabled":false,"responsive_web_grok_analyze_post_followups_enabled":false,"rweb_cashtags_composer_attachment_enabled":true,"responsive_web_jetfuel_frame":true,"rweb_sports_post_context_enabled":true,"x_elections_post_context_enabled":true,"responsive_web_grok_share_attachment_enabled":true,"responsive_web_grok_annotations_enabled":true,"responsive_web_edit_tweet_api_enabled":true,"rweb_conversational_replies_downvote_enabled":false,"graphql_is_translatable_rweb_tweet_is_translatable_enabled":true,"view_counts_everywhere_api_enabled":true,"longform_notetweets_consumption_enabled":true,"responsive_web_twitter_article_tweet_consumption_enabled":true,"content_disclosure_indicator_enabled":true,"content_disclosure_ai_generated_indicator_enabled":true,"responsive_web_grok_show_grok_translated_post":true,"responsive_web_grok_analysis_button_from_backend":true,"post_ctas_fetch_enabled":false,"freedom_of_speech_not_reach_fetch_enabled":true,"standardized_nudges_misinfo":true,"tweet_with_visibility_results_prefer_gql_limited_actions_policy_enabled":true,"longform_notetweets_rich_text_read_enabled":true,"longform_notetweets_inline_media_enabled":false,"responsive_web_nested_quote_preview_enabled":true,"responsive_web_grok_image_annotation_enabled":true,"responsive_web_grok_imagine_annotation_enabled":true,"responsive_web_made_on_x_label_enabled":false,"responsive_web_grok_community_note_auto_translation_is_enabled":true}"""
+
+    /** 40 feature flags required by TweetResultByRestId. */
+    const val TWEET_BY_REST_ID_FEATURES_JSON =
+        """{"rweb_cashtags_enabled":true,"profile_label_improvements_pcf_label_in_post_enabled":true,"responsive_web_profile_redirect_enabled":true,"rweb_tipjar_consumption_enabled":false,"verified_phone_label_enabled":false,"creator_subscriptions_tweet_preview_api_enabled":true,"responsive_web_graphql_timeline_navigation_enabled":true,"premium_content_api_read_enabled":false,"communities_web_enable_tweet_community_results_fetch":true,"c9s_tweet_anatomy_moderator_badge_enabled":true,"responsive_web_grok_analyze_button_fetch_trends_enabled":false,"responsive_web_grok_analyze_post_followups_enabled":false,"rweb_cashtags_composer_attachment_enabled":true,"responsive_web_jetfuel_frame":true,"rweb_sports_post_context_enabled":true,"x_elections_post_context_enabled":true,"responsive_web_grok_share_attachment_enabled":true,"responsive_web_grok_annotations_enabled":true,"articles_preview_enabled":true,"responsive_web_edit_tweet_api_enabled":true,"rweb_conversational_replies_downvote_enabled":false,"graphql_is_translatable_rweb_tweet_is_translatable_enabled":true,"view_counts_everywhere_api_enabled":true,"longform_notetweets_consumption_enabled":true,"responsive_web_twitter_article_tweet_consumption_enabled":true,"content_disclosure_indicator_enabled":true,"content_disclosure_ai_generated_indicator_enabled":true,"responsive_web_grok_show_grok_translated_post":true,"responsive_web_grok_analysis_button_from_backend":true,"post_ctas_fetch_enabled":false,"freedom_of_speech_not_reach_fetch_enabled":true,"standardized_nudges_misinfo":true,"tweet_with_visibility_results_prefer_gql_limited_actions_policy_enabled":true,"longform_notetweets_rich_text_read_enabled":true,"longform_notetweets_inline_media_enabled":false,"responsive_web_nested_quote_preview_enabled":true,"responsive_web_grok_image_annotation_enabled":true,"responsive_web_grok_imagine_annotation_enabled":true,"responsive_web_made_on_x_label_enabled":false,"responsive_web_grok_community_note_auto_translation_is_enabled":true}"""
+
+    /** Operation-scoped default `features` JSON matching live X GraphQL metadata. */
+    fun defaultFeaturesFor(operationName: String): String = when (operationName) {
+        "FavoriteTweet", "UnfavoriteTweet",
+        "CreateRetweet", "DeleteRetweet",
+        "CreateBookmark", "DeleteBookmark",
+        "DeleteTweet", "DeleteList",
+        "CommunityQuery", "CommunitiesFetchOneQuery",
+        -> "{}"
+        "CreateList", "ListAddMember", "ListRemoveMember",
+        "CommunitiesMembershipsSlice", "JoinCommunity", "LeaveCommunity",
+        -> BASIC_USER_FEATURES_JSON
+        "Viewer" -> VIEWER_FEATURES_JSON
+        "UserByScreenName" -> USER_BY_SCREEN_NAME_FEATURES_JSON
+        "UserByRestId" -> USER_BY_REST_ID_FEATURES_JSON
+        "CreateTweet" -> CREATE_TWEET_FEATURES_JSON
+        "TweetResultByRestId" -> TWEET_BY_REST_ID_FEATURES_JSON
+        else -> DEFAULT_FEATURES_JSON
+    }
 
     /** Ranked operation candidates for X endpoints that rotate names across web deploys. */
     val PROFILE_REPLIES_CANDIDATES: List<String> = listOf(
@@ -87,8 +135,7 @@ object XConstants {
 
     val COMMUNITIES_JOINED_CANDIDATES: List<String> = listOf(
         "CommunitiesMembershipsSlice",
-        "UserCommunities",
-        "CommunitiesTabBar",
+        "CommunitiesMembershipsTimeline",
         "CommunitiesMainPageTimeline",
     )
 
@@ -105,7 +152,6 @@ object XConstants {
 
     val COMMUNITY_TWEETS_CANDIDATES: List<String> = listOf(
         "CommunityTweetsTimeline",
-        "CommunityRankedTimeline",
     )
 
     /** Operation-specific `fieldToggles` required for X Articles, auxiliary user fields, etc. */
@@ -114,10 +160,12 @@ object XConstants {
             """{"withArticleRichContentState":true,"withArticlePlainText":false,"withGrokAnalyze":false,"withDisallowedReplyControls":false}"""
         "UserTweets", "UserTweetsAndReplies", "UserMedia", "UserHighlightsTweets", "Likes",
         "HomeTimeline", "HomeLatestTimeline", "Bookmarks", "SearchTimeline",
-        "ListLatestTweetsTimeline", "CommunityTweetsTimeline", "CommunityRankedTimeline",
-        "CommunitiesExploreTimeline", "CommunitiesRankedTimeline", "CommunitiesMainPageTimeline",
+        "Following", "Followers",
+        "ListLatestTweetsTimeline", "ListsManagementPageTimeline",
+        "CommunityTweetsTimeline", "CommunitiesExploreTimeline", "CommunitiesRankedTimeline",
+        "CommunitiesMainPageTimeline", "CommunitiesMembershipsTimeline",
         -> """{"withArticlePlainText":false}"""
-        "UserByScreenName", "UserByRestId" ->
+        "UserByScreenName", "UserByRestId", "Viewer" ->
             """{"withAuxiliaryUserLabels":true}"""
         else -> null
     }

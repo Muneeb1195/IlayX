@@ -151,7 +151,7 @@ fun AccountTab(bottomBarSpace: Dp) {
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                         Button(
-                            onClick = { nav.push(Route.WebLogin()) },
+                            onClick = { nav.push(Route.WebLogin(clearFirst = true)) },
                             modifier = Modifier.testTag("account_signin_button"),
                         ) { Text("Sign in with X") }
                     }
@@ -256,8 +256,14 @@ fun AccountTab(bottomBarSpace: Dp) {
                     onClick = {
                         showLogoutDialog = false
                         scope.launch {
-                            app.session.logout()
-                            nav.showSnackbar("Signed out")
+                            val currentHandle = loggedIn?.handle
+                            if (!currentHandle.isNullOrBlank()) {
+                                app.session.removeAccount(currentHandle)
+                                nav.showSnackbar("Signed out of @$currentHandle")
+                            } else {
+                                app.session.logout()
+                                nav.showSnackbar("Signed out")
+                            }
                         }
                     },
                     colors = ButtonDefaults.buttonColors(

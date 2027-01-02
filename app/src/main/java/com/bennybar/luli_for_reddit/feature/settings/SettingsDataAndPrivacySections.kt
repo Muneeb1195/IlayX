@@ -124,7 +124,11 @@ internal fun LazyListScope.dataAndHealthSettingsSection(
                         if (diagnostics.lastSyncTimestampMs > 0L) {
                             append(" (${relativeTime(diagnostics.lastSyncTimestampMs / 1000.0)})")
                         }
-                        append("\nTransaction ID: ${if (app.txIdProvider.isReady()) "Ready" else "Auto-initializing"}")
+                        append("\nTransaction ID: ${app.txIdProvider.statusLabel()}")
+                        append("\nDirect GraphQL: ${diagnostics.directSuccessCount} · Fallbacks: ${diagnostics.fallbackCount}")
+                        if (diagnostics.degradedOperations.isNotEmpty()) {
+                            append("\nDegraded ops: ${diagnostics.degradedOperations.joinToString()}")
+                        }
                         append("\nBrowser identity: Chrome ${app.browserIdentity.chromiumVersion} (matched)")
                         append("\nRequest pacer: ${pacerDiag.statusLabel}")
                         rateLimit?.let { rl ->
@@ -140,13 +144,21 @@ internal fun LazyListScope.dataAndHealthSettingsSection(
                         onClick = {
                             scope.launch {
                                 onSetRefreshingEndpoints(true)
+                                val cookie = app.session.account?.cookieHeader
+                                val txOk = runCatchingCancellable {
+                                    app.txIdProvider.forceRefresh(cookieHeader = cookie, allowBrowserFallback = true)
+                                }.getOrDefault(false)
                                 val synced = runCatchingCancellable {
-                                    app.endpointRegistry.refreshFromWebBundles(force = true)
+                                    app.endpointRegistry.refreshFromWebBundles(cookieHeader = cookie, force = true)
                                 }.getOrDefault(0)
                                 onSetRefreshingEndpoints(false)
                                 nav.showSnackbar(
-                                    if (synced > 0) "Synced $synced latest X GraphQL endpoints"
-                                    else "Using cached/built-in X endpoints",
+                                    when {
+                                        synced > 0 && txOk -> "Synced $synced X GraphQL endpoints & txId"
+                                        synced > 0 -> "Synced $synced latest X GraphQL endpoints"
+                                        txOk -> "Refreshed transaction ID; using cached endpoints"
+                                        else -> "Using cached/built-in X endpoints"
+                                    },
                                 )
                             }
                         },

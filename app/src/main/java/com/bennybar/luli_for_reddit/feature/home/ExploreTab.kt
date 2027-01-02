@@ -115,13 +115,17 @@ fun ExploreTab(bottomBarSpace: Dp) {
         listState.firstVisibleItemIndex == 0 && listState.firstVisibleItemScrollOffset == 0
     }
 
-    LaunchedEffect(Unit) {
+    val sessionState by app.session.state.collectAsStateWithLifecycle()
+    val activeUserKey = (sessionState as? com.bennybar.luli_for_reddit.auth.SessionState.LoggedIn)?.session?.identity.orEmpty()
+    LaunchedEffect(activeUserKey) {
         val (memTrends, fetchedAt) = app.screenState.getTrends()
         if (memTrends.isNotEmpty()) {
             trends = memTrends
             loading = false
             if (System.currentTimeMillis() - fetchedAt < 120_000L) return@LaunchedEffect
         } else {
+            trends = emptyList()
+            loading = true
             val cached = runCatchingCancellable { app.repository.readCachedTrends() }.getOrNull().orEmpty()
             if (cached.isNotEmpty()) {
                 trends = cached

@@ -94,10 +94,8 @@ fun ListsScreen() {
             error = null
             runCatchingCancellable { app.repository.myLists(forceRefresh = isRefresh) }
                 .onSuccess { fresh ->
-                    if (fresh.isNotEmpty() || lists.isEmpty()) {
-                        lists = fresh
-                        app.screenState.putLists(fresh)
-                    }
+                    lists = fresh
+                    app.screenState.putLists(fresh)
                 }
                 .onFailure { if (lists.isEmpty()) error = it }
             loading = false
@@ -125,12 +123,14 @@ fun ListsScreen() {
 
     val listState = rememberPersistentLazyListState("lists", itemCount = lists.size)
     val collapsing = rememberPageHeader(listState)
+    val sessionState by app.session.state.collectAsStateWithLifecycle()
+    val isSignedIn = sessionState is com.bennybar.luli_for_reddit.auth.SessionState.LoggedIn
 
     Scaffold(
         topBar = { BloomTopBar("Lists", collapsing = collapsing) },
         modifier = Modifier.collapsingHeader(collapsing),
         floatingActionButton = {
-            if (app.session.isSignedIn) {
+            if (isSignedIn) {
                 FloatingActionButton(
                     onClick = { showCreateDialog = true },
                     modifier = Modifier.testTag("lists_create_fab"),

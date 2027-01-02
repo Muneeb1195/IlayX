@@ -164,6 +164,7 @@ class XHiddenBrowser(private val appContext: Context) {
                     // Wait specifically until React fires the target operation (e.g., SearchTimeline / UserTweetsAndReplies)
                     val deadline = System.currentTimeMillis() + (timeoutMs - 500L).coerceAtLeast(3_000L)
                     while (System.currentTimeMillis() < deadline) {
+                        if (webView !== view) break
                         if (capturedOps.containsKey(waitForOperation)) {
                             dom = evaluateDomSnapshot(view)
                             return@withTimeoutOrNull dom
@@ -174,6 +175,7 @@ class XHiddenBrowser(private val appContext: Context) {
                     return@withTimeoutOrNull dom
                 }
                 repeat(12) {
+                    if (webView !== view) return@withTimeoutOrNull dom
                     dom = evaluateDomSnapshot(view)
                     if (dom != null && dom!!.verificationKey.isNotBlank() && dom!!.svgPaths.size >= 4) {
                         // Give React a brief extra moment to fire HomeTimeline/Viewer so shouldInterceptRequest sniffs live hashes
@@ -270,6 +272,7 @@ class XHiddenBrowser(private val appContext: Context) {
                 val deadline = System.currentTimeMillis() + (timeoutMs - 400L).coerceAtLeast(2_500L)
                 var pollTick = 0
                 while (System.currentTimeMillis() < deadline) {
+                    if (webView !== view) break
                     // Instant push path via @JavascriptInterface (0ms poll overhead)
                     bridgeResponses[operationName]?.takeIf { it.length > 40 }?.let { pushed ->
                         return@withTimeoutOrNull pushed
@@ -352,6 +355,7 @@ class XHiddenBrowser(private val appContext: Context) {
                 val collected = LinkedHashMap<String, String>()
                 var pollTick = 0
                 while (System.currentTimeMillis() < deadline) {
+                    if (webView !== view) break
                     for ((op, body) in bridgeResponses) {
                         if (body.length > 40 && matchPredicate(op)) {
                             collected[op] = body
@@ -397,15 +401,24 @@ class XHiddenBrowser(private val appContext: Context) {
         }
     }
 
-    /** Tears down the offscreen WebView (e.g., on sign-out). */
-    suspend fun destroy() = withContext(Dispatchers.Main) {
-        val current = webView
-        webView = null
-        paused = false
+    /** Clears cached account-scoped bridge responses, XPFF tokens, and sniffed ops without destroying the WebView. */
+    fun clearAccountState() {
+        trustedOriginActive = false
         lastXpffToken = null
         lastXpffCapturedMs = 0L
+        bridgeResponses.clear()
         capturedOps.clear()
-        XWebViewSupport.destroyWebViewSafely(current)
+    }
+
+    /** Tears down the offscreen WebView (e.g., on sign-out). */
+    suspend fun destroy() = mutex.withLock {
+        withContext(Dispatchers.Main + kotlinx.coroutines.NonCancellable) {
+            val current = webView
+            webView = null
+            paused = false
+            clearAccountState()
+            XWebViewSupport.destroyWebViewSafely(current)
+        }
     }
 
     private suspend fun waitForMainIdle() = withContext(Dispatchers.Main) {
@@ -463,10 +476,24 @@ class XHiddenBrowser(private val appContext: Context) {
 
         override fun shouldInterceptRequest(view: WebView?, request: WebResourceRequest?): WebResourceResponse? {
             val url = request?.url?.toString() ?: return null
-            // Capture live x-xp-forwarded-for (XPFF) anti-bot integrity header whenever Chromium sends it
-            request.requestHeaders?.entries?.firstOrNull {
-                it.key.equals("x-xp-forwarded-for", ignoreCase = true)
-            }?.value?.let { xpff -> recordXpForwardedFor(xpff) }
+            val isTrustedHost = XWebViewSupport.isTrustedHeadlessOrigin(url)
+            // Block untrusted third-party iframe/subdocument loads so external frames cannot invoke __ilayBridge.
+            if (request.isForMainFrame == false && !isTrustedHost && !isAllowedHeadlessSubresourceHost(url)) {
+                return WebResourceResponse(
+                    "text/plain",
+                    "utf-8",
+                    204,
+                    "No Content",
+                    emptyMap(),
+                    ByteArrayInputStream(ByteArray(0)),
+                )
+            }
+            // Capture live x-xp-forwarded-for (XPFF) anti-bot integrity header ONLY from trusted X origins
+            if (isTrustedHost) {
+                request.requestHeaders?.entries?.firstOrNull {
+                    it.key.equals("x-xp-forwarded-for", ignoreCase = true)
+                }?.value?.let { xpff -> recordXpForwardedFor(xpff) }
+            }
 
             // Sniff live GraphQL operation hashes + features + fieldToggles from real X web traffic
             val match = gqlPathRegex.find(url)
@@ -602,7 +629,7 @@ class XHiddenBrowser(private val appContext: Context) {
         }
     }
 
-    private suspend fun pauseIdleWebView() = withContext(Dispatchers.Main) {
+    private suspend fun pauseIdleWebView() = withContext(Dispatchers.Main + kotlinx.coroutines.NonCancellable) {
         runCatching {
             val view = webView ?: return@runCatching
             view.stopLoading()
@@ -734,8 +761,19 @@ class XHiddenBrowser(private val appContext: Context) {
         internal fun isValidBridgePayload(operationName: String, body: String): Boolean =
             BRIDGE_OP_REGEX.matches(operationName) && body.length in 21..MAX_BRIDGE_PAYLOAD_CHARS
 
-        /** Validates length bounds on XPFF tokens pushed over the JS bridge or HTTP headers. */
-        internal fun isValidXpffToken(token: String): Boolean = token.length in 16..2048
+        /** Validates length bounds and printable ASCII header characters on XPFF tokens. */
+        internal fun isValidXpffToken(token: String): Boolean =
+            token.length in 16..2048 && token.all { it.code in 0x21..0x7E }
+
+        internal fun isAllowedHeadlessSubresourceHost(url: String): Boolean {
+            val host = runCatching { android.net.Uri.parse(url).host?.lowercase()?.trimEnd('.') }.getOrNull().orEmpty()
+            return host == "abs.twimg.com" ||
+                host.endsWith(".twimg.com") ||
+                host == "x.com" ||
+                host.endsWith(".x.com") ||
+                host == "twitter.com" ||
+                host.endsWith(".twitter.com")
+        }
 
         /**
          * Pure-JVM asset filter for headless fallback pages: blocks heavy media, avatars, fonts,
@@ -904,10 +942,18 @@ class XHiddenBrowser(private val appContext: Context) {
                 }
                 var html = document.documentElement ? document.documentElement.innerHTML : '';
                 if (!out.ondemand) {
-                  var m = html.match(/ondemand\.s\.([a-f0-9]{6,16})a\.js/i);
+                  var m = html.match(/ondemand\.s\.([a-f0-9]{6,24})a\.js/i);
                   if (m) out.ondemand = 'https://abs.twimg.com/responsive-web/client-web/ondemand.s.' + m[1] + 'a.js';
                 }
-                var chunkRe = /["']([A-Za-z0-9._\/~-]{2,80})["']\s*:\s*["']([a-f0-9]{7,16})["']/g;
+                if (!out.ondemand) {
+                  var om = html.match(/(\d{1,8})\s*:\s*["']ondemand\.s["']/);
+                  if (om && om[1]) {
+                    var hr = new RegExp('\\b' + om[1] + '\\s*:\\s*["\']([a-f0-9]{6,24})["\']');
+                    var hm = hr.exec(html.slice(om.index + om[0].length)) || hr.exec(html);
+                    if (hm && hm[1]) out.ondemand = 'https://abs.twimg.com/responsive-web/client-web/ondemand.s.' + hm[1] + 'a.js';
+                  }
+                }
+                var chunkRe = /["']([A-Za-z0-9._\/~-]{2,160})["']\s*:\s*["']([a-f0-9]{7,24})["']/g;
                 var cm;
                 while ((cm = chunkRe.exec(html)) !== null && out.scriptUrls.length < 100) {
                   var cname = cm[1];
@@ -937,8 +983,16 @@ class XHiddenBrowser(private val appContext: Context) {
                     var entry = cfg[k];
                     if (entry && typeof entry.value === 'boolean') {
                       out.featureDefaults[k] = entry.value;
+                    } else if (entry && entry.value === 'true') {
+                      out.featureDefaults[k] = true;
+                    } else if (entry && entry.value === 'false') {
+                      out.featureDefaults[k] = false;
                     } else if (typeof entry === 'boolean') {
                       out.featureDefaults[k] = entry;
+                    } else if (entry === 'true') {
+                      out.featureDefaults[k] = true;
+                    } else if (entry === 'false') {
+                      out.featureDefaults[k] = false;
                     }
                   }
                 }
@@ -971,7 +1025,7 @@ class XHiddenBrowser(private val appContext: Context) {
                     // so mutations like CreateBookmark/DeleteBookmark/FavoriteTweet are always discovered.
                     var mods = req && req.m ? req.m : {};
                     var fids = Object.keys(mods);
-                    var qRe = /["']?queryId["']?\s*:\s*["']([A-Za-z0-9_-]{12,64})["']\s*,\s*["']?operationName["']?\s*:\s*["']([A-Za-z0-9_]+)["']/;
+                    var qRe = /["'`]?queryId["'`]?\s*:\s*["'`]([A-Za-z0-9_-]{12,64})["'`]\s*,\s*["'`]?operationName["'`]?\s*:\s*["'`]([A-Za-z0-9_]+)["'`]/;
                     var tRe = /["']?operationType["']?\s*:\s*["'](query|mutation)["']/i;
                     var fsRe = /["']?featureSwitches["']?\s*:\s*\[([^\]]*)\]/;
                     var ftRe = /["']?fieldToggles["']?\s*:\s*\[([^\]]*)\]/;

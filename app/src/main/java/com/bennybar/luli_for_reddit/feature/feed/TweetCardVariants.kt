@@ -66,6 +66,8 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.bennybar.luli_for_reddit.ui.theme.LocalActionColors
+import com.bennybar.luli_for_reddit.ui.theme.ScaledText
+import com.bennybar.luli_for_reddit.ui.theme.TextKind
 import com.bennybar.luli_for_reddit.ui.theme.corner
 import com.bennybar.luli_for_reddit.ui.userColor
 import com.bennybar.luli_for_reddit.ui.userPill
@@ -195,7 +197,11 @@ internal fun MiniTweetCard(
                 Text(
                     effective.author.displayName.ifBlank { effective.author.handle },
                     style = MaterialTheme.typography.labelLarge,
-                    fontWeight = FontWeight.SemiBold,
+                    fontWeight = when (settings.postTitleWeight) {
+                        1 -> FontWeight.Bold
+                        2 -> FontWeight.Normal
+                        else -> FontWeight.SemiBold
+                    },
                     color = authorColor?.let(::userPillText) ?: cs.onSurface,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
@@ -224,17 +230,19 @@ internal fun MiniTweetCard(
                     SideThumb(effective, firstMedia!!, 72.dp, settings.dataSaver) { onOpenMedia(0) }
                     Spacer(Modifier.width(12.dp))
                 }
-                TweetRichText(
-                    text = shownText,
-                    style = MaterialTheme.typography.bodyMedium,
-                    maxLines = if (settings.postTextLines > 0) settings.postTextLines else 3,
-                    overflow = TextOverflow.Ellipsis,
-                    onMentionClick = { nav.openUser(it) },
-                    onHashtagClick = { nav.openSearch(it) },
-                    onUrlClick = { nav.openLink(it) },
-                    onUrlLongClick = { nav.showLinkActionsSheet(it) },
-                    modifier = Modifier.weight(1f).then(if (dimText) Modifier.readTextAlpha() else Modifier),
-                )
+                ScaledText(TextKind.POST_TEXT) {
+                    TweetRichText(
+                        text = shownText,
+                        style = MaterialTheme.typography.bodyMedium,
+                        maxLines = if (settings.postTextLines > 0) settings.postTextLines else 3,
+                        overflow = TextOverflow.Ellipsis,
+                        onMentionClick = { nav.openUser(it) },
+                        onHashtagClick = { nav.openSearch(it) },
+                        onUrlClick = { nav.openLink(it) },
+                        onUrlLongClick = { nav.showLinkActionsSheet(it) },
+                        modifier = Modifier.weight(1f).then(if (dimText) Modifier.readTextAlpha() else Modifier),
+                    )
+                }
                 if (firstMedia != null && !settings.miniThumbLeft) {
                     Spacer(Modifier.width(12.dp))
                     SideThumb(effective, firstMedia, 88.dp, settings.dataSaver) { onOpenMedia(0) }
@@ -302,7 +310,11 @@ internal fun CompactCardsTweetCard(
                         Text(
                             effective.author.displayName.ifBlank { effective.author.handle },
                             style = MaterialTheme.typography.titleSmall,
-                            fontWeight = FontWeight.Medium,
+                            fontWeight = when (settings.postTitleWeight) {
+                                1 -> FontWeight.Bold
+                                2 -> FontWeight.Normal
+                                else -> FontWeight.Medium
+                            },
                             color = authorColor?.let(::userPillText) ?: cs.onSurface,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
@@ -384,9 +396,16 @@ internal fun CompactCardsTweetCard(
 @Composable
 internal fun SideThumb(effective: Tweet, m: MediaAttachment, size: Dp, dataSaver: Boolean, onClick: () -> Unit) {
     val cs = MaterialTheme.colorScheme
+    val settings = app.settings.state.collectAsStateWithLifecycle().value
     val thumbShape = RoundedCornerShape(corner(14.dp))
     val thumbPx = with(LocalDensity.current) { size.roundToPx().coerceAtLeast(64) }
     val isVideo = m.type == MediaType.VIDEO || m.type == MediaType.GIF
+    com.bennybar.luli_for_reddit.feature.media.NsfwBlur(
+        blur = com.bennybar.luli_for_reddit.feature.media.blursSensitive(effective, settings),
+        shape = thumbShape,
+        revealKey = effective.id,
+        label = "Sensitive",
+    ) {
     Box(
         Modifier
             .size(size)
@@ -430,6 +449,7 @@ internal fun SideThumb(effective: Tweet, m: MediaAttachment, size: Dp, dataSaver
                     .padding(horizontal = 4.dp, vertical = 1.dp),
             )
         }
+    }
     }
 }
 
@@ -498,7 +518,11 @@ internal fun CompactTweetRow(
                 Text(
                     effective.author.displayName.ifBlank { effective.author.handle },
                     style = MaterialTheme.typography.labelMedium,
-                    fontWeight = FontWeight.SemiBold,
+                    fontWeight = when (settings.postTitleWeight) {
+                        1 -> FontWeight.Bold
+                        2 -> FontWeight.Normal
+                        else -> FontWeight.SemiBold
+                    },
                     color = authorColor?.let(::userPillText) ?: cs.onSurfaceVariant,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
@@ -529,17 +553,19 @@ internal fun CompactTweetRow(
                 verticalAlignment = Alignment.Top,
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                TweetRichText(
-                    text = shownText,
-                    style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
-                    maxLines = if (settings.postTextLines > 0) settings.postTextLines else 3,
-                    overflow = TextOverflow.Ellipsis,
-                    onMentionClick = { nav.openUser(it) },
-                    onHashtagClick = { nav.openSearch(it) },
-                    onUrlClick = { nav.openLink(it) },
-                    onUrlLongClick = { nav.showLinkActionsSheet(it) },
-                    modifier = Modifier.weight(1f).then(if (dimText) Modifier.readTextAlpha() else Modifier),
-                )
+                ScaledText(TextKind.POST_TEXT) {
+                    TweetRichText(
+                        text = shownText,
+                        style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                        maxLines = if (settings.postTextLines > 0) settings.postTextLines else 3,
+                        overflow = TextOverflow.Ellipsis,
+                        onMentionClick = { nav.openUser(it) },
+                        onHashtagClick = { nav.openSearch(it) },
+                        onUrlClick = { nav.openLink(it) },
+                        onUrlLongClick = { nav.showLinkActionsSheet(it) },
+                        modifier = Modifier.weight(1f).then(if (dimText) Modifier.readTextAlpha() else Modifier),
+                    )
+                }
                 if (firstMedia != null) {
                     SideThumb(effective, firstMedia, 64.dp, settings.dataSaver) { onOpenMedia(0) }
                 }

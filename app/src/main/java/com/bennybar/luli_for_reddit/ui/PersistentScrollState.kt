@@ -8,6 +8,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
@@ -91,6 +92,7 @@ fun rememberPersistentLazyListState(
         pendingRestore = null
     }
 
+    val latestItemCount by rememberUpdatedState(itemCount)
     LaunchedEffect(key, listState) {
         snapshotFlow {
             Triple(
@@ -104,7 +106,7 @@ fun rememberPersistentLazyListState(
                 // Ignore empty-list ticks so an unhydrated list never clobbers a saved position.
                 if (total <= 0) return@collect
                 // If a deferred restore is still pending on the first populated frame, wait for it.
-                if (pendingRestore != null && idx == 0 && off == 0 && itemCount > 0) return@collect
+                if (pendingRestore != null && (idx == 0 && off == 0 || latestItemCount <= 0)) return@collect
                 savedIndex = idx
                 savedOffset = off
                 store.saveScroll(key, idx, off)
@@ -116,6 +118,7 @@ fun rememberPersistentLazyListState(
             if (listState.layoutInfo.totalItemsCount > 0) {
                 val idx = listState.firstVisibleItemIndex
                 val off = listState.firstVisibleItemScrollOffset
+                if (pendingRestore != null && idx == 0 && off == 0) return@onDispose
                 savedIndex = idx
                 savedOffset = off
                 store.saveScroll(key, idx, off)

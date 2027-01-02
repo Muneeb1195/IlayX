@@ -45,7 +45,7 @@ class TranslationCache(
         val before = if (file.isFile) file.length() else 0L
         if (!writeAtomically(file, translation)) return
         diskBytes = (current - before + file.length()).coerceAtLeast(0L)
-        if (diskBytes > maxBytes) trim()
+        if (diskBytes > maxBytes) trim(keepKey = k)
     }
 
     /** The disk cache's size in bytes. */
@@ -83,10 +83,10 @@ class TranslationCache(
     }
 
     // Down to 80% of the cap, least recently used first, so it isn't redone on every put.
-    private fun trim() {
+    private fun trim(keepKey: String? = null) {
         val files = dir.listFiles()
             ?.filter { it.isFile && !it.name.endsWith(TEMP_SUFFIX) }
-            ?.sortedBy { it.lastModified() }
+            ?.sortedWith(compareBy<File> { it.name == keepKey }.thenBy { it.lastModified() })
             ?: return
         var total = files.sumOf { it.length() }
         for (f in files) {

@@ -222,10 +222,10 @@ class XActionCoordinator(private val app: AppContainer) : UserScoped {
             val bmState = bookmarksController.state.value
             if (target) {
                 if (restoreIndex != null) {
-                    bookmarksController.restoreTweet(app.tweetOverrides.apply(tweet), restoreIndex)
+                    bookmarksController.restoreTweet(tweet, restoreIndex)
                     insertedIntoBookmarks = true
                 } else if (bmState.hasLoaded || bmState.tweets.isNotEmpty()) {
-                    bookmarksController.prependTweet(app.tweetOverrides.apply(tweet))
+                    bookmarksController.prependTweet(tweet)
                     insertedIntoBookmarks = true
                 }
             } else {
@@ -287,7 +287,7 @@ class XActionCoordinator(private val app: AppContainer) : UserScoped {
         choiceIndex: Int,
         @Suppress("UNUSED_PARAMETER") nav: AppNavigator? = null,
     ) {
-        if (tweetId.isBlank() || choiceIndex !in poll.choices.indices) return
+        if (tweetId.isBlank() || poll.choices.none { it.index == choiceIndex }) return
         if (!requireSignedIn("vote in polls")) return
         val gen = userGeneration.get()
         app.scope.launch {

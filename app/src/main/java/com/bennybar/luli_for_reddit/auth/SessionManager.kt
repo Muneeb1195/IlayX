@@ -135,9 +135,19 @@ class SessionManager(
         }
     }
 
+    init {
+        xClient.setOnAccountCookiesUpdated { updated ->
+            val cur = _state.value
+            if (cur is SessionState.LoggedIn && cur.session.handle.equals(updated.handle, ignoreCase = true)) {
+                _state.value = SessionState.LoggedIn(AuthSession(updated))
+            }
+        }
+    }
+
     suspend fun loginWithWebSession(cookieHeader: String): XAccountSession {
         val verified = repo.completeWebLogin(cookieHeader)
         lock.withLock {
+            store.saveActiveAccount(verified)
             xClient.setActiveAccount(verified)
             WebSessionCookies.loadIntoWebView(verified.cookieHeader)
             setHasAccount(true)
@@ -157,27 +167,28 @@ class SessionManager(
         return loginWithWebSession(normalized)
     }
 
-    suspend fun updateCurrentCookiesFromWebView() {
-        val current = account ?: return
+    suspend fun updateCurrentCookiesFromWebView() = lock.withLock {
+        val latest = account ?: return@withLock
         val jarCookies = WebSessionCookies.readWebViewCookies()
-        if (jarCookies.isBlank() || jarCookies == current.cookieHeader) return
+        if (jarCookies.isBlank() || jarCookies == latest.cookieHeader) return@withLock
         val jarAuth = WebSessionCookies.cookieValue(jarCookies, "auth_token")
         val jarCt0 = WebSessionCookies.cookieValue(jarCookies, "ct0")
-        if (jarAuth.isNullOrBlank() || jarCt0.isNullOrBlank()) return
-        lock.withLock {
-            val latest = account ?: return
-            if (jarCookies == latest.cookieHeader) return
-            val updated = latest.copy(cookieHeader = jarCookies, authToken = jarAuth, ct0 = jarCt0)
-            store.updateAccountCookie(latest.handle, jarCookies)
-            refreshSavedAccountsCache()
-            xClient.refreshActiveCookies(updated)
-            _state.value = SessionState.LoggedIn(AuthSession(updated))
+        if (jarAuth.isNullOrBlank() || jarCt0.isNullOrBlank()) return@withLock
+        val jarTwid = WebSessionCookies.extractTwidUserId(jarCookies)
+        if (!jarTwid.isNullOrBlank() && latest.userId.isNotBlank() && jarTwid != latest.userId) {
+            return@withLock
         }
+        val updated = latest.copy(cookieHeader = jarCookies, authToken = jarAuth, ct0 = jarCt0)
+        store.updateAccountCookie(latest.handle, jarCookies)
+        refreshSavedAccountsCache()
+        xClient.refreshActiveCookies(updated)
+        _state.value = SessionState.LoggedIn(AuthSession(updated))
     }
 
     suspend fun switchAccount(handle: String) = lock.withLock {
         if (handle.equals(session?.username, ignoreCase = true)) return@withLock
         val next = store.activateAccount(handle) ?: return@withLock
+        hiddenBrowser.clearAccountState()
         xClient.setActiveAccount(next)
         WebSessionCookies.loadIntoWebView(next.cookieHeader)
         refreshSavedAccountsCache()

@@ -33,9 +33,11 @@ internal class XClientTransport(
     val browserIdentity: XBrowserIdentity,
     val pacer: XRequestPacer,
     private val onRateLimitUpdate: ((RateLimit) -> Unit)?,
+    var onAccountCookiesUpdated: ((XAccountSession) -> Unit)? = null,
 ) {
     val jsonMediaType = "application/json; charset=utf-8".toMediaType()
     private val generation = AtomicInteger(0)
+    private val cookieSyncMutex = Mutex()
 
     @Volatile private var currentAccount: XAccountSession? = null
     @Volatile private var guestToken: String? = null
@@ -102,6 +104,7 @@ internal class XClientTransport(
         refererOverride: String? = null,
         useFastClient: Boolean = false,
         allowSelfHeal: Boolean = true,
+        forceHttpMethod: Boolean = false,
     ): Result<String> = executeGraphql(
         isPost = true,
         operationName = operationName,
@@ -116,6 +119,7 @@ internal class XClientTransport(
         allowBrowserHeal = allowSelfHeal,
         allowManifestRefreshOn404 = allowSelfHeal,
         priority = XRequestPriority.INTERACTIVE,
+        forceHttpMethod = forceHttpMethod,
     )
 
     private suspend fun executeGraphql(
@@ -135,6 +139,7 @@ internal class XClientTransport(
         allowBrowserHeal: Boolean = true,
         allowManifestRefreshOn404: Boolean = true,
         priority: XRequestPriority = XRequestPriority.INTERACTIVE,
+        forceHttpMethod: Boolean = false,
     ): Result<String> = withContext(Dispatchers.IO) {
         val activeAcct = latestAccountSnapshot(account)
         rateLimitTracker.getBlockedUntilEpochMs(activeAcct.userId, operationName)?.let { resetAt ->
@@ -146,7 +151,7 @@ internal class XClientTransport(
             return@withContext Result.failure(XApiException.NotFoundOrInvalidTxId(operationName, 404))
         }
         val path = "/i/api/graphql/${resolved.queryId}/${resolved.operationName}"
-        val usePost = when (resolved.httpMethod?.uppercase()) {
+        val usePost = if (forceHttpMethod) isPost else when (resolved.httpMethod?.uppercase()) {
             "POST" -> true
             "GET" -> false
             else -> isPost
@@ -157,27 +162,29 @@ internal class XClientTransport(
         val effectiveVariables = XClient.mergeSniffedVariableFlags(variables, resolved.variableFlagsJson)
         val fieldToggles = resolved.fieldTogglesJson?.takeIf { it.isNotBlank() }
             ?: XConstants.fieldTogglesFor(operationName)
-        val req = if (usePost) {
-            val payload = XClient.buildGraphqlPostPayload(
-                variables = effectiveVariables,
-                featuresJson = resolved.featuresJson,
-                queryId = resolved.queryId,
-                fieldTogglesJson = fieldToggles,
-            )
-            buildBaseRequest("${XConstants.BASE_URL}$path", activeAcct, txId, refererOverride)
-                .post(payload.toString().toRequestBody(jsonMediaType))
-                .build()
-        } else {
-            val urlBuilder = "${XConstants.BASE_URL}$path".toHttpUrl().newBuilder()
-                .addQueryParameter("variables", effectiveVariables.toString())
-                .addQueryParameter("features", resolved.featuresJson)
-            if (!fieldToggles.isNullOrBlank()) {
-                urlBuilder.addQueryParameter("fieldToggles", fieldToggles)
+        val req = runCatchingCancellable {
+            if (usePost) {
+                val payload = XClient.buildGraphqlPostPayload(
+                    variables = effectiveVariables,
+                    featuresJson = resolved.featuresJson,
+                    queryId = resolved.queryId,
+                    fieldTogglesJson = fieldToggles,
+                )
+                buildBaseRequest("${XConstants.BASE_URL}$path", activeAcct, txId, refererOverride, isGraphql = true)
+                    .post(payload.toString().toRequestBody(jsonMediaType))
+                    .build()
+            } else {
+                val urlBuilder = "${XConstants.BASE_URL}$path".toHttpUrl().newBuilder()
+                    .addQueryParameter("variables", effectiveVariables.toString())
+                    .addQueryParameter("features", resolved.featuresJson)
+                if (!fieldToggles.isNullOrBlank()) {
+                    urlBuilder.addQueryParameter("fieldToggles", fieldToggles)
+                }
+                val reqBuilder = buildBaseRequest(urlBuilder.build().toString(), activeAcct, txId, refererOverride, isGraphql = true).get()
+                if (forceNetwork) reqBuilder.cacheControl(CacheControl.FORCE_NETWORK)
+                reqBuilder.build()
             }
-            val reqBuilder = buildBaseRequest(urlBuilder.build().toString(), activeAcct, txId, refererOverride).get()
-            if (forceNetwork) reqBuilder.cacheControl(CacheControl.FORCE_NETWORK)
-            reqBuilder.build()
-        }
+        }.getOrElse { return@withContext Result.failure(it) }
 
         val startGen = generation.get()
         val client = if (useFastClient) fastClient else httpClient
@@ -205,6 +212,7 @@ internal class XClientTransport(
         )
         if (classified == null) {
             registry.markOperationVerified(operationName)
+            registry.recordDirectSuccess(operationName)
             return@withContext Result.success(body)
         }
 
@@ -276,6 +284,7 @@ internal class XClientTransport(
             is XApiException.NotFoundOrInvalidTxId -> {
                 if (allowManifestRefreshOn404 && !browserHealed) {
                     val beforeQueryId = resolved.queryId
+                    registry.invalidateVerified(operationName)
                     // Layer 2: Automatic fast manifest + genuine txId resync on 404 deploy rotation.
                     val txRefreshedNow = if (!txIdRefreshed) {
                         txIdProvider.forceRefresh(
@@ -316,14 +325,21 @@ internal class XClientTransport(
                             priority = priority,
                         )
                     } else {
+                        registry.recordEndpointFailure(operationName, classified)
                         Result.failure(classified)
                     }
                 } else {
+                    registry.recordEndpointFailure(operationName, classified)
                     Result.failure(classified)
                 }
             }
 
             is XApiException.GraphqlError -> {
+                // Let callers handle HTTP 405 immediately via POST fallback instead of stalling in browser heal.
+                if (classified.httpCode == 405) {
+                    registry.recordEndpointFailure(operationName, classified)
+                    return@withContext Result.failure(classified)
+                }
                 val isMutation = registry.isMutationOperation(operationName)
                 val msg = classified.message.orEmpty()
                 val looksSchemaOrEndpoint = msg.contains("Unknown argument", ignoreCase = true) ||
@@ -350,10 +366,12 @@ internal class XClientTransport(
                             priority = priority,
                         )
                     } else {
+                        registry.recordEndpointFailure(operationName, classified)
                         Result.failure(classified)
                     }
                 } else {
                     if (!allowBrowserHeal) registry.scheduleTargetedRefresh(operationName, updatedAcct.cookieHeader)
+                    registry.recordEndpointFailure(operationName, classified)
                     Result.failure(classified)
                 }
             }
@@ -409,6 +427,41 @@ internal class XClientTransport(
                 break
             }
         }
+        // If all candidates failed with 404, do one fast authenticated manifest refresh & retry the top winner
+        // before escalating to WebView capture.
+        if (lastFailure is XApiException.NotFoundOrInvalidTxId && priority == XRequestPriority.INTERACTIVE) {
+            val activeAcct = latestAccountSnapshot(account)
+            val beforeQids = resolvedOps.associateWith { registry.resolve(it).queryId }
+            registry.refreshFromLiveBundles(
+                cookieHeader = activeAcct.cookieHeader,
+                force = true,
+                allowBrowserFallback = false,
+                targetOperation = candidates.firstOrNull(),
+            )
+            val refreshedOps = registry.resolveCandidateOperations(
+                candidates = candidates,
+                patternFallback = patternFallback,
+                preferredSlot = slotKey,
+            ).ifEmpty { candidates }
+            val topRefreshed = refreshedOps.firstOrNull()
+            if (topRefreshed != null && registry.resolve(topRefreshed).queryId != beforeQids[topRefreshed]) {
+                val retryRes = executeGraphqlGet(
+                    operationName = topRefreshed,
+                    variables = variables,
+                    account = activeAcct,
+                    refererOverride = refererOverride,
+                    useFastClient = useFastClient,
+                    allowBrowserHeal = false,
+                    allowManifestRefreshOn404 = false,
+                    priority = priority,
+                )
+                if (retryRes.isSuccess) {
+                    registry.recordPreferredOperation(slotKey, topRefreshed)
+                    return Result.success(topRefreshed to retryRes.getOrThrow())
+                }
+                lastFailure = retryRes.exceptionOrNull()
+            }
+        }
         return Result.failure(lastFailure ?: XApiException.NotFoundOrInvalidTxId(candidates.firstOrNull() ?: "GraphQL", 404))
     }
 
@@ -423,8 +476,12 @@ internal class XClientTransport(
             pageUrl = pageUrl,
             cookieHeader = activeAcct.cookieHeader,
         )
-        if (!raw.isNullOrBlank()) Result.success(raw)
-        else Result.failure(XApiException.NotFoundOrInvalidTxId(operationName, 404))
+        if (!raw.isNullOrBlank()) {
+            registry.recordFallbackUsed(operationName)
+            Result.success(raw)
+        } else {
+            Result.failure(XApiException.NotFoundOrInvalidTxId(operationName, 404))
+        }
     }
 
     suspend fun fetchMatchingOperationsViaBrowserFallback(
@@ -436,7 +493,7 @@ internal class XClientTransport(
         isComplete: (Map<String, String>) -> Boolean = { false },
     ): Map<String, String> = withContext(Dispatchers.IO) {
         val activeAcct = latestAccountSnapshot(account)
-        registry.captureMatchingGraphqlResponsesViaBrowser(
+        val res = registry.captureMatchingGraphqlResponsesViaBrowser(
             pageUrl = pageUrl,
             cookieHeader = activeAcct.cookieHeader,
             matchPredicate = matchPredicate,
@@ -444,6 +501,10 @@ internal class XClientTransport(
             timeoutMs = timeoutMs,
             isComplete = isComplete,
         )
+        if (res.isNotEmpty()) {
+            res.keys.forEach { registry.recordFallbackUsed(it) }
+        }
+        res
     }
 
     suspend fun executeRestGet(
@@ -457,10 +518,12 @@ internal class XClientTransport(
         rateLimitTracker.getBlockedUntilEpochMs(activeAcct.userId, path)?.let { resetAt ->
             return@withContext Result.failure(XApiException.RateLimited(path, resetAt))
         }
-        val urlBuilder = "${XConstants.BASE_URL}$path".toHttpUrl().newBuilder()
-        params.forEach { (k, v) -> urlBuilder.addQueryParameter(k, v) }
-        val txId = txIdProvider.generate("GET", path, activeAcct.cookieHeader)
-        val req = buildBaseRequest(urlBuilder.build().toString(), activeAcct, txId).get().build()
+        val req = runCatchingCancellable {
+            val urlBuilder = "${XConstants.BASE_URL}$path".toHttpUrl().newBuilder()
+            params.forEach { (k, v) -> urlBuilder.addQueryParameter(k, v) }
+            val txId = txIdProvider.generate("GET", path, activeAcct.cookieHeader)
+            buildBaseRequest(urlBuilder.build().toString(), activeAcct, txId).get().build()
+        }.getOrElse { return@withContext Result.failure(it) }
 
         val startGen = generation.get()
         val client = if (useFastClient) fastClient else httpClient
@@ -559,21 +622,23 @@ internal class XClientTransport(
         account: XAccountSession,
         requestGen: Int,
         headers: Headers,
-    ): XAccountSession {
+    ): XAccountSession = cookieSyncMutex.withLock {
         val setCookies = headers.values("Set-Cookie")
-        if (setCookies.isEmpty()) return account
-        val merged = WebSessionCookies.mergeSetCookies(account.cookieHeader, setCookies)
-        if (merged == account.cookieHeader) return account
+        if (setCookies.isEmpty()) return@withLock account
+        val base = latestAccountSnapshot(account)
+        val merged = WebSessionCookies.mergeSetCookies(base.cookieHeader, setCookies)
+        if (merged == base.cookieHeader) return@withLock base
 
-        val newAuth = WebSessionCookies.cookieValue(merged, "auth_token").orEmpty().ifBlank { account.authToken }
-        val newCt0 = WebSessionCookies.cookieValue(merged, "ct0").orEmpty().ifBlank { account.ct0 }
-        val updated = account.copy(cookieHeader = merged, authToken = newAuth, ct0 = newCt0)
+        val newAuth = WebSessionCookies.cookieValue(merged, "auth_token").orEmpty().ifBlank { base.authToken }
+        val newCt0 = WebSessionCookies.cookieValue(merged, "ct0").orEmpty().ifBlank { base.ct0 }
+        val updated = base.copy(cookieHeader = merged, authToken = newAuth, ct0 = newCt0)
 
         if (generation.get() == requestGen && currentAccount?.handle.equals(account.handle, ignoreCase = true)) {
             currentAccount = updated
             runCatchingCancellable { secureStore.updateAccountCookie(account.handle, merged) }
+            onAccountCookiesUpdated?.invoke(updated)
         }
-        return updated
+        updated
     }
 
     private fun emitRateLimit(headers: Headers) {
@@ -637,6 +702,7 @@ internal class XClientTransport(
         account: XAccountSession,
         txId: String,
         refererOverride: String? = null,
+        isGraphql: Boolean = false,
     ): Request.Builder {
         val builder = Request.Builder()
             .url(url)
@@ -658,7 +724,12 @@ internal class XClientTransport(
             .header("Referer", refererOverride ?: "${XConstants.BASE_URL}/home")
             .header("Origin", XConstants.BASE_URL)
             .header("Accept", "*/*")
-        registry.currentXpForwardedFor()?.let { xpff ->
+        if (isGraphql) {
+            builder.header("content-type", "application/json")
+        }
+        val xpff = registry.currentXpForwardedFor()
+            ?: XXpffGenerator.generateForCookies(account.cookieHeader, browserIdentity.userAgent)
+        if (!xpff.isNullOrBlank()) {
             builder.header("x-xp-forwarded-for", xpff)
         }
         return builder

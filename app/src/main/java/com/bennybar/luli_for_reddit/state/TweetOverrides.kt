@@ -49,6 +49,21 @@ class TweetOverridesStore(
         val liked = ov.isLiked ?: tweet.viewerState.isLiked
         val reposted = ov.isReposted ?: tweet.viewerState.isReposted
         val bookmarked = ov.isBookmarked ?: tweet.viewerState.isBookmarked
+        val likeDelta = when {
+            ov.isLiked == null || ov.isLiked == tweet.viewerState.isLiked -> 0L
+            ov.isLiked -> 1L
+            else -> -1L
+        }
+        val repostDelta = when {
+            ov.isReposted == null || ov.isReposted == tweet.viewerState.isReposted -> 0L
+            ov.isReposted -> 1L
+            else -> -1L
+        }
+        val bookmarkDelta = when {
+            ov.isBookmarked == null || ov.isBookmarked == tweet.viewerState.isBookmarked -> 0L
+            ov.isBookmarked -> 1L
+            else -> -1L
+        }
         return tweet.copy(
             poll = ov.poll ?: tweet.poll,
             viewerState = tweet.viewerState.copy(
@@ -57,9 +72,9 @@ class TweetOverridesStore(
                 isBookmarked = bookmarked,
             ),
             metrics = tweet.metrics.copy(
-                likes = (tweet.metrics.likes + ov.likeDelta).coerceAtLeast(0L),
-                reposts = (tweet.metrics.reposts + ov.repostDelta).coerceAtLeast(0L),
-                bookmarks = (tweet.metrics.bookmarks + ov.bookmarkDelta).coerceAtLeast(0L),
+                likes = (tweet.metrics.likes + likeDelta).coerceAtLeast(0L),
+                reposts = (tweet.metrics.reposts + repostDelta).coerceAtLeast(0L),
+                bookmarks = (tweet.metrics.bookmarks + bookmarkDelta).coerceAtLeast(0L),
             ),
         )
     }

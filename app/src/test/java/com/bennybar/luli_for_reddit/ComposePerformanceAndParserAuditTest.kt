@@ -16,6 +16,7 @@ import com.bennybar.luli_for_reddit.model.PollChoice
 import com.bennybar.luli_for_reddit.model.QuotedTweet
 import com.bennybar.luli_for_reddit.model.Tweet
 import com.bennybar.luli_for_reddit.model.TweetMetrics
+import com.bennybar.luli_for_reddit.model.ViewerState
 import com.bennybar.luli_for_reddit.model.XArticle
 import com.bennybar.luli_for_reddit.model.XUser
 import com.bennybar.luli_for_reddit.state.TweetOverride
@@ -205,11 +206,19 @@ class ComposePerformanceAndParserAuditTest {
         val base = sampleTweet(id = "42", likes = 1L)
         assertSame(base, store.applySingle(base, null))
 
-        val liked = store.applySingle(base, TweetOverride(isLiked = true, likeDelta = 1L))
+        val liked = store.applySingle(base, TweetOverride(isLiked = true))
         assertTrue(liked.viewerState.isLiked)
         assertEquals(2L, liked.metrics.likes)
 
-        val clamped = store.applySingle(base, TweetOverride(isLiked = false, likeDelta = -10L))
+        val alreadyUnliked = store.applySingle(base, TweetOverride(isLiked = false))
+        assertFalse(alreadyUnliked.viewerState.isLiked)
+        assertEquals(1L, alreadyUnliked.metrics.likes)
+
+        val zeroLiked = base.copy(
+            metrics = base.metrics.copy(likes = 0L),
+            viewerState = ViewerState(isLiked = true),
+        )
+        val clamped = store.applySingle(zeroLiked, TweetOverride(isLiked = false))
         assertFalse(clamped.viewerState.isLiked)
         assertEquals(0L, clamped.metrics.likes)
     }

@@ -355,7 +355,11 @@ class XRepository(
             timelineCache.get(profileTabCacheKey)?.let { return Result.success(it) }
         }
 
-        val coalesceKey = "${profileTabCacheKey}_${cursor.orEmpty()}"
+        val coalesceKey = if (priority == XRequestPriority.PREFETCH) {
+            "prefetch_${profileTabCacheKey}_${cursor.orEmpty()}"
+        } else {
+            "${profileTabCacheKey}_${cursor.orEmpty()}"
+        }
         return timelineCoalescer.run(coalesceKey) {
             val wasVerifiedBefore = client.registry.isOperationVerified(op)
             // Layer 1 + Layer 2: Fast direct GraphQL with exact Webpack featureSwitches + fieldToggles.
@@ -443,6 +447,7 @@ class XRepository(
             if (isFirstPage && !fallbackQuery.isNullOrBlank() && (isRepliesTab || (lowerTab == "media" && primary.isFailure))) {
                 val searchFallback = searchTweets(fallbackQuery, SearchTab.LATEST)
                 if (searchFallback.isSuccess && searchFallback.getOrNull()?.tweets?.isNotEmpty() == true) {
+                    client.registry.recordFallbackUsed("${op}:search")
                     val page = searchFallback.getOrThrow()
                     rememberTweetSnapshots(page.tweets)
                     if (isRepliesTab) {
@@ -453,6 +458,7 @@ class XRepository(
                 }
                 val restFallback = fetchAdaptiveSearchTweets(acct, fallbackQuery, SearchTab.LATEST, cursor = null)
                 if (restFallback.isSuccess && restFallback.getOrNull()?.tweets?.isNotEmpty() == true) {
+                    client.registry.recordFallbackUsed("${op}:adaptive")
                     val page = restFallback.getOrThrow()
                     rememberTweetSnapshots(page.tweets)
                     if (isRepliesTab) {
@@ -614,7 +620,12 @@ class XRepository(
             // Layer 4 fast REST fallback (page 1 only) if GraphQL + capture failed completely.
             val finalRes = if (isFirstPage && afterCapture.isFailure) {
                 val adaptive = fetchAdaptiveSearchTweets(acct, query, tab, cursor = null)
-                if (adaptive.isSuccess) adaptive else afterCapture
+                if (adaptive.isSuccess) {
+                    client.registry.recordFallbackUsed("SearchTimeline:adaptive")
+                    adaptive
+                } else {
+                    afterCapture
+                }
             } else {
                 afterCapture
             }
@@ -712,6 +723,8 @@ class XRepository(
             } else {
                 client.fetchOwnedListsRest(acct).mapCatchingCancellable { raw ->
                     withContext(Dispatchers.Default) { XGraphqlParser.parseLists(raw) }
+                }.onSuccess { list ->
+                    if (list.isNotEmpty()) client.registry.recordFallbackUsed("ListsManagementPageTimeline:rest")
                 }
             }
             res.onSuccess { list ->
@@ -1077,19 +1090,34 @@ class XRepository(
         }
     }
 
+    private suspend fun invalidateUserProfileCaches(userId: String, handle: String) {
+        val clean = handle.trim().removePrefix("@").lowercase()
+        if (clean.isNotBlank()) {
+            userCache.remove("user_${userId}_$clean")
+            userPreviewCache.remove("user_${userId}_$clean")
+            diskCache.remove("user_${userId}_$clean")
+        }
+    }
+
     suspend fun setFollow(targetUserId: String, follow: Boolean, handle: String = ""): Result<Unit> {
         val acct = runCatching { requireAccount() }.getOrElse { return Result.failure(it) }
-        return client.setFollow(acct, targetUserId, follow, handle)
+        return client.setFollow(acct, targetUserId, follow, handle).onSuccess {
+            invalidateUserProfileCaches(acct.userId, handle)
+        }
     }
 
     suspend fun setMuteUser(targetUserId: String, handle: String, mute: Boolean): Result<Unit> {
         val acct = runCatching { requireAccount() }.getOrElse { return Result.failure(it) }
-        return client.setMuteUser(acct, targetUserId, handle, mute)
+        return client.setMuteUser(acct, targetUserId, handle, mute).onSuccess {
+            invalidateUserProfileCaches(acct.userId, handle)
+        }
     }
 
     suspend fun setBlockUser(targetUserId: String, handle: String, block: Boolean): Result<Unit> {
         val acct = runCatching { requireAccount() }.getOrElse { return Result.failure(it) }
-        return client.setBlockUser(acct, targetUserId, handle, block)
+        return client.setBlockUser(acct, targetUserId, handle, block).onSuccess {
+            invalidateUserProfileCaches(acct.userId, handle)
+        }
     }
 
     suspend fun votePoll(tweetId: String, poll: Poll, choiceIndex: Int): Result<Poll> {

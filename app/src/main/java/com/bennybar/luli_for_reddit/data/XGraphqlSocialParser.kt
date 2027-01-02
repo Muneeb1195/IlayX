@@ -160,8 +160,13 @@ internal object XGraphqlSocialParser {
             val lastMsg = msgs.lastOrNull()
             val lastRead = c.optString("last_read_event_id")
             val lastEvent = c.optString("sort_event_id").ifBlank { lastMsg?.id.orEmpty() }
-            val isUnread = lastEvent.isNotBlank() && lastRead.isNotBlank() && lastEvent != lastRead &&
-                (lastEvent.toLongOrNull() ?: 0L) > (lastRead.toLongOrNull() ?: 0L)
+            val lastSenderIsOther = lastMsg == null || lastMsg.senderId != currentUserId
+            val isUnread = lastEvent.isNotBlank() && lastSenderIsOther && (
+                lastRead.isBlank() || (
+                    lastEvent != lastRead &&
+                        (lastEvent.toLongOrNull() ?: 0L) > (lastRead.toLongOrNull() ?: 0L)
+                    )
+                )
 
             conversations.add(
                 DmConversation(

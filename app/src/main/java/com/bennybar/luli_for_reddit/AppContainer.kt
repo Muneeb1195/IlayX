@@ -159,6 +159,7 @@ class AppContainer(val context: Context) {
         history,
         offline,
         summaries,
+        savedSearches,
         screenState,
         actions,
     )
@@ -177,12 +178,14 @@ class AppContainer(val context: Context) {
     /** Re-hydrates all preference-backed stores and reconciles side effects immediately after a backup restore. */
     fun reloadAfterBackupRestore() {
         settings.reload()
+        userColors.reload()
         val handle = currentUserHandle
         recentProfiles.onUserChanged(handle)
         contentFilters.onUserChanged(handle)
-        history.onUserChanged(handle)
+        history.reloadFromPrefs(handle)
         offline.onUserChanged(handle)
         summaries.onUserChanged(handle)
+        savedSearches.onUserChanged(handle)
         if (forYouLazy.isInitialized()) forYouLazy.value.onUserChanged(handle)
         runCatching { InboxNotifications.syncSchedule(context, settings.value) }
         runCatching {
@@ -219,18 +222,10 @@ class AppContainer(val context: Context) {
             txIdProvider.hydrateFromDomSnapshot(dom)
         }
 
-        // Pre-warm DNS/TLS, persisted X GraphQL manifest, and genuine transaction IDs concurrently in the background.
+        // Pre-warm DNS/TLS only before sign-in; authenticated txId + Webpack manifest sync runs on LoggedIn
+        // so it hits responsive-web x.com/home instead of the logged-out x-web landing page.
         scope.launch(Dispatchers.IO) {
-            val dnsWarm = async { runCatching { Http.prewarmDns() } }
-            val txWarm = async { runCatching { txIdProvider.ensureInitialized(allowBrowserFallback = false) } }
-            val manifestWarm = async {
-                if (endpointRegistry.needsLaunchSync()) {
-                    runCatching { endpointRegistry.refreshFromWebBundles(force = false, allowBrowserFallback = false) }
-                }
-            }
-            dnsWarm.await()
-            txWarm.await()
-            manifestWarm.await()
+            runCatching { Http.prewarmDns() }
         }
         updater.checkOnStartup()
 
@@ -252,6 +247,15 @@ class AppContainer(val context: Context) {
                         notifyUserChanged(handle)
                         if (identity.isEmpty()) {
                             scope.launch(Dispatchers.IO) { repository.clearAllDiskCaches() }
+                        }
+                    }
+                    if (s is SessionState.LoggedIn) {
+                        val cookies = session.account?.cookieHeader
+                        scope.launch(Dispatchers.IO) {
+                            runCatching { txIdProvider.ensureInitialized(cookieHeader = cookies, allowBrowserFallback = false) }
+                            if (endpointRegistry.needsLaunchSync()) {
+                                runCatching { endpointRegistry.refreshFromWebBundles(cookieHeader = cookies, force = false, allowBrowserFallback = false) }
+                            }
                         }
                     }
                 }

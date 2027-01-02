@@ -106,10 +106,11 @@ class FeedController private constructor(
     private var loadMoreJob: Job? = null
     private val loadGeneration = AtomicLong(0L)
     @Volatile private var lastEmptyOrErrorAtMs: Long = 0L
+    @Volatile private var initialLoadInFlight: Boolean = false
 
     fun start() {
         val cur = _state.value
-        if (cur.loading) return
+        if (cur.loading || initialLoadInFlight) return
         if (cur.hasLoaded && cur.tweets.isNotEmpty()) return
         if (cur.hasLoaded && cur.tweets.isEmpty()) {
             val now = System.currentTimeMillis()
@@ -127,38 +128,39 @@ class FeedController private constructor(
             activeJob?.cancel()
             loadMoreJob?.cancel()
             loadMoreJob = null
+            initialLoadInFlight = true
             activeJob = scope.launch {
-                var hydratedFromCache = false
-                if (!refresh && _state.value.tweets.isEmpty() && cacheProvider != null) {
-                    val cached = runCatchingCancellable { cacheProvider.invoke() }.getOrNull()
+                try {
+                    var hydratedFromCache = false
+                    if (!refresh && _state.value.tweets.isEmpty() && cacheProvider != null) {
+                        val cached = runCatchingCancellable { cacheProvider.invoke() }.getOrNull()
+                        if (loadGeneration.get() != myGen) return@launch
+                        val cachedFiltered = cached?.let { filterTweets(it.tweets) }.orEmpty()
+                        if (cachedFiltered.isNotEmpty()) {
+                            hydratedFromCache = true
+                            _state.value = FeedUiState(
+                                tweets = cachedFiltered,
+                                loading = false,
+                                refreshing = false,
+                                loadingMore = false,
+                                error = null,
+                                loadMoreError = null,
+                                cursorBottom = cached?.bottomCursor,
+                                hasLoaded = false,
+                                newPostsCount = 0,
+                            )
+                        }
+                    }
+
                     if (loadGeneration.get() != myGen) return@launch
-                    val cachedFiltered = cached?.let { filterTweets(it.tweets) }.orEmpty()
-                    if (cachedFiltered.isNotEmpty()) {
-                        hydratedFromCache = true
-                        _state.value = FeedUiState(
-                            tweets = cachedFiltered,
-                            loading = false,
-                            refreshing = false,
+                    _state.update { cur ->
+                        cur.copy(
+                            loading = !refresh && cur.tweets.isEmpty(),
+                            refreshing = refresh,
                             loadingMore = false,
                             error = null,
-                            loadMoreError = null,
-                            cursorBottom = cached?.bottomCursor,
-                            hasLoaded = false,
-                            newPostsCount = 0,
                         )
                     }
-                }
-
-                if (loadGeneration.get() != myGen) return@launch
-                _state.update { cur ->
-                    cur.copy(
-                        loading = !refresh && cur.tweets.isEmpty(),
-                        refreshing = refresh,
-                        loadingMore = false,
-                        error = null,
-                    )
-                }
-                try {
                     val previousIds = if (refresh) _state.value.tweets.mapTo(HashSet()) { it.id } else emptySet()
                     val page = if (progressiveFetcher != null) {
                         progressiveFetcher.invoke(refresh) { partial ->
@@ -213,6 +215,10 @@ class FeedController private constructor(
                             )
                         }
                     }
+                } finally {
+                    if (loadGeneration.get() == myGen) {
+                        initialLoadInFlight = false
+                    }
                 }
             }
         }
@@ -221,10 +227,10 @@ class FeedController private constructor(
     fun loadMore() {
         val current = _state.value
         val cursor = current.cursorBottom
-        if (current.loading || current.loadingMore || cursor.isNullOrBlank()) return
+        if (current.loading || current.loadingMore || initialLoadInFlight || cursor.isNullOrBlank()) return
         val myGen = loadGeneration.get()
         synchronized(jobLock) {
-            if (_state.value.loading || _state.value.loadingMore) return
+            if (_state.value.loading || _state.value.loadingMore || initialLoadInFlight) return
             loadMoreJob?.cancel()
             _state.update { it.copy(loadingMore = true, loadMoreError = null) }
             loadMoreJob = scope.launch {

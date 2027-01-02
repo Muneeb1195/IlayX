@@ -333,17 +333,20 @@ object XWebViewSupport {
         val transport = resultMsg?.obj as? WebView.WebViewTransport ?: return false
         var released = false
         lateinit var popupCapture: WebView
+        lateinit var timeoutRunnable: Runnable
         val releasePopup = {
             if (!released) {
                 released = true
+                mainHandler.removeCallbacks(timeoutRunnable)
                 destroyWebViewSafely(popupCapture)
             }
         }
+        timeoutRunnable = Runnable { releasePopup() }
         fun routeTarget(target: String?) {
             val clean = target?.trim().orEmpty()
-            if (clean.isEmpty()) return
+            if (clean.isEmpty() || clean.equals("about:blank", ignoreCase = true)) return
             when {
-                isTrustedInteractiveXUrl(clean) -> parentView.loadUrl(clean)
+                isTrustedInteractiveXUrl(clean) -> if (parentView.isAttachedToWindow) parentView.loadUrl(clean)
                 clean.startsWith("https://", ignoreCase = true) -> onUntrustedUrl?.invoke(clean)
             }
         }
@@ -370,7 +373,7 @@ object XWebViewSupport {
                 }
             }
         }
-        mainHandler.postDelayed({ releasePopup() }, 10_000L)
+        mainHandler.postDelayed(timeoutRunnable, 10_000L)
         transport.webView = popupCapture
         resultMsg.sendToTarget()
         return true

@@ -91,7 +91,6 @@ class AuthRepository(
             authToken = authToken,
             ct0 = ct0,
         )
-        store.saveActiveAccount(finalAccount)
         finalAccount
     }
 

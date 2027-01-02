@@ -120,11 +120,22 @@ fun SearchScreen(initialQuery: String = "", fromHandle: String? = null) {
 
     // Keep accumulated search pages + pagination cursor in ScreenStateStore so returning from a tweet
     // restores all loaded results immediately without re-fetching even after background memory trims.
+    androidx.compose.runtime.DisposableEffect(submittedQuery, activeTab) {
+        val clean = submittedQuery.trim()
+        if (clean.isNotEmpty() && activeTab != SearchTab.PEOPLE) {
+            app.feed.pinSearchFeed(clean, activeTab)
+        }
+        onDispose {
+            if (clean.isNotEmpty() && activeTab != SearchTab.PEOPLE) {
+                app.feed.unpinSearchFeed(clean, activeTab)
+            }
+        }
+    }
+
     LaunchedEffect(searchController, submittedQuery, activeTab) {
         val ctrl = searchController ?: return@LaunchedEffect
         val clean = submittedQuery.trim()
         if (clean.isEmpty()) return@LaunchedEffect
-        app.feed.pinSearchFeed(clean, activeTab)
         ctrl.state.collect { feedState ->
             if (feedState.tweets.isNotEmpty()) {
                 app.screenState.updateSearch(clean) { prev ->
@@ -136,7 +147,7 @@ fun SearchScreen(initialQuery: String = "", fromHandle: String? = null) {
         }
     }
 
-    fun loadPeopleTab(clean: String, force: Boolean = false) {
+    fun loadPeopleTab(clean: String, force: Boolean = false, isNewQuery: Boolean = false) {
         peopleJob?.cancel()
         val existing = app.screenState.getSearch(clean)?.peopleUsers.orEmpty()
         if (!force && existing.isNotEmpty()) {
@@ -146,7 +157,7 @@ fun SearchScreen(initialQuery: String = "", fromHandle: String? = null) {
             return
         }
         peopleJob = scope.launch {
-            loading = users.isEmpty()
+            loading = isNewQuery || users.isEmpty()
             error = null
             runCatchingCancellable { app.repository.searchPeople(clean) }
                 .onSuccess { fresh ->
@@ -195,10 +206,11 @@ fun SearchScreen(initialQuery: String = "", fromHandle: String? = null) {
         if (clean.isEmpty()) return
         focusManager.clearFocus()
         keyboard?.hide()
+        val isNewQuery = !submittedQuery.equals(clean, ignoreCase = true)
         submittedQuery = clean
         activeTabName = tab.name
         if (tab == SearchTab.PEOPLE) {
-            loadPeopleTab(clean, force = forcePeople)
+            loadPeopleTab(clean, force = forcePeople, isNewQuery = isNewQuery)
         } else if (tab == SearchTab.TOP) {
             loadTopPeopleHeader(clean)
         } else {

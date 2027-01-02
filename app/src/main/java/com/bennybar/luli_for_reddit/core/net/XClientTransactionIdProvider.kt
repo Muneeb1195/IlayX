@@ -119,7 +119,7 @@ object XClientTransactionMath {
         for (idx in indices.keyByteIndices) {
             if (idx < keyBytes.size) frameTimeProduct *= (keyBytes[idx] % 16).toLong()
         }
-        val frameTime = (frameTimeProduct.toDouble() / 10.0).roundToInt() * 10.0
+        val frameTime = roundJs(frameTimeProduct.toDouble() / 10.0) * 10.0
         val targetTime = frameTime / TOTAL_TIME_MS
 
         val fromColor = doubleArrayOf(row[0].toDouble(), row[1].toDouble(), row[2].toDouble(), 1.0)
@@ -154,7 +154,7 @@ object XClientTransactionMath {
         keyBytes: IntArray,
         animationKey: String,
         timeNowSeconds: Long = (System.currentTimeMillis() / 1000L) - X_EPOCH_OFFSET,
-        randomByte: Int = SecureRandom().nextInt(256),
+        randomByte: Int = ((SecureRandom().nextInt(16) shl 4) + ((System.currentTimeMillis() % 1000L) * 16L / 1000L).toInt()) and 0xFF,
         keyword: String = DEFAULT_KEYWORD,
     ): String {
         val cleanPath = path.substringBefore('?')
@@ -194,13 +194,29 @@ object XClientTransactionMath {
         return doubleArrayOf(c, -s, s, c)
     }
 
-    private fun evaluateCubicBezier(x1: Double, y1: Double, x2: Double, y2: Double, x: Double): Double {
-        if (x <= 0.0) return 0.0
-        if (x >= 1.0) return 1.0
+    internal fun roundJs(num: Double): Double = floor(num + 0.5)
+
+    internal fun evaluateCubicBezier(x1: Double, y1: Double, x2: Double, y2: Double, x: Double): Double {
+        if (x <= 0.0) {
+            val slope = when {
+                x1 > 0.0 -> y1 / x1
+                y1 == 0.0 && x2 > 0.0 -> y2 / x2
+                else -> 0.0
+            }
+            return slope * x
+        }
+        if (x >= 1.0) {
+            val slope = when {
+                x2 < 1.0 -> (y2 - 1.0) / (x2 - 1.0)
+                x2 == 1.0 && x1 < 1.0 -> (y1 - 1.0) / (x1 - 1.0)
+                else -> 0.0
+            }
+            return 1.0 + slope * (x - 1.0)
+        }
         var low = 0.0
         var high = 1.0
         var mid = 0.5
-        repeat(24) {
+        repeat(28) {
             mid = (low + high) / 2.0
             val estX = bezierCoord(x1, x2, mid)
             if (abs(estX - x) < 1e-6) return bezierCoord(y1, y2, mid)
@@ -214,7 +230,7 @@ object XClientTransactionMath {
         return 3.0 * mt * mt * t * p1 + 3.0 * mt * t * t * p2 + t * t * t
     }
 
-    private fun floatToHex(x: Double): String {
+    internal fun floatToHex(x: Double): String {
         val sb = StringBuilder()
         var quotient = floor(x).toInt()
         var fraction = x - quotient
@@ -229,10 +245,10 @@ object XClientTransactionMath {
             }
             sb.append(intPart.reverse())
         }
-        if (fraction > 1e-6) {
+        if (fraction > 1e-12) {
             sb.append('.')
-            repeat(6) {
-                if (fraction <= 1e-6) return@repeat
+            repeat(16) {
+                if (fraction <= 1e-12) return@repeat
                 fraction *= 16.0
                 val digit = floor(fraction).toInt().coerceIn(0, 15)
                 fraction -= digit
@@ -277,7 +293,7 @@ class XClientTransactionIdProvider(
 
     fun statusLabel(): String = material?.let {
         if (System.currentTimeMillis() - it.fetchedAtMs < TTL_MS) "Ready (${it.source})" else "Refreshing"
-    } ?: "Warming up"
+    } ?: "Fallback (needs sync)"
 
     suspend fun generate(method: String, path: String, cookieHeader: String? = null): String {
         val current = material
@@ -409,12 +425,20 @@ class XClientTransactionIdProvider(
 
     private suspend fun fetchViaOkHttp(cookieHeader: String?): Material? = withContext(Dispatchers.IO) {
         runCatching {
+            val hasCookies = !cookieHeader.isNullOrBlank()
+            val targetUrl = if (hasCookies) "${XConstants.BASE_URL}/home" else "${XConstants.BASE_URL}/"
             val reqBuilder = Request.Builder()
-                .url("${XConstants.BASE_URL}/")
+                .url(targetUrl)
                 .header("User-Agent", browserIdentity.userAgent)
                 .header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
                 .header("Accept-Language", browserIdentity.acceptLanguage)
-            if (!cookieHeader.isNullOrBlank()) reqBuilder.header("Cookie", cookieHeader)
+                .header("sec-fetch-dest", "document")
+                .header("sec-fetch-mode", "navigate")
+                .header("sec-fetch-site", if (hasCookies) "same-origin" else "none")
+            if (hasCookies) {
+                reqBuilder.header("Cookie", cookieHeader)
+                reqBuilder.header("Referer", "${XConstants.BASE_URL}/")
+            }
 
             val html = httpClient.await(reqBuilder.build()).use { resp ->
                 if (!resp.isSuccessful) return@withContext null
@@ -444,15 +468,19 @@ class XClientTransactionIdProvider(
         source: String,
     ): Material? = withContext(Dispatchers.IO) {
         runCatching {
+            if (ondemandUrl.isBlank()) {
+                Log.d(TAG, "Skipping txId material build: ondemand.s URL missing")
+                return@withContext null
+            }
             val keyBytes = XClientTransactionMath.parseVerificationKeyBytes(verificationKey)
-            val indices = if (ondemandUrl.isNotBlank()) {
-                val js = httpClient.await(
-                    Request.Builder().url(ondemandUrl).header("User-Agent", browserIdentity.userAgent).build(),
-                ).use { resp -> if (resp.isSuccessful) resp.body.string() else "" }
-                XClientTransactionMath.parseIndicesFromOndemandJs(js)
-            } else {
-                null
-            } ?: XClientTransactionMath.KeyIndices(rowIndex = 0, keyByteIndices = listOf(1, 2, 3))
+            val js = httpClient.await(
+                Request.Builder().url(ondemandUrl).header("User-Agent", browserIdentity.userAgent).build(),
+            ).use { resp -> if (resp.isSuccessful) resp.body.string() else "" }
+            val indices = XClientTransactionMath.parseIndicesFromOndemandJs(js)
+            if (indices == null) {
+                Log.d(TAG, "Skipping txId material build: could not parse KEY_BYTE indices from $ondemandUrl")
+                return@withContext null
+            }
 
             val animKey = XClientTransactionMath.computeAnimationKey(keyBytes, svgPaths, indices)
             if (animKey.isBlank()) return@withContext null
@@ -476,16 +504,6 @@ class XClientTransactionIdProvider(
         }
     }
 
-    private fun extractOndemandUrlFromHtml(html: String): String {
-        val direct = ONDEMAND_DIRECT_REGEX.find(html)?.value
-        if (!direct.isNullOrBlank()) return direct
-        val hash = ONDEMAND_HASH_REGEX.find(html)?.groupValues?.getOrNull(1)
-        if (!hash.isNullOrBlank()) {
-            return "https://abs.twimg.com/responsive-web/client-web/ondemand.s.${hash}a.js"
-        }
-        return ""
-    }
-
     companion object {
         private const val TAG = "XTxIdProvider"
         private const val PREF_TXID_MATERIAL = "x_txid_material_v1"
@@ -499,8 +517,38 @@ class XClientTransactionIdProvider(
             Regex("""<svg[^>]+id=["']loading-x-anim-(\d+)["'][^>]*>(.*?)</svg>""", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
         private val PATH_D_REGEX = Regex("""<path[^>]+d=["']([^"']+)["']""", RegexOption.IGNORE_CASE)
         private val ONDEMAND_DIRECT_REGEX =
-            Regex("""https://abs\.twimg\.com/responsive-web/client-web[^"'\s]*ondemand\.s\.[a-f0-9]+a\.js""", RegexOption.IGNORE_CASE)
+            Regex("""https://abs\.twimg\.com/responsive-web/client-web[^"'\s]*ondemand\.s\.[a-f0-9]{6,24}a\.js""", RegexOption.IGNORE_CASE)
+        private val ONDEMAND_NUMERIC_KEY_REGEX =
+            Regex("""(\d{1,8})\s*:\s*["']ondemand\.s["']""")
         private val ONDEMAND_HASH_REGEX =
-            Regex("""["']ondemand\.s["']\s*:\s*["']([a-f0-9]{6,16})["']""", RegexOption.IGNORE_CASE)
+            Regex("""["']ondemand\.s["']\s*:\s*["']([a-f0-9]{6,24})["']""", RegexOption.IGNORE_CASE)
+
+        /**
+         * Extracts the active `ondemand.s.<hash>a.js` URL from X's HTML supporting:
+         * 1. Direct script URLs
+         * 2. X's March 2026 two-table numeric Webpack chunk map (`<id>:"ondemand.s"` -> `<id>:"<hex>"`)
+         * 3. Legacy `"ondemand.s":"<hex>"` string maps
+         */
+        internal fun extractOndemandUrlFromHtml(html: String): String {
+            val direct = ONDEMAND_DIRECT_REGEX.find(html)?.value
+            if (!direct.isNullOrBlank()) return direct
+
+            val numMatch = ONDEMAND_NUMERIC_KEY_REGEX.find(html)
+            if (numMatch != null) {
+                val id = numMatch.groupValues[1]
+                val hashRegex = Regex("""\b${Regex.escape(id)}\s*:\s*["']([a-f0-9]{6,24})["']""")
+                val hash = hashRegex.find(html, startIndex = numMatch.range.last + 1)?.groupValues?.getOrNull(1)
+                    ?: hashRegex.find(html)?.groupValues?.getOrNull(1)
+                if (!hash.isNullOrBlank()) {
+                    return "https://abs.twimg.com/responsive-web/client-web/ondemand.s.${hash}a.js"
+                }
+            }
+
+            val legacyHash = ONDEMAND_HASH_REGEX.find(html)?.groupValues?.getOrNull(1)
+            if (!legacyHash.isNullOrBlank()) {
+                return "https://abs.twimg.com/responsive-web/client-web/ondemand.s.${legacyHash}a.js"
+            }
+            return ""
+        }
     }
 }

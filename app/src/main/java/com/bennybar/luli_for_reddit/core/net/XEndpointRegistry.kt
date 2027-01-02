@@ -41,8 +41,11 @@ data class XEndpointDiagnostics(
     val syncedCount: Int = 0,
     val totalKnown: Int = XConstants.DEFAULT_QUERY_IDS.size,
     val lastSyncEpochMs: Long = 0L,
-    val lastSyncSource: String = "Bundled 2026 defaults",
+    val lastSyncSource: String = "Bundled 2027 defaults",
     val patchedFlagsCount: Int = 0,
+    val directSuccessCount: Int = 0,
+    val fallbackCount: Int = 0,
+    val degradedOperations: List<String> = emptyList(),
 ) {
     val syncedEndpointCount: Int get() = syncedCount
     val lastSyncTimestampMs: Long get() = lastSyncEpochMs
@@ -77,6 +80,9 @@ class XEndpointRegistry(
     private val liveFeatureDefaults = ConcurrentHashMap<String, Boolean>()
     private val verifiedOps = ConcurrentHashMap<String, Boolean>()
     private val preferredOpBySlot = ConcurrentHashMap<String, String>()
+    private val directSuccessCounter = java.util.concurrent.atomic.AtomicInteger(0)
+    private val fallbackCounter = java.util.concurrent.atomic.AtomicInteger(0)
+    private val degradedOps = ConcurrentHashMap<String, String>()
     private val refreshMutex = Mutex()
     @Volatile private var lastRefreshAttemptMs = 0L
     @Volatile private var onDomSnapshotCaptured: (suspend (XDomSnapshot) -> Unit)? = null
@@ -121,8 +127,8 @@ class XEndpointRegistry(
         val exactPerOp = perOpFeatures[operationName]
         val mergedFeatures = when {
             !exactPerOp.isNullOrBlank() -> exactPerOp
-            operationName in KNOWN_NO_FEATURES_MUTATIONS -> "{}"
-            else -> mergePatchedFlags(XConstants.DEFAULT_FEATURES_JSON)
+            operationName in KNOWN_NO_FEATURES_OPS -> "{}"
+            else -> mergePatchedFlags(XConstants.defaultFeaturesFor(operationName))
         }
         val effectiveMethod = perOpMethods[operationName]
             ?: if (operationName in MUTATION_OPERATIONS) "POST" else null
@@ -134,6 +140,45 @@ class XEndpointRegistry(
             fieldTogglesJson = perOpFieldToggles[operationName],
             variableFlagsJson = perOpVariableFlags[operationName],
         )
+    }
+
+    /** Persists the proven HTTP method (`GET` or `POST`) for an operation (e.g. after POST fallback succeeds). */
+    fun recordMethod(operationName: String, method: String) {
+        val upper = method.trim().uppercase()
+        if (operationName.isBlank() || upper !in setOf("GET", "POST")) return
+        if (perOpMethods.put(operationName, upper) != upper) {
+            persistToPrefs()
+        }
+    }
+
+    /** Records a successful direct OkHttp GraphQL call for X Health diagnostics (no PII). */
+    fun recordDirectSuccess(operationName: String) {
+        directSuccessCounter.incrementAndGet()
+        degradedOps.remove(operationName)
+        updateDiagnostics(source = _diagnostics.value.lastSyncSource)
+    }
+
+    /** Records when an endpoint had to fall back to XHiddenBrowser or REST. */
+    fun recordFallbackUsed(operationName: String) {
+        fallbackCounter.incrementAndGet()
+        if (operationName.isNotBlank()) {
+            degradedOps[operationName] = "fallback"
+        }
+        updateDiagnostics(source = _diagnostics.value.lastSyncSource)
+    }
+
+    /** Records a terminal failure classification for an endpoint (no PII/tokens). */
+    fun recordEndpointFailure(operationName: String, err: Throwable) {
+        if (operationName.isBlank()) return
+        val label = when (err) {
+            is XApiException.RateLimited -> "429"
+            is XApiException.NotFoundOrInvalidTxId -> "404"
+            is XApiException.MissingFeatureFlags -> "336"
+            is XApiException -> err.httpCode.takeIf { it > 0 }?.toString() ?: "err"
+            else -> "net"
+        }
+        degradedOps[operationName] = label
+        updateDiagnostics(source = _diagnostics.value.lastSyncSource)
     }
 
     fun preferredOperationForSlot(slotKey: String): String? = preferredOpBySlot[slotKey]
@@ -187,6 +232,11 @@ class XEndpointRegistry(
             updateDiagnostics(source = _diagnostics.value.lastSyncSource)
         }
         return changed
+    }
+
+    /** Marks an operation's cached queryId as unverified after an HTTP 404 deploy rotation. */
+    fun invalidateVerified(operationName: String) {
+        verifiedOps.remove(operationName)
     }
 
     /** Records live operations sniffed by [XHiddenBrowser]. */
@@ -388,7 +438,7 @@ class XEndpointRegistry(
         val directCount = scanWebpackBundles(cookieHeader, targetOperation)
         val targetSatisfied = if (targetOperation != null) {
             val currentQid = queryIds[targetOperation]
-            currentQid != null && (currentQid != beforeTargetQid || isOperationVerified(targetOperation))
+            currentQid != null && (if (!beforeTargetQid.isNullOrBlank()) currentQid != beforeTargetQid else isOperationVerified(targetOperation))
         } else {
             CRITICAL_OPERATIONS.all { isOperationVerified(it) }
         }
@@ -447,7 +497,7 @@ class XEndpointRegistry(
                 targetOperation = operationName,
             )
             val afterQid = queryIds[operationName]
-            return !afterQid.isNullOrBlank() && (afterQid != beforeQid || (updated > 0 && isOperationVerified(operationName)))
+            return !afterQid.isNullOrBlank() && afterQid != beforeQid
         }
         val hintUrl = contextHint?.takeIf { it.startsWith("http://") || it.startsWith("https://") }
         val pageUrl = when (operationName) {
@@ -475,12 +525,20 @@ class XEndpointRegistry(
 
     private suspend fun scanWebpackBundles(cookieHeader: String?, targetOperation: String? = null): Int = withContext(Dispatchers.IO) {
         runCatching {
+            val hasCookies = !cookieHeader.isNullOrBlank()
+            val url = if (hasCookies) "${XConstants.BASE_URL}/home" else "${XConstants.BASE_URL}/"
             val reqBuilder = Request.Builder()
-                .url("${XConstants.BASE_URL}/")
+                .url(url)
                 .header("User-Agent", browserIdentity.userAgent)
                 .header("Accept-Language", browserIdentity.acceptLanguage)
                 .header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
-            if (!cookieHeader.isNullOrBlank()) reqBuilder.header("Cookie", cookieHeader)
+                .header("sec-fetch-dest", "document")
+                .header("sec-fetch-mode", "navigate")
+                .header("sec-fetch-site", if (hasCookies) "same-origin" else "none")
+            if (hasCookies) {
+                reqBuilder.header("Cookie", cookieHeader)
+                reqBuilder.header("Referer", "${XConstants.BASE_URL}/")
+            }
 
             val html = httpClient.await(reqBuilder.build()).use { resp ->
                 if (!resp.isSuccessful) return@withContext 0
@@ -491,9 +549,15 @@ class XEndpointRegistry(
             val htmlDefaults = parseFeatureSwitchDefaultsFromHtml(html)
             if (htmlDefaults.isNotEmpty()) liveFeatureDefaults.putAll(htmlDefaults)
 
+            val idToUrl = extractChunkIdToUrlMap(html)
             val scriptUrls = selectBundleUrlsFromHtml(html, targetOperation)
             val beforeTarget = targetOperation?.let { queryIds[it] }
-            downloadAndExtractChunks(scriptUrls, targetOperation, beforeTarget)
+            downloadAndExtractChunks(
+                scriptUrls = scriptUrls,
+                targetOperation = targetOperation,
+                beforeTarget = beforeTarget,
+                chunkIdToUrl = idToUrl,
+            )
         }.onFailure {
             Log.d(TAG, "Webpack scan failed: ${it.message}")
         }.getOrDefault(0)
@@ -503,30 +567,77 @@ class XEndpointRegistry(
         scriptUrls: List<String>,
         targetOperation: String?,
         beforeTarget: String?,
+        chunkIdToUrl: Map<String, String> = emptyMap(),
     ): Int = withContext(Dispatchers.IO) {
         var updated = 0
+        val fetchedUrls = HashSet<String>(scriptUrls)
+        val discoveredNumericIds = LinkedHashSet<String>()
         // Download webpack chunks concurrently in bounded batches of 8 (~6-8x faster than sequential).
         for (batch in scriptUrls.chunked(8)) {
             val batchResults = coroutineScope {
                 batch.map { url ->
                     async(Dispatchers.IO) {
-                        runCatching {
+                        val body = runCatching {
                             httpClient.await(
                                 Request.Builder().url(url).header("User-Agent", browserIdentity.userAgent).build(),
                             ).use { resp -> if (resp.isSuccessful) resp.body.string() else "" }
                         }.getOrDefault("")
+                        url to body
                     }
                 }.awaitAll()
             }
-            for (js in batchResults) {
-                if (js.isNotBlank()) updated += extractOperationsFromJs(js)
+            for ((url, js) in batchResults) {
+                if (js.isBlank()) continue
+                updated += extractOperationsFromJs(js)
+                if (chunkIdToUrl.isNotEmpty()) {
+                    val lower = url.substringAfterLast('/').lowercase()
+                    if (lower.startsWith("bundle.communities") ||
+                        lower.startsWith("bundle.userlists") ||
+                        lower.startsWith("bundle.bookmarks") ||
+                        lower.startsWith("bundle.hometimeline") ||
+                        lower.startsWith("bundle.userprofile") ||
+                        lower.startsWith("bundle.search")
+                    ) {
+                        discoveredNumericIds.addAll(extractDynamicChunkIds(js))
+                    }
+                }
             }
             if (targetOperation != null &&
                 queryIds[targetOperation] != null &&
                 queryIds[targetOperation] != beforeTarget &&
                 isOperationVerified(targetOperation)
             ) {
-                break
+                return@withContext updated
+            }
+        }
+        // Second bounded wave: follow `.e(<chunkId>)` dynamic imports from entrypoint bundles
+        // (catches numeric-only chunks like `30518` containing Communities ops).
+        if (discoveredNumericIds.isNotEmpty() && chunkIdToUrl.isNotEmpty()) {
+            val extraUrls = discoveredNumericIds.mapNotNull { chunkIdToUrl[it] }
+                .filter { fetchedUrls.add(it) }
+                .take(16)
+            for (batch in extraUrls.chunked(8)) {
+                val batchResults = coroutineScope {
+                    batch.map { url ->
+                        async(Dispatchers.IO) {
+                            runCatching {
+                                httpClient.await(
+                                    Request.Builder().url(url).header("User-Agent", browserIdentity.userAgent).build(),
+                                ).use { resp -> if (resp.isSuccessful) resp.body.string() else "" }
+                            }.getOrDefault("")
+                        }
+                    }.awaitAll()
+                }
+                for (js in batchResults) {
+                    if (js.isNotBlank()) updated += extractOperationsFromJs(js)
+                }
+                if (targetOperation != null &&
+                    queryIds[targetOperation] != null &&
+                    queryIds[targetOperation] != beforeTarget &&
+                    isOperationVerified(targetOperation)
+                ) {
+                    break
+                }
             }
         }
         updated
@@ -705,6 +816,9 @@ class XEndpointRegistry(
             lastSyncEpochMs = ts,
             lastSyncSource = source,
             patchedFlagsCount = globalPatchedFlags.size,
+            directSuccessCount = directSuccessCounter.get(),
+            fallbackCount = fallbackCounter.get(),
+            degradedOperations = degradedOps.keys.sorted().take(8),
         )
     }
 
@@ -738,15 +852,20 @@ class XEndpointRegistry(
             "DeleteRetweet",
             "DeleteTweet",
             "DeleteList",
-            "ListAddMember",
-            "ListRemoveMember",
-            "JoinCommunity",
-            "LeaveCommunity",
+        )
+
+        internal val KNOWN_NO_FEATURES_OPS = KNOWN_NO_FEATURES_MUTATIONS + setOf(
+            "CommunityQuery",
+            "CommunitiesFetchOneQuery",
         )
 
         internal val MUTATION_OPERATIONS = KNOWN_NO_FEATURES_MUTATIONS + setOf(
             "CreateTweet",
             "CreateList",
+            "ListAddMember",
+            "ListRemoveMember",
+            "JoinCommunity",
+            "LeaveCommunity",
         )
 
         internal val CRITICAL_OPERATIONS = listOf(
@@ -770,13 +889,15 @@ class XEndpointRegistry(
         )
 
         private val MAIN_SCRIPT_REGEX =
-            Regex("""https://abs\.twimg\.com/responsive-web/client-web[^"'\s]*main\.[a-f0-9]+a\.js""", RegexOption.IGNORE_CASE)
+            Regex("""https://abs\.twimg\.com/responsive-web/client-web[^"'\s]*main\.[a-f0-9]{6,24}a\.js""", RegexOption.IGNORE_CASE)
         private val CHUNK_MAP_ENTRY_REGEX =
-            Regex("""["']([A-Za-z0-9._/~-]{2,80})["']\s*:\s*["']([a-f0-9]{7,16})["']""")
+            Regex("""["']([A-Za-z0-9._/~-]{2,160})["']\s*:\s*["']([a-f0-9]{7,24})["']""")
         private val NUMERIC_NAME_MAP_REGEX =
-            Regex("""(\d{2,7})\s*:\s*["']([A-Za-z0-9._/~-]{2,80})["']""")
+            Regex("""(\d{1,8})\s*:\s*["']([A-Za-z0-9._/~-]{2,160})["']""")
         private val NUMERIC_HASH_MAP_REGEX =
-            Regex("""(\d{2,7})\s*:\s*["']([a-f0-9]{7,16})["']""")
+            Regex("""(\d{1,8})\s*:\s*["']([a-f0-9]{7,24})["']""")
+        private val DYNAMIC_CHUNK_IMPORT_REGEX =
+            Regex("""\.e\((\d{1,8})\)""")
         private val GQL_OP_REGEX =
             Regex("""["']?queryId["']?\s*:\s*["']([A-Za-z0-9_-]{12,64})["']\s*,\s*["']?operationName["']?\s*:\s*["']([A-Za-z0-9_]+)["']""")
         private val GQL_OP_REVERSED_REGEX =
@@ -790,7 +911,36 @@ class XEndpointRegistry(
         private val QUOTED_STRING_REGEX =
             Regex("""["']([A-Za-z0-9_.-]+)["']""")
         private val FEATURE_DEFAULT_ENTRY_REGEX =
-            Regex("""["']([a-z][a-z0-9_]{4,96})["']\s*:\s*\{\s*["']value["']\s*:\s*(true|false)\s*\}""")
+            Regex("""["']([a-z][a-z0-9_]{4,96})["']\s*:\s*\{\s*["']value["']\s*:\s*["']?(true|false)["']?\s*\}""")
+
+        /**
+         * Builds a map from numeric Webpack chunk ID -> full `abs.twimg.com` chunk URL,
+         * covering both named chunks (`shared~...`, `bundle.*`) and numeric-only chunks (e.g. `30518`).
+         */
+        internal fun extractChunkIdToUrlMap(html: String): Map<String, String> {
+            val idToName = HashMap<String, String>()
+            NUMERIC_NAME_MAP_REGEX.findAll(html).forEach { m ->
+                val id = m.groupValues[1]
+                val value = m.groupValues[2]
+                if (!value.matches(Regex("[a-f0-9]{7,24}")) && !value.startsWith("i18n/")) {
+                    idToName.putIfAbsent(id, value)
+                }
+            }
+            val out = LinkedHashMap<String, String>()
+            NUMERIC_HASH_MAP_REGEX.findAll(html).forEach { m ->
+                val id = m.groupValues[1]
+                val hash = m.groupValues[2]
+                val name = idToName[id] ?: id
+                if (!name.startsWith("i18n/")) {
+                    out.putIfAbsent(id, "https://abs.twimg.com/responsive-web/client-web/$name.${hash}a.js")
+                }
+            }
+            return out
+        }
+
+        /** Extracts Webpack dynamic chunk IDs referenced via `.e(<id>)` inside JS bundles. */
+        internal fun extractDynamicChunkIds(js: String): Set<String> =
+            DYNAMIC_CHUNK_IMPORT_REGEX.findAll(js).map { it.groupValues[1] }.toCollection(LinkedHashSet())
 
         /**
          * Extracts `main.<hash>.js`, always prioritizes core `endpoints.*` and `api` chunks first
@@ -858,7 +1008,14 @@ class XEndpointRegistry(
                         mainAndCore.add(url)
                     keywords.any { lower.contains(it) } ->
                         domainPriority.add(url)
-                    lower.contains("search") || lower.contains("bookmark") ->
+                    lower.startsWith("shared~bundle.compose~bundle.hometimeline") ||
+                        lower.startsWith("shared~bundle.bookmarkfolders~bundle.bookmarks") ||
+                        lower.startsWith("shared~jetfuelwrapper") ||
+                        lower.startsWith("bundle.communities.") ||
+                        lower.startsWith("bundle.userlists.") ||
+                        lower.startsWith("bundle.bookmarks.") ||
+                        lower.startsWith("bundle.hometimeline.") ||
+                        lower.contains("search") || lower.contains("bookmark") ->
                         criticalLazy.add(url)
                     lower.contains("profile") ||
                         lower.contains("highlight") || lower.contains("replies") ||
@@ -866,7 +1023,7 @@ class XEndpointRegistry(
                         lower.contains("list") ||
                         lower.contains("communit") || lower.contains("tweetdetail") ||
                         lower.contains("compose") || lower.contains("home") ||
-                        lower.contains("bundle.") || lower.contains("shared~") ->
+                        lower.contains("shared~") ->
                         secondary.add(url)
                 }
             }
