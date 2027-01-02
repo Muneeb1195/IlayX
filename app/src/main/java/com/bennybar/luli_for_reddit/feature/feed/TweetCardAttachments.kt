@@ -86,8 +86,18 @@ import com.bennybar.luli_for_reddit.nav.LocalNavigator
 import com.bennybar.luli_for_reddit.settings.Settings
 import com.bennybar.luli_for_reddit.settings.autoplayAllowed
 import com.bennybar.luli_for_reddit.settings.autoplayMode
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.bennybar.luli_for_reddit.ui.theme.LocalActionColors
 import com.bennybar.luli_for_reddit.ui.theme.corner
+import java.util.Locale
+
+/** Clamps a media attachment's aspect ratio safely, falling back on NaN, Infinity, or non-positive values. */
+internal fun safeMediaAspect(
+    raw: Float,
+    min: Float = 0.65f,
+    max: Float = 2.0f,
+    fallback: Float = 16f / 9f,
+): Float = raw.takeIf { it.isFinite() && it > 0f }?.coerceIn(min, max) ?: fallback
 
 @Composable
 internal fun TweetMediaSection(
@@ -105,7 +115,7 @@ internal fun TweetMediaSection(
         if (playsInline(m)) {
             val videoUrl = m.playableVideoUrl(settings.dataSaver)!!
             val posterUrl = m.previewUrl.ifBlank { m.url }.ifBlank { null }
-            val aspect = m.aspectRatio.coerceIn(0.65f, 1.95f)
+            val aspect = safeMediaAspect(m.aspectRatio, 0.65f, 1.95f)
             val heightDp = heightCap ?: (260f / aspect).coerceIn(180f, 340f).dp
             if (autoplayAllowed(autoplayMode(settings.autoplayMedia, settings.autoplayWifiOnly), Unmetered.now)) {
                 InlineVideo(
@@ -130,7 +140,7 @@ internal fun TweetMediaSection(
                 )
             }
         } else {
-            val aspect = m.aspectRatio.coerceIn(0.65f, 2.0f)
+            val aspect = safeMediaAspect(m.aspectRatio, 0.65f, 2.0f)
             val sizeMod = if (heightCap != null) Modifier.fillMaxWidth().height(heightCap) else Modifier.fillMaxWidth().aspectRatio(aspect)
             Box(
                 sizeMod
@@ -275,7 +285,7 @@ private fun VideoStillBox(
             isGif -> "GIF"
             durationMs != null && durationMs > 0 -> {
                 val sec = durationMs / 1000
-                "%d:%02d".format(sec / 60, sec % 60)
+                String.format(Locale.US, "%d:%02d", sec / 60, sec % 60)
             }
             else -> null
         }
@@ -383,7 +393,7 @@ fun TweetPollCard(
             }
             Text(
                 buildString {
-                    append("${formatCount(poll.totalVotes.toInt())} votes")
+                    append("${formatCount(poll.totalVotes)} votes")
                     if (poll.isClosed) append(" · Final results")
                     else if (!poll.endsAtLabel.isNullOrBlank()) append(" · ${poll.endsAtLabel}")
                 },
@@ -395,8 +405,9 @@ fun TweetPollCard(
 }
 
 @Composable
-internal fun TweetArticleCard(article: XArticle, onClick: () -> Unit) {
+internal fun TweetArticleCard(article: XArticle, dataSaver: Boolean? = null, onClick: () -> Unit) {
     val cs = MaterialTheme.colorScheme
+    val saveData = dataSaver ?: app.settings.state.collectAsStateWithLifecycle().value.dataSaver
     Surface(
         onClick = onClick,
         shape = RoundedCornerShape(16.dp),
@@ -410,7 +421,7 @@ internal fun TweetArticleCard(article: XArticle, onClick: () -> Unit) {
                     primaryUrl = article.coverImageUrl,
                     contentDescription = article.title,
                     usage = AdaptiveImageQualitySelector.Usage.FEED_CARD,
-                    dataSaver = app.settings.value.dataSaver,
+                    dataSaver = saveData,
                     contentScale = ContentScale.Crop,
                     decodeWidthPx = feedDecodeWidth(),
                     modifier = Modifier.fillMaxWidth().height(150.dp),
@@ -435,17 +446,18 @@ internal fun TweetArticleCard(article: XArticle, onClick: () -> Unit) {
 internal fun TweetLinkPreviewCard(
     preview: LinkPreview,
     compact: Boolean = false,
+    dataSaver: Boolean? = null,
     onClick: (String) -> Unit,
     onLongClick: ((String) -> Unit)? = null,
 ) {
     val cs = MaterialTheme.colorScheme
     val haptic = LocalHapticFeedback.current
-    val dataSaver = app.settings.value.dataSaver
+    val saveData = dataSaver ?: app.settings.state.collectAsStateWithLifecycle().value.dataSaver
     var resolved by remember(preview.url) { mutableStateOf(preview) }
 
-    LaunchedEffect(preview.url, dataSaver) {
+    LaunchedEffect(preview.url, saveData) {
         if (resolved.title.isBlank() || resolved.imageUrl.isBlank()) {
-            resolved = app.linkPreviewResolver.resolve(preview, dataSaver = dataSaver)
+            resolved = app.linkPreviewResolver.resolve(preview, dataSaver = saveData)
         }
     }
 
@@ -482,7 +494,7 @@ internal fun TweetLinkPreviewCard(
                         primaryUrl = resolved.imageUrl,
                         contentDescription = displayTitle,
                         usage = AdaptiveImageQualitySelector.Usage.THUMBNAIL,
-                        dataSaver = dataSaver,
+                        dataSaver = saveData,
                         contentScale = ContentScale.Crop,
                         decodeWidthPx = px,
                         decodeHeightPx = px,
@@ -525,7 +537,7 @@ internal fun TweetLinkPreviewCard(
                         primaryUrl = resolved.imageUrl,
                         contentDescription = displayTitle,
                         usage = AdaptiveImageQualitySelector.Usage.FEED_CARD,
-                        dataSaver = dataSaver,
+                        dataSaver = saveData,
                         contentScale = ContentScale.Crop,
                         decodeWidthPx = feedDecodeWidth(),
                         modifier = Modifier.fillMaxWidth().height(145.dp),
@@ -565,8 +577,9 @@ internal fun TweetLinkPreviewCard(
 }
 
 @Composable
-fun QuotedTweetCard(quoted: QuotedTweet, onClick: () -> Unit) {
+fun QuotedTweetCard(quoted: QuotedTweet, dataSaver: Boolean? = null, onClick: () -> Unit) {
     val cs = MaterialTheme.colorScheme
+    val saveData = dataSaver ?: app.settings.state.collectAsStateWithLifecycle().value.dataSaver
     Surface(
         onClick = onClick,
         shape = RoundedCornerShape(16.dp),
@@ -621,7 +634,6 @@ fun QuotedTweetCard(quoted: QuotedTweet, onClick: () -> Unit) {
             }
             quoted.media.firstOrNull()?.let { m ->
                 Spacer(Modifier.height(8.dp))
-                val saver = app.settings.value.dataSaver
                 val isVideo = m.type == MediaType.VIDEO || m.type == MediaType.GIF
                 Box(
                     Modifier
@@ -633,10 +645,10 @@ fun QuotedTweetCard(quoted: QuotedTweet, onClick: () -> Unit) {
                     ReliableThumbnail(
                         primaryUrl = m.previewUrl.ifBlank { m.url },
                         fallbackUrl = m.url,
-                        videoFallbackUrl = m.playableVideoUrl(saver),
+                        videoFallbackUrl = m.playableVideoUrl(saveData),
                         contentDescription = m.altText.ifBlank { "Quoted media" },
                         usage = AdaptiveImageQualitySelector.Usage.THUMBNAIL,
-                        dataSaver = saver,
+                        dataSaver = saveData,
                         contentScale = ContentScale.Crop,
                         decodeWidthPx = feedDecodeWidth(),
                         isVideo = isVideo,

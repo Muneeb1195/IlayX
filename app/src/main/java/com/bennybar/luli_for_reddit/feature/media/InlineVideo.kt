@@ -61,10 +61,12 @@ import com.bennybar.luli_for_reddit.app
 import com.bennybar.luli_for_reddit.core.Analytics
 import com.bennybar.luli_for_reddit.feature.home.LocalTabActive
 import androidx.media3.common.PlaybackException
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
 import com.bennybar.luli_for_reddit.settings.Settings
 import com.bennybar.luli_for_reddit.settings.autoplayAllowed
 import com.bennybar.luli_for_reddit.settings.autoplayMode
-import kotlinx.coroutines.MainScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -163,7 +165,6 @@ internal fun <K> selectInlineVideoWinner(
  */
 class InlineVideoPool(private val context: Context) {
     private class Candidate(var url: String, var fraction: Float, var muted: Boolean, var page: String?, var silent: Boolean = false)
-    private val scope = MainScope()
 
     private var player: ExoPlayer? = null
     private val candidates = LinkedHashMap<Any, Candidate>()
@@ -219,7 +220,7 @@ class InlineVideoPool(private val context: Context) {
             }
         })
         // Keep active player's repeat mode synced if the user toggles Settings › Loop videos.
-        scope.launch {
+        app.scope.launch(Dispatchers.Main.immediate) {
             app.settings.state.collect { s ->
                 player?.repeatMode = resolveRepeatMode(activeSilent, s.loopVideos)
             }
@@ -310,16 +311,22 @@ class InlineVideoPool(private val context: Context) {
     }
 
     fun report(key: Any, url: String, fraction: Float, muted: Boolean, page: String? = null, silent: Boolean = false) {
+        val safeFraction = if (fraction.isFinite()) fraction.coerceIn(0f, 1f) else 0f
         val c = candidates[key]
         if (c == null) {
-            candidates[key] = Candidate(url, fraction, muted, page, silent)
-            visibilityMap[key] = fraction
+            candidates[key] = Candidate(url, safeFraction, muted, page, silent)
+            visibilityMap[key] = safeFraction
         } else {
-            if (c.url == url && c.fraction == fraction && c.silent == silent) return
+            val muteChanged = c.muted != muted
+            if (c.url == url && c.fraction == safeFraction && c.silent == silent && !muteChanged) return
             c.url = url
-            c.fraction = fraction
+            c.fraction = safeFraction
+            c.muted = muted
             c.silent = silent
-            visibilityMap[key] = fraction
+            visibilityMap[key] = safeFraction
+            if (muteChanged && _active.value == key) {
+                player?.let { sound(it, muted) }
+            }
         }
         recompute()
     }
@@ -454,12 +461,13 @@ internal fun InlineVideoImpl(url: String, height: Dp, onTap: () -> Unit, modifie
             .fillMaxWidth()
             .height(height)
             .clipToBounds()
-            .clickable(onClick = onTap)
+            .clickable(role = Role.Button, onClickLabel = "Open video", onClick = onTap)
             .then(
                 if (canPlay) {
                     Modifier.onGloballyPositioned { coords ->
                         val h = coords.size.height
-                        val visible = if (h > 0 && coords.isAttached) coords.boundsInWindow().height / h else 0f
+                        val raw = if (h > 0 && coords.isAttached) coords.boundsInWindow().height / h else 0f
+                        val visible = if (raw.isFinite()) raw.coerceIn(0f, 1f) else 0f
                         // Quantized, so scrolling doesn't recompute on every pixel.
                         pool.report(key, currentUrl, (visible * 20).roundToInt() / 20f, muted, page, silent)
                     }
@@ -508,7 +516,8 @@ internal fun InlineVideoImpl(url: String, height: Dp, onTap: () -> Unit, modifie
                         .size(52.dp)
                         .clip(CircleShape)
                         .background(Color.Black.copy(alpha = 0.56f))
-                        .clickable(onClickLabel = "Replay video") { pool.replay(key) },
+                        .clickable(role = Role.Button, onClickLabel = "Replay video") { pool.replay(key) }
+                        .testTag("inline_video_replay_button"),
                     contentAlignment = Alignment.Center,
                 ) {
                     Icon(Icons.Rounded.Replay, "Replay video", Modifier.size(28.dp), tint = Color.White)
@@ -521,10 +530,14 @@ internal fun InlineVideoImpl(url: String, height: Dp, onTap: () -> Unit, modifie
                         .align(Alignment.BottomEnd)
                         .padding(4.dp)
                         .size(48.dp)
-                        .clickable {
+                        .clickable(
+                            role = Role.Button,
+                            onClickLabel = if (muted) "Unmute video" else "Mute video",
+                        ) {
                             muted = !muted
                             pool.setMuted(key, muted)
-                        },
+                        }
+                        .testTag("inline_video_mute_button"),
                     contentAlignment = Alignment.Center,
                 ) {
                     Box(
@@ -550,11 +563,11 @@ internal fun InlineVideoImpl(url: String, height: Dp, onTap: () -> Unit, modifie
 private fun Modifier.coverLayout(video: VideoSize): Modifier = layout { measurable, constraints ->
     val cw = constraints.maxWidth
     val ch = constraints.maxHeight
-    val aspect = if (video.width > 0 && video.height > 0) video.width * video.pixelWidthHeightRatio / video.height else 0f
+    val aspect = safeVideoAspect(video.width, video.height, video.pixelWidthHeightRatio)
     val (w, h) = when {
-        aspect <= 0f || cw == Constraints.Infinity || ch == Constraints.Infinity -> cw to ch
-        cw.toFloat() / ch > aspect -> cw to (cw / aspect).roundToInt()
-        else -> (ch * aspect).roundToInt() to ch
+        aspect <= 0f || cw == Constraints.Infinity || ch == Constraints.Infinity || cw <= 0 || ch <= 0 -> cw to ch
+        cw.toFloat() / ch > aspect -> cw to (cw / aspect).roundToInt().coerceAtLeast(1)
+        else -> (ch * aspect).roundToInt().coerceAtLeast(1) to ch
     }
     val placeable = measurable.measure(Constraints.fixed(w, h))
     layout(cw, ch) { placeable.place((cw - w) / 2, (ch - h) / 2) }

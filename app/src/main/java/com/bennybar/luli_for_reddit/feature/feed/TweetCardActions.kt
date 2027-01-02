@@ -79,6 +79,7 @@ import com.bennybar.luli_for_reddit.ui.Overlays
 import com.bennybar.luli_for_reddit.ui.pickUserColor
 import com.bennybar.luli_for_reddit.ui.theme.LocalActionColors
 import kotlinx.coroutines.launch
+import java.util.Locale
 
 @Composable
 internal fun TweetActionBar(
@@ -150,7 +151,7 @@ internal fun TweetActionBar(
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(3.dp)) {
                 Icon(Icons.Rounded.Visibility, null, Modifier.size(16.dp), tint = cs.onSurfaceVariant)
                 Text(
-                    formatCount(tweet.metrics.views.toInt()),
+                    formatCount(tweet.metrics.views),
                     style = MaterialTheme.typography.labelSmall,
                     color = cs.onSurfaceVariant,
                 )
@@ -238,7 +239,7 @@ internal fun RollingMetricCount(
         label = "rollingCount",
     ) { value ->
         Text(
-            text = formatCount(value.toInt()),
+            text = formatCount(value),
             style = style,
             color = color,
             fontWeight = fontWeight,
@@ -355,7 +356,7 @@ internal fun showTweetActionsSheet(
                     MenuGroup {
                         val isOwnPost = tweet.author.handle.equals(app.session.handle, ignoreCase = true)
                         if (!isOwnPost) {
-                            val normalizedHandle = tweet.author.handle.trim().removePrefix("@").lowercase()
+                            val normalizedHandle = tweet.author.handle.trim().removePrefix("@").lowercase(Locale.US)
                             val filters = app.contentFilters.value
                             val isMuted = normalizedHandle in filters.mutedHandles
                             val isBlocked = normalizedHandle in filters.blockedHandles

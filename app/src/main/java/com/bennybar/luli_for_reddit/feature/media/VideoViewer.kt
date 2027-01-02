@@ -23,6 +23,7 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Replay
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.setProgress
 import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.semantics.progressBarRangeInfo
@@ -137,6 +138,7 @@ import com.bennybar.luli_for_reddit.core.Analytics
 import java.io.File
 import java.util.Collections
 import java.util.LinkedHashMap
+import java.util.Locale
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import com.bennybar.luli_for_reddit.core.net.Http
@@ -267,7 +269,7 @@ fun clearVideoCache(context: Context) {
 /** HLS (`.m3u8`) or progressive MP4 video stream. */
 internal fun mediaItemFor(url: String): MediaItem =
     MediaItem.Builder().setUri(url).apply {
-        val path = url.substringBefore('?').lowercase()
+        val path = url.substringBefore('?').lowercase(Locale.US)
         if (path.endsWith(".m3u8")) setMimeType(MimeTypes.APPLICATION_M3U8)
     }.build()
 
@@ -277,18 +279,37 @@ internal fun videoTime(ms: Long): String {
     val h = total / 3600
     val m = (total / 60) % 60
     val s = total % 60
-    return if (h > 0) "%d:%02d:%02d".format(h, m, s) else "%02d:%02d".format(m, s)
+    return if (h > 0) String.format(Locale.US, "%d:%02d:%02d", h, m, s)
+    else String.format(Locale.US, "%02d:%02d", m, s)
 }
 
 /** Full-screen video player, with sound unless Settings → Open videos muted. */
 private const val MAX_VIDEO_ZOOM = 5f
 internal const val DOUBLE_TAP_ZOOM = 2.5f
 
-/** Keeps a zoomed video covering the screen: it pans at most to its edges. */
+/** Safe video aspect ratio calculator that rejects NaN, Infinity, or non-positive dimensions. */
+internal fun safeVideoAspect(width: Int, height: Int, pixelWidthHeightRatio: Float): Float {
+    if (width <= 0 || height <= 0 || !pixelWidthHeightRatio.isFinite() || pixelWidthHeightRatio <= 0f) return 0f
+    val ratio = width * pixelWidthHeightRatio / height
+    return if (ratio.isFinite() && ratio > 0f) ratio else 0f
+}
+
+/** Safe scrubber horizontal fraction in `[0f, 1f]`, returning `null` if width is zero or x is non-finite. */
+internal fun scrubberFraction(x: Float, widthPx: Int): Float? {
+    if (widthPx <= 0 || !x.isFinite()) return null
+    return (x / widthPx.toFloat()).coerceIn(0f, 1f)
+}
+
+/** Keeps a zoomed video covering the screen: it pans at most to its edges without throwing on zoom <= 1 or NaN. */
 internal fun clampPan(pan: Offset, zoom: Float, width: Float, height: Float): Offset {
-    val maxX = width * (zoom - 1f) / 2f
-    val maxY = height * (zoom - 1f) / 2f
-    return Offset(pan.x.coerceIn(-maxX, maxX), pan.y.coerceIn(-maxY, maxY))
+    if (!zoom.isFinite() || zoom <= 1f || !width.isFinite() || !height.isFinite() || width <= 0f || height <= 0f) {
+        return Offset.Zero
+    }
+    val maxX = (width * (zoom - 1f) / 2f).coerceAtLeast(0f)
+    val maxY = (height * (zoom - 1f) / 2f).coerceAtLeast(0f)
+    val px = if (pan.x.isFinite()) pan.x.coerceIn(-maxX, maxX) else 0f
+    val py = if (pan.y.isFinite()) pan.y.coerceIn(-maxY, maxY) else 0f
+    return Offset(px, py)
 }
 
 /**
@@ -331,34 +352,38 @@ internal fun VideoViewer(route: MediaViewer.Video, progress: () -> Float = { 1f 
     var hdRequested by remember(route.url) { mutableStateOf(false) }
     var hdLoading by remember(route.url) { mutableStateOf(false) }
     var hdLoaded by remember(route.url) { mutableStateOf(false) }
-    val player = remember {
+    val player = remember(route.url) {
         buildPlayer(context, audioFocus = true).apply {
             // Settings › Loop videos (off by default); a GIF always loops.
             repeatMode = resolveRepeatMode(route.gif, app.settings.value.loopVideos)
             // A GIF's mp4 has no sound, and Open videos muted plays none: it starts without
             // audio focus, so the user's music isn't stopped.
-            if (route.gif || app.settings.value.viewerMuted) setAudioAttributes(audioAttributes, false)
+            if (route.gif || app.settings.value.viewerMuted) {
+                volume = 0f
+                setAudioAttributes(audioAttributes, false)
+            }
             // Carry on from where the feed card was (its chunks are cached).
             setMediaItem(mediaItemFor(route.url), app.media.inlinePlayer.position(route.url) ?: 0L)
             prepare()
             playWhenReady = true
         }
     }
-    LaunchedEffect(repeatEnabled, route.gif) {
+    LaunchedEffect(player, repeatEnabled, route.gif) {
         player.repeatMode = resolveRepeatMode(route.gif, repeatEnabled)
     }
-    var muted by remember { mutableStateOf(app.settings.value.viewerMuted) }
-    // Muted, it gives up audio focus too, so the user's music keeps playing.
-    LaunchedEffect(muted) {
-        player.volume = if (muted) 0f else 1f
-        player.setAudioAttributes(player.audioAttributes, !muted && !route.gif)
+    var muted by remember(route.url) { mutableStateOf(app.settings.value.viewerMuted) }
+    // Muted or GIF, it gives up audio focus too, so the user's music keeps playing.
+    LaunchedEffect(player, muted, route.gif) {
+        val silent = muted || route.gif
+        player.volume = if (silent) 0f else 1f
+        player.setAudioAttributes(player.audioAttributes, !silent)
     }
     // Playback speed (#260): each video starts at 1×.
-    var speed by remember { mutableFloatStateOf(1f) }
-    var speedMenu by remember { mutableStateOf(false) }
-    var error by remember { mutableStateOf<String?>(null) }
+    var speed by remember(route.url) { mutableFloatStateOf(1f) }
+    var speedMenu by remember(route.url) { mutableStateOf(false) }
+    var error by remember(route.url) { mutableStateOf<String?>(null) }
     // The address playing now: fallback stream variants are tried in turn when it fails.
-    var playingSrc by remember { mutableStateOf(route.url) }
+    var playingSrc by remember(route.url) { mutableStateOf(route.url) }
     val scope = rememberCoroutineScope()
     val nav = LocalNavigator.current
     // Swipe up or down to close, as the image and gallery viewers (not while zoomed in).
@@ -368,16 +393,16 @@ internal fun VideoViewer(route: MediaViewer.Video, progress: () -> Float = { 1f 
     val fadePx = with(density) { 500.dp.toPx() }
     val dismissPx = with(density) { 130.dp.toPx() }
     val flingPx = with(density) { 800.dp.toPx() }
-    var ready by remember { mutableStateOf(false) }
-    var playing by remember { mutableStateOf(false) }
-    var ended by remember { mutableStateOf(false) } // stopped at the end (Loop videos off)
-    var aspect by remember { mutableFloatStateOf(0f) }
+    var ready by remember(route.url) { mutableStateOf(false) }
+    var playing by remember(route.url) { mutableStateOf(false) }
+    var ended by remember(route.url) { mutableStateOf(false) } // stopped at the end (Loop videos off)
+    var aspect by remember(route.url) { mutableFloatStateOf(0f) }
     // Settings › Open videos without controls (#365): just the video until a tap.
     var controls by remember { mutableStateOf(!app.settings.value.viewerControlsHidden) }
     var hideTick by remember { mutableIntStateOf(0) }
-    var position by remember { mutableLongStateOf(0L) }
-    var duration by remember { mutableLongStateOf(0L) }
-    var buffered by remember { mutableLongStateOf(0L) }
+    var position by remember(route.url) { mutableLongStateOf(0L) }
+    var duration by remember(route.url) { mutableLongStateOf(0L) }
+    var buffered by remember(route.url) { mutableLongStateOf(0L) }
 
     DisposableEffect(player) {
         val listener = object : Player.Listener {
@@ -401,9 +426,8 @@ internal fun VideoViewer(route: MediaViewer.Video, progress: () -> Float = { 1f 
             }
 
             override fun onVideoSizeChanged(videoSize: VideoSize) {
-                if (videoSize.width > 0 && videoSize.height > 0) {
-                    aspect = videoSize.width * videoSize.pixelWidthHeightRatio / videoSize.height
-                }
+                val safe = safeVideoAspect(videoSize.width, videoSize.height, videoSize.pixelWidthHeightRatio)
+                if (safe > 0f) aspect = safe
             }
 
             override fun onPlayerError(e: PlaybackException) {
@@ -654,7 +678,7 @@ internal fun VideoViewer(route: MediaViewer.Video, progress: () -> Float = { 1f 
                     CircleBtn(Icons.Rounded.Replay10, "Back 10 seconds") { seekBy(-10) }
                     CircleBtn(
                         if (ended) Icons.Rounded.Replay else if (playing) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                        if (ended) "Replay" else "Play/pause",
+                        if (ended) "Replay" else if (playing) "Pause" else "Play",
                         big = true,
                     ) {
                         // At the end (Loop videos off), from the start again.
@@ -832,8 +856,9 @@ internal fun SpeedButton(speed: Float, onOpenChange: (Boolean) -> Unit = {}, onP
     Box(
         modifier = Modifier
             .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
-            .clickable(onClickLabel = "Playback speed") { open = true }
-            .semantics { contentDescription = "Playback speed ${speedLabel(speed)}" },
+            .clickable(role = Role.Button, onClickLabel = "Playback speed") { open = true }
+            .semantics { contentDescription = "Playback speed ${speedLabel(speed)}" }
+            .testTag("video_speed_button"),
         contentAlignment = Alignment.Center,
     ) {
         Text(
@@ -899,14 +924,14 @@ internal fun Scrubber(position: Long, duration: Long, buffered: Long, onSeek: (L
             }
             .pointerInput(duration) {
                 detectTapGestures { o ->
-                    if (duration > 0) onSeek(((o.x / size.width).coerceIn(0f, 1f) * duration).toLong())
+                    val frac = scrubberFraction(o.x, size.width) ?: return@detectTapGestures
+                    if (duration > 0) onSeek((frac * duration).toLong())
                 }
             }
             .pointerInput(duration) {
-                fun frac(x: Float) = (x / size.width).coerceIn(0f, 1f)
                 detectHorizontalDragGestures(
-                    onDragStart = { o -> dragFraction = frac(o.x) },
-                    onHorizontalDrag = { change, _ -> dragFraction = frac(change.position.x) },
+                    onDragStart = { o -> dragFraction = scrubberFraction(o.x, size.width) },
+                    onHorizontalDrag = { change, _ -> dragFraction = scrubberFraction(change.position.x, size.width) },
                     onDragEnd = {
                         val f = dragFraction
                         if (f != null && duration > 0) onSeek((f * duration).toLong())

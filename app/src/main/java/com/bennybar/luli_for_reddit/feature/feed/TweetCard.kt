@@ -62,6 +62,9 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -71,6 +74,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.bennybar.luli_for_reddit.app
 import com.bennybar.luli_for_reddit.core.LinkUtils
 import com.bennybar.luli_for_reddit.core.Translate
+import com.bennybar.luli_for_reddit.core.formatCount
 import com.bennybar.luli_for_reddit.core.relativeTime
 import com.bennybar.luli_for_reddit.feature.media.GalleryCarousel
 import com.bennybar.luli_for_reddit.feature.media.GalleryM3Carousel
@@ -315,12 +319,17 @@ fun TweetCard(
                 !isFocal && display == PostDisplay.CALM_CARDS -> {
                     CalmCardsTweetCard(
                         effective = effective,
+                        rawBody = rawBody,
                         shownText = shownBody,
                         isCollapsible = isCollapsible,
                         textExpanded = textExpanded,
                         onToggleExpand = { textExpanded = !textExpanded },
+                        translating = translating,
+                        translatedText = translatedText,
+                        onClearTranslation = { translatedText = null },
                         dimText = dimText,
                         forYouReason = forYouReason,
+                        onTuneForYou = onTuneForYou,
                         settings = settings,
                         surfaceColor = calmSurface,
                         buttonColor = calmBtnBg,
@@ -554,8 +563,11 @@ internal fun TweetStandardBody(
             horizontalArrangement = Arrangement.spacedBy(5.dp),
             modifier = Modifier
                 .padding(bottom = 6.dp)
+                .then(if (onTuneForYou != null) Modifier.minimumInteractiveComponentSize() else Modifier)
                 .clip(CircleShape)
-                .clickable(enabled = onTuneForYou != null) { onTuneForYou?.invoke() }
+                .clickable(enabled = onTuneForYou != null, role = Role.Button, onClickLabel = "Tune For You") {
+                    onTuneForYou?.invoke()
+                }
                 .padding(horizontal = 2.dp, vertical = 1.dp),
         ) {
             Icon(Icons.Outlined.Info, null, Modifier.size(13.dp), tint = cs.primary)
@@ -573,6 +585,7 @@ internal fun TweetStandardBody(
         XAvatar(
             user = effective.author,
             size = if (isFocal) 46.dp else 40.dp,
+            dataSaver = settings.dataSaver,
             onClick = { nav.openUser(effective.author) },
         )
         Spacer(Modifier.width(10.dp))
@@ -619,7 +632,12 @@ internal fun TweetStandardBody(
             "Replying to @$replyHandle",
             style = MaterialTheme.typography.labelMedium,
             color = cs.primary,
-            modifier = Modifier.padding(top = 4.dp).clickable { nav.openUser(replyHandle) },
+            modifier = Modifier
+                .minimumInteractiveComponentSize()
+                .padding(top = 4.dp)
+                .clickable(role = Role.Button, onClickLabel = "Open @$replyHandle profile") {
+                    nav.openUser(replyHandle)
+                },
         )
     }
 
@@ -646,7 +664,13 @@ internal fun TweetStandardBody(
                         style = MaterialTheme.typography.labelMedium,
                         fontWeight = FontWeight.SemiBold,
                         color = cs.primary,
-                        modifier = Modifier.padding(top = 4.dp).clickable { onToggleExpand() },
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .padding(top = 4.dp)
+                            .clickable(
+                                role = Role.Button,
+                                onClickLabel = if (textExpanded) "Show less post text" else "Show full post text",
+                            ) { onToggleExpand() },
                     )
                 }
             }
@@ -663,7 +687,10 @@ internal fun TweetStandardBody(
             "Translated · Show original",
             style = MaterialTheme.typography.labelSmall,
             color = cs.primary,
-            modifier = Modifier.padding(top = 6.dp).clickable { onClearTranslation() },
+            modifier = Modifier
+                .minimumInteractiveComponentSize()
+                .padding(top = 6.dp)
+                .clickable(role = Role.Button, onClickLabel = "Show original text") { onClearTranslation() },
         )
     }
 
@@ -685,7 +712,7 @@ internal fun TweetStandardBody(
 
     effective.article?.let { article ->
         Spacer(Modifier.height(10.dp))
-        TweetArticleCard(article) { nav.openArticle(effective.id, article) }
+        TweetArticleCard(article, dataSaver = settings.dataSaver) { nav.openArticle(effective.id, article) }
     }
 
     if (effective.article == null) {
@@ -694,6 +721,7 @@ internal fun TweetStandardBody(
             TweetLinkPreviewCard(
                 preview = preview,
                 compact = effective.media.isNotEmpty() || effective.quotedTweet != null,
+                dataSaver = settings.dataSaver,
                 onClick = { nav.openLink(it) },
                 onLongClick = { nav.showLinkActionsSheet(it) },
             )
@@ -702,7 +730,7 @@ internal fun TweetStandardBody(
 
     effective.quotedTweet?.let { quoted ->
         Spacer(Modifier.height(10.dp))
-        QuotedTweetCard(quoted) {
+        QuotedTweetCard(quoted, dataSaver = settings.dataSaver) {
             if (quoted.id.isNotBlank()) nav.openQuotedTweet(quoted)
         }
     }
@@ -764,6 +792,7 @@ internal fun CalmTweetActionRow(
         Row(horizontalArrangement = Arrangement.spacedBy(3.dp)) {
             CalmPillButton(
                 icon = Icons.Outlined.ChatBubbleOutline,
+                label = "Reply",
                 count = tweet.metrics.replies,
                 isSelected = false,
                 bg = buttonColor,
@@ -777,6 +806,7 @@ internal fun CalmTweetActionRow(
             )
             CalmPillButton(
                 icon = Icons.Rounded.Repeat,
+                label = "Repost or quote",
                 count = tweet.metrics.reposts,
                 isSelected = tweet.viewerState.reposted,
                 bg = if (tweet.viewerState.reposted) actions.repost else buttonColor,
@@ -794,6 +824,7 @@ internal fun CalmTweetActionRow(
             )
             CalmPillButton(
                 icon = if (tweet.viewerState.liked) Icons.Rounded.Favorite else Icons.Outlined.FavoriteBorder,
+                label = if (tweet.viewerState.liked) "Unlike" else "Like",
                 count = tweet.metrics.likes,
                 isSelected = tweet.viewerState.liked,
                 bg = if (tweet.viewerState.liked) actions.like else buttonColor,
@@ -834,6 +865,7 @@ internal fun CalmTweetActionRow(
 @Composable
 internal fun CalmPillButton(
     icon: ImageVector,
+    label: String,
     count: Long,
     isSelected: Boolean,
     bg: Color,
@@ -869,13 +901,15 @@ internal fun CalmPillButton(
             pop.animateTo(1f, spring(dampingRatio = 0.65f, stiffness = 520f))
         }
     }
+    val spoken = if (count > 0L) "$label, ${formatCount(count)}" else label
     Row(
         Modifier
             .minimumInteractiveComponentSize()
             .height(38.dp)
             .clip(shape)
             .background(animatedBg)
-            .clickable(onClick = onClick)
+            .clickable(role = Role.Button, onClickLabel = label, onClick = onClick)
+            .semantics { contentDescription = spoken }
             .padding(horizontal = if (first || last) 13.dp else 11.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(5.dp),
@@ -886,7 +920,7 @@ internal fun CalmPillButton(
             Modifier.size(18.dp).graphicsLayer { scaleX = pop.value; scaleY = pop.value },
             tint = animatedFg,
         )
-        if (count > 0) {
+        if (count > 0L) {
             RollingMetricCount(
                 count = count,
                 color = animatedFg,

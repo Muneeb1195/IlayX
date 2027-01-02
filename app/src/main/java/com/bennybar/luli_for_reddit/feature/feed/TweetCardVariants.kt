@@ -60,21 +60,32 @@ import com.bennybar.luli_for_reddit.model.VerifiedType
 import com.bennybar.luli_for_reddit.model.XUser
 import com.bennybar.luli_for_reddit.nav.LocalNavigator
 import com.bennybar.luli_for_reddit.settings.Settings
+import androidx.compose.material3.minimumInteractiveComponentSize
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.bennybar.luli_for_reddit.ui.theme.LocalActionColors
 import com.bennybar.luli_for_reddit.ui.theme.corner
 import com.bennybar.luli_for_reddit.ui.userColor
 import com.bennybar.luli_for_reddit.ui.userPill
 import com.bennybar.luli_for_reddit.ui.userPillText
+import java.util.Locale
 
 @Composable
 internal fun CalmCardsTweetCard(
     effective: Tweet,
+    rawBody: String,
     shownText: String,
     isCollapsible: Boolean,
     textExpanded: Boolean,
     onToggleExpand: () -> Unit,
+    translating: Boolean = false,
+    translatedText: String? = null,
+    onClearTranslation: () -> Unit = {},
     dimText: Boolean,
     forYouReason: String?,
+    onTuneForYou: (() -> Unit)? = null,
     settings: Settings,
     surfaceColor: Color,
     buttonColor: Color,
@@ -107,23 +118,19 @@ internal fun CalmCardsTweetCard(
             Column(Modifier.padding(start = 16.dp, top = 14.dp, end = 12.dp, bottom = 12.dp)) {
                 TweetStandardBody(
                     effective = effective,
-                    rawBody = LinkUtils.stripTrailingDuplicateUrl(
-                        effective.text,
-                        effective.linkPreview?.url,
-                        shouldStrip = effective.linkPreview != null && effective.article == null,
-                    ),
+                    rawBody = rawBody,
                     shownBody = shownText,
                     isFocal = false,
                     isCollapsible = isCollapsible,
                     textExpanded = textExpanded,
                     onToggleExpand = onToggleExpand,
-                    translating = false,
-                    translatedText = null,
-                    onClearTranslation = {},
+                    translating = translating,
+                    translatedText = translatedText,
+                    onClearTranslation = onClearTranslation,
                     dimText = dimText,
                     forYouReason = forYouReason,
                     settings = settings,
-                    onTuneForYou = null,
+                    onTuneForYou = onTuneForYou,
                     onMore = onMore,
                     onOpenThread = onClick,
                     onOpenMedia = onOpenMedia,
@@ -358,12 +365,13 @@ internal fun CompactCardsTweetCard(
                     )
                 }
                 Spacer(Modifier.weight(1f))
-                CompactStat(Icons.Outlined.ChatBubbleOutline, effective.metrics.replies, cs.onSurfaceVariant, onReply)
-                Spacer(Modifier.width(8.dp))
-                CompactStat(Icons.Rounded.Repeat, effective.metrics.reposts, if (effective.viewerState.reposted) LocalActionColors.current.repost else cs.onSurfaceVariant, onRepost)
-                Spacer(Modifier.width(8.dp))
+                CompactStat(Icons.Outlined.ChatBubbleOutline, "Reply", effective.metrics.replies, cs.onSurfaceVariant, onReply)
+                Spacer(Modifier.width(4.dp))
+                CompactStat(Icons.Rounded.Repeat, "Repost or quote", effective.metrics.reposts, if (effective.viewerState.reposted) LocalActionColors.current.repost else cs.onSurfaceVariant, onRepost)
+                Spacer(Modifier.width(4.dp))
                 CompactStat(
                     if (effective.viewerState.liked) Icons.Rounded.Favorite else Icons.Outlined.FavoriteBorder,
+                    if (effective.viewerState.liked) "Unlike" else "Like",
                     effective.metrics.likes,
                     if (effective.viewerState.liked) LocalActionColors.current.like else cs.onSurfaceVariant,
                     onLike,
@@ -405,7 +413,7 @@ internal fun SideThumb(effective: Tweet, m: MediaAttachment, size: Dp, dataSaver
             m.type == MediaType.GIF -> "GIF"
             m.type == MediaType.VIDEO -> {
                 val sec = (m.durationMs ?: 0L) / 1000
-                if (sec > 0) "%d:%02d".format(sec / 60, sec % 60) else "VIDEO"
+                if (sec > 0) String.format(Locale.US, "%d:%02d", sec / 60, sec % 60) else "VIDEO"
             }
             else -> null
         }
@@ -429,7 +437,7 @@ internal fun SideThumb(effective: Tweet, m: MediaAttachment, size: Dp, dataSaver
 internal fun FocalMetric(label: String, count: Long) {
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
         Text(
-            formatCount(count.toInt()),
+            formatCount(count),
             style = MaterialTheme.typography.labelMedium,
             fontWeight = FontWeight.Bold,
             maxLines = 1,
@@ -445,15 +453,13 @@ internal fun FocalMetric(label: String, count: Long) {
     }
 }
 
-private val FOCAL_TIMESTAMP_FORMATTER: java.time.format.DateTimeFormatter =
-    java.time.format.DateTimeFormatter.ofPattern("h:mm a · MMM d, yyyy", java.util.Locale.getDefault())
-
 internal fun formatFocalTimestamp(epochMs: Long): String {
     if (epochMs <= 0L) return ""
     return runCatching {
+        val formatter = java.time.format.DateTimeFormatter.ofPattern("h:mm a · MMM d, yyyy", Locale.getDefault())
         java.time.Instant.ofEpochMilli(epochMs)
             .atZone(java.time.ZoneId.systemDefault())
-            .format(FOCAL_TIMESTAMP_FORMATTER)
+            .format(formatter)
     }.getOrDefault(relativeTime(epochMs / 1000.0))
 }
 
@@ -551,12 +557,13 @@ internal fun CompactTweetRow(
             Row(
                 Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(14.dp),
+                horizontalArrangement = Arrangement.spacedBy(2.dp),
             ) {
-                CompactStat(Icons.Outlined.ChatBubbleOutline, effective.metrics.replies, cs.onSurfaceVariant, onReply)
-                CompactStat(Icons.Rounded.Repeat, effective.metrics.reposts, if (effective.viewerState.reposted) actions.repost else cs.onSurfaceVariant, onRepost)
+                CompactStat(Icons.Outlined.ChatBubbleOutline, "Reply", effective.metrics.replies, cs.onSurfaceVariant, onReply)
+                CompactStat(Icons.Rounded.Repeat, "Repost or quote", effective.metrics.reposts, if (effective.viewerState.reposted) actions.repost else cs.onSurfaceVariant, onRepost)
                 CompactStat(
                     if (effective.viewerState.liked) Icons.Rounded.Favorite else Icons.Outlined.FavoriteBorder,
+                    if (effective.viewerState.liked) "Unlike" else "Like",
                     effective.metrics.likes,
                     if (effective.viewerState.liked) actions.like else cs.onSurfaceVariant,
                     onLike,
@@ -564,30 +571,34 @@ internal fun CompactTweetRow(
                 Spacer(Modifier.weight(1f))
                 CompactStat(
                     if (effective.viewerState.bookmarked) Icons.Rounded.Bookmark else Icons.Outlined.BookmarkBorder,
+                    if (effective.viewerState.bookmarked) "Remove bookmark" else "Bookmark",
                     0,
                     if (effective.viewerState.bookmarked) actions.bookmark else cs.onSurfaceVariant,
                     onBookmark,
                 )
-                CompactStat(Icons.Rounded.Share, 0, cs.onSurfaceVariant, onShare)
-                CompactStat(Icons.Rounded.MoreHoriz, 0, cs.onSurfaceVariant, onMore)
+                CompactStat(Icons.Rounded.Share, "Share post", 0, cs.onSurfaceVariant, onShare)
+                CompactStat(Icons.Rounded.MoreHoriz, "More options", 0, cs.onSurfaceVariant, onMore)
             }
         }
     }
 }
 
 @Composable
-internal fun CompactStat(icon: ImageVector, count: Long, tint: Color, onClick: () -> Unit) {
+internal fun CompactStat(icon: ImageVector, label: String, count: Long, tint: Color, onClick: () -> Unit) {
+    val spoken = if (count > 0L) "$label, ${formatCount(count)}" else label
     Row(
         Modifier
+            .minimumInteractiveComponentSize()
             .clip(CircleShape)
-            .clickable(onClick = onClick)
-            .padding(vertical = 2.dp, horizontal = 2.dp),
+            .clickable(role = Role.Button, onClickLabel = label, onClick = onClick)
+            .semantics { contentDescription = spoken }
+            .padding(vertical = 4.dp, horizontal = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(3.dp),
     ) {
         Icon(icon, null, Modifier.size(16.dp), tint = tint)
-        if (count > 0) {
-            Text(formatCount(count.toInt()), style = MaterialTheme.typography.labelSmall, color = tint)
+        if (count > 0L) {
+            Text(formatCount(count), style = MaterialTheme.typography.labelSmall, color = tint)
         }
     }
 }
@@ -617,7 +628,7 @@ fun XAvatar(
     onClick: (() -> Unit)? = null,
 ) {
     val cs = MaterialTheme.colorScheme
-    val saveData = dataSaver ?: app.settings.value.dataSaver
+    val saveData = dataSaver ?: app.settings.state.collectAsStateWithLifecycle().value.dataSaver
     val url = user.avatarUrl.takeIf { it.isNotBlank() }?.let {
         AdaptiveImageQualitySelector.avatarUrl(it, highRes = size >= 56.dp, dataSaver = saveData)
     }
@@ -625,22 +636,31 @@ fun XAvatar(
     val avatarReq = rememberCoverRequest(url, avatarPx, avatarPx)
     Box(
         modifier = Modifier
+            .then(if (onClick != null) Modifier.minimumInteractiveComponentSize() else Modifier)
             .size(size)
             .clip(CircleShape)
             .background(cs.surfaceContainerHighest)
-            .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier),
+            .then(
+                if (onClick != null) {
+                    Modifier.clickable(
+                        role = Role.Button,
+                        onClickLabel = "Open @${user.handle} profile",
+                        onClick = onClick,
+                    )
+                } else Modifier,
+            ),
         contentAlignment = Alignment.Center,
     ) {
         if (avatarReq != null) {
             AsyncImage(
                 model = avatarReq,
-                contentDescription = "${user.displayName} avatar",
+                contentDescription = "${user.displayName.ifBlank { user.handle }} avatar",
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize(),
             )
         } else {
             Text(
-                user.displayName.ifBlank { user.handle }.take(1).uppercase(),
+                user.displayName.ifBlank { user.handle }.trim().take(1).uppercase(Locale.US).ifBlank { "X" },
                 style = MaterialTheme.typography.titleSmall,
                 fontWeight = FontWeight.Bold,
                 color = cs.primary,

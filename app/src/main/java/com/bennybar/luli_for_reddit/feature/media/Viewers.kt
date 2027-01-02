@@ -111,7 +111,7 @@ internal tailrec fun Context.findActivity(): Activity? = when (this) {
 @Composable
 internal fun ImmersiveMode() {
     val view = LocalView.current
-    DisposableEffect(Unit) {
+    DisposableEffect(view) {
         val window = view.context.findActivity()?.window ?: return@DisposableEffect onDispose {}
         val controller = WindowCompat.getInsetsController(window, view)
         controller.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
@@ -422,6 +422,7 @@ internal fun ImageViewer(v: MediaViewer.Image, progress: () -> Float = { 1f }, g
                 activeUrl,
                 onTap = { state.showControls = !state.showControls },
                 onZoomChanged = { state.zoomed = it; growth?.zoomed = it },
+                contentDescription = v.title?.takeIf { it.isNotBlank() } ?: "Full screen image",
                 placeholderKey = placeholderKey,
                 onLoadStateChanged = { loadState ->
                     if (hdRequested) {
@@ -478,8 +479,11 @@ internal fun ImageViewer(v: MediaViewer.Image, progress: () -> Float = { 1f }, g
 @Composable
 internal fun GalleryViewer(route: MediaViewer.Gallery, progress: () -> Float = { 1f }, growth: Growth? = null) {
     val urls = route.urls
-    if (urls.isEmpty()) return
     val nav = LocalNavigator.current
+    if (urls.isEmpty()) {
+        LaunchedEffect(Unit) { nav.closeViewer() }
+        return
+    }
     val state = remember { DismissState() }
     val pager = rememberPagerState(initialPage = route.initialIndex.coerceIn(0, urls.size - 1)) { urls.size }
     var hdRequestedPages by remember(route.urls) { mutableStateOf(emptySet<Int>()) }
@@ -508,6 +512,7 @@ internal fun GalleryViewer(route: MediaViewer.Gallery, progress: () -> Float = {
                     slideUrl,
                     onTap = { state.showControls = !state.showControls },
                     onZoomChanged = { if (i == pager.currentPage) { state.zoomed = it; growth?.zoomed = it } },
+                    contentDescription = "Image ${i + 1} of ${urls.size}",
                     placeholderKey = placeholderKey,
                     onLoadStateChanged = { loadState ->
                         if (i in hdRequestedPages) {
@@ -537,7 +542,7 @@ internal fun GalleryViewer(route: MediaViewer.Gallery, progress: () -> Float = {
             }
         },
         controls = { m, enabled ->
-            val i = pager.currentPage
+            val i = pager.currentPage.coerceIn(0, urls.lastIndex)
             val baseUrl = urls[i]
             val canUpgrade = AdaptiveImageQualitySelector.canUpgradeToFullRes(baseUrl)
             val activeUrl = if (i in hdRequestedPages) AdaptiveImageQualitySelector.fullResolutionUrl(baseUrl) else baseUrl

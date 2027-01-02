@@ -1,5 +1,6 @@
 package com.bennybar.luli_for_reddit.feature.media
 
+import android.content.ActivityNotFoundException
 import android.content.Intent
 import androidx.compose.runtime.LaunchedEffect
 import androidx.core.content.FileProvider
@@ -15,8 +16,10 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.util.UUID
 
 private const val KEEP_MS = 30 * 60_000L
+private val activeShareMediaGuard = ActiveExportGuard()
 
 /** Whether this tweet has downloadable image/GIF/MP4 media for "Share as media". */
 fun canShareAsMedia(tweet: Tweet): Boolean = resolveDownloadableMedia(tweet).isNotEmpty()
@@ -28,10 +31,13 @@ fun shareAsMedia(tweet: Tweet) {
         app.navigatorOrNull?.showSnackbar("This media can't be shared directly")
         return
     }
+    val dedupKey = tweet.id.ifBlank { items.joinToString("|") { it.url } }
+    if (!activeShareMediaGuard.tryAcquire(dedupKey)) return
+
     val progress = MutableStateFlow(0L to 0L)
     val finished = MutableStateFlow(false)
     val root = File(app.context.cacheDir, "share_media")
-    val dir = File(root, System.currentTimeMillis().toString())
+    val dir = File(root, "${System.currentTimeMillis()}_${UUID.randomUUID().toString().take(8)}")
 
     val job = app.scope.launch(Dispatchers.IO) {
         try {
@@ -61,6 +67,10 @@ fun shareAsMedia(tweet: Tweet) {
         } catch (e: CancellationException) {
             dir.deleteRecursively()
             throw e
+        } catch (_: ActivityNotFoundException) {
+            dir.deleteRecursively()
+            finished.value = true
+            app.navigatorOrNull?.showSnackbar("No app available to share media")
         } catch (_: Exception) {
             dir.deleteRecursively()
             finished.value = true
@@ -73,6 +83,7 @@ fun shareAsMedia(tweet: Tweet) {
             app.navigatorOrNull?.showSnackbar("Share cancelled")
         }
         finished.value = true
+        activeShareMediaGuard.release(dedupKey)
     }
     app.scope.launch {
         Overlays.show<Unit> { done ->

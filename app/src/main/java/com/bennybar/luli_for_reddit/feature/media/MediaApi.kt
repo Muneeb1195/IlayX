@@ -66,6 +66,7 @@ import androidx.compose.runtime.Immutable
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalWindowInfo
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
@@ -220,7 +221,7 @@ fun GalleryM3Carousel(
     revealKey: String? = null,
 ) {
     if (images.isEmpty()) return
-    var shown by remember { mutableStateOf(false) }
+    var shown by remember(revealKey) { mutableStateOf(false) }
     val covered = cover != null && !shown && (revealKey == null || revealKey !in RevealedMedia.ids)
     val nav = LocalNavigator.current
     val cs = MaterialTheme.colorScheme
@@ -245,7 +246,9 @@ fun GalleryM3Carousel(
                     .mediaSource(revealKey?.let { "$it#$i" }, RoundedCornerShape(corner(24.dp)), inner = { carouselItemDrawInfo.maskRect })
                     .maskClip(RoundedCornerShape(corner(24.dp)))
                     .background(cs.surfaceContainerHighest)
-                    .clickable { nav.openGallery(images.map { it.copy(url = it.fullUrl) }, title, i, source = revealKey) },
+                    .clickable(role = Role.Button, onClickLabel = "Open image ${i + 1} of ${images.size}") {
+                        nav.openGallery(images.map { it.copy(url = it.fullUrl) }, title, i, source = revealKey)
+                    },
                 contentAlignment = Alignment.Center,
             ) {
                 ReliableThumbnail(
@@ -282,7 +285,7 @@ fun GalleryCarousel(
     revealKey: String? = null,
 ) {
     if (images.isEmpty()) return
-    var shown by remember { mutableStateOf(false) }
+    var shown by remember(revealKey) { mutableStateOf(false) }
     val covered = cover != null && !shown && (revealKey == null || revealKey !in RevealedMedia.ids)
     val nav = LocalNavigator.current
     val cs = MaterialTheme.colorScheme
@@ -301,7 +304,12 @@ fun GalleryCarousel(
     Box(sized.mediaSource(revealKey, shape).clip(shape)) {
         HorizontalPager(pager, Modifier.fillMaxSize(), key = { it }) { i ->
             Box(
-                Modifier.fillMaxSize().background(cs.surfaceContainerHighest).clickable { nav.openGallery(images.map { it.copy(url = it.fullUrl) }, title, i, source = revealKey) },
+                Modifier
+                    .fillMaxSize()
+                    .background(cs.surfaceContainerHighest)
+                    .clickable(role = Role.Button, onClickLabel = "Open image ${i + 1} of ${images.size}") {
+                        nav.openGallery(images.map { it.copy(url = it.fullUrl) }, title, i, source = revealKey)
+                    },
                 contentAlignment = Alignment.Center,
             ) {
                 ReliableThumbnail(
@@ -345,7 +353,7 @@ fun NsfwBlur(
     revealKey: String? = null,
     content: @Composable () -> Unit,
 ) {
-    var shown by remember { mutableStateOf(false) }
+    var shown by remember(revealKey) { mutableStateOf(false) }
     val revealed = shown || (revealKey != null && revealKey in RevealedMedia.ids)
     if (!blur || revealed) {
         Box(modifier) { content() }
@@ -367,7 +375,7 @@ private fun MediaCover(label: String, labelModifier: Modifier = Modifier, onReve
         Modifier
             .fillMaxSize()
             .background(Color.Black.copy(alpha = 0.35f))
-            .clickable(onClick = onReveal)
+            .clickable(role = Role.Button, onClickLabel = "Reveal $label", onClick = onReveal)
             .padding(horizontal = 8.dp),
         verticalArrangement = Arrangement.Center,
         horizontalAlignment = Alignment.CenterHorizontally,

@@ -39,11 +39,28 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import androidx.compose.ui.platform.testTag
 import okhttp3.Request
 import java.io.File
 import java.io.IOException
+import java.util.Collections
 import java.util.Locale
 import java.util.concurrent.TimeUnit
+
+/** Thread-safe per-key in-flight guard preventing duplicate save/share launches on rapid taps. */
+internal class ActiveExportGuard {
+    private val active: MutableSet<String> = Collections.synchronizedSet(HashSet())
+
+    fun tryAcquire(key: String): Boolean = active.add(key)
+
+    fun release(key: String) {
+        active.remove(key)
+    }
+
+    internal fun activeCount(): Int = active.size
+}
+
+private val activeSaveGuard = ActiveExportGuard()
 
 // X media CDNs expect a standard browser User-Agent for direct progressive downloads.
 private const val DOWNLOAD_UA =
@@ -74,14 +91,14 @@ internal fun inferExtension(url: String, isVideo: Boolean): String {
             ?.substringAfter('=')
             ?.substringBefore('#')
             ?.trim()
-            ?.lowercase()
+            ?.lowercase(Locale.US)
         if (!formatParam.isNullOrEmpty() && formatParam in setOf("jpg", "jpeg", "png", "webp", "gif", "mp4")) {
             return formatParam
         }
     }
     val clean = url.substringBefore('?').substringBefore('#')
     val lastSegment = clean.substringAfterLast('/')
-    val pathExt = if ('.' in lastSegment) lastSegment.substringAfterLast('.').lowercase() else ""
+    val pathExt = if ('.' in lastSegment) lastSegment.substringAfterLast('.').lowercase(Locale.US) else ""
     if (pathExt.isNotEmpty() && pathExt.length <= 4 && pathExt != "m3u8") return pathExt
     return if (isVideo) "mp4" else "jpg"
 }
@@ -97,7 +114,7 @@ internal suspend fun downloadTo(url: String, dest: File, onProgress: (Long, Long
     }
     val ua = runCatching { app.browserIdentity.userAgent }.getOrDefault(DOWNLOAD_UA)
     val reqBuilder = Request.Builder().url(url).header("User-Agent", ua)
-    val host = runCatching { java.net.URI(url).host?.lowercase() }.getOrNull().orEmpty()
+    val host = runCatching { java.net.URI(url).host?.lowercase(Locale.US) }.getOrNull().orEmpty()
     if (XDeepLinks.isXMediaOrWebHost(host)) {
         reqBuilder.header("Referer", "https://x.com/")
     }
@@ -203,6 +220,8 @@ internal suspend fun saveAllMedia(urls: List<String>, title: String? = null) =
  */
 internal suspend fun saveAllMediaItems(items: List<MediaDownloadItem>, title: String? = null) {
     if (items.isEmpty()) return
+    val dedupKey = "batch:${items.joinToString("|") { it.url }}"
+    if (!activeSaveGuard.tryAcquire(dedupKey)) return
     val folder = app.media.folder.value
     val progress = MutableStateFlow(0L to 0L)
     val index = MutableStateFlow(0)
@@ -247,7 +266,10 @@ internal suspend fun saveAllMediaItems(items: List<MediaDownloadItem>, title: St
             throw e
         }
     }
-    job.invokeOnCompletion { finished.value = true }
+    job.invokeOnCompletion {
+        finished.value = true
+        activeSaveGuard.release(dedupKey)
+    }
     app.scope.launch {
         Overlays.show<Unit> { done ->
             LaunchedEffect(Unit) {
@@ -270,6 +292,8 @@ internal suspend fun saveAllMediaItems(items: List<MediaDownloadItem>, title: St
  * screen doesn't abort a save; the dialog's Cancel does.
  */
 internal suspend fun saveMedia(url: String, isVideo: Boolean, title: String? = null) {
+    val dedupKey = "single:$url"
+    if (!activeSaveGuard.tryAcquire(dedupKey)) return
     val folder = app.media.folder.value
     val progress = MutableStateFlow(0L to 0L) // (received, total)
     val finished = MutableStateFlow(false)
@@ -284,7 +308,7 @@ internal suspend fun saveMedia(url: String, isVideo: Boolean, title: String? = n
             app.navigatorOrNull?.showSnackbar(
                 if (inFolder) "$saved to ${folder!!.name}"
                 else if (folder == null) "$saved to your gallery"
-                else "Couldn't open ${folder.name}, so ${saved.lowercase()} to your gallery. Pick the folder again in Settings.",
+                else "Couldn't open ${folder.name}, so ${saved.lowercase(Locale.US)} to your gallery. Pick the folder again in Settings.",
             )
         } catch (e: CancellationException) {
             finished.value = true
@@ -304,6 +328,7 @@ internal suspend fun saveMedia(url: String, isVideo: Boolean, title: String? = n
     job.invokeOnCompletion { cause ->
         if (!finished.value && cause is CancellationException) app.navigatorOrNull?.showSnackbar("Download cancelled")
         finished.value = true
+        activeSaveGuard.release(dedupKey)
     }
     app.scope.launch {
         Overlays.show<Unit> { done ->
@@ -372,6 +397,10 @@ internal fun SavingDialog(progress: StateFlow<Pair<Long, Long>>, onCancel: () ->
             }
         },
         confirmButton = {},
-        dismissButton = { TextButton(onClick = onCancel) { Text("Cancel") } },
+        dismissButton = {
+            TextButton(onClick = onCancel, modifier = Modifier.testTag("media_saving_cancel")) {
+                Text("Cancel")
+            }
+        },
     )
 }

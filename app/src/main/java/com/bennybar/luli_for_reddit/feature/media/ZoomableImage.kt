@@ -56,12 +56,30 @@ import kotlin.math.min
  * parent pager can page and the viewer can swipe-to-dismiss; while zoomed,
  * a pan that hits the left/right edge hands the gesture back to the pager.
  */
+/** Computes the pan offset that keeps [pivot] fixed while scaling from [fromScale] to [toScale], guarding zero/NaN. */
+internal fun computeZoomOffsetFor(
+    pivot: Offset,
+    center: Offset,
+    fromScale: Float,
+    toScale: Float,
+    currentOffset: Offset,
+): Offset {
+    if (!fromScale.isFinite() || fromScale <= 0f || !toScale.isFinite() ||
+        !pivot.isFiniteOffset() || !center.isFiniteOffset() || !currentOffset.isFiniteOffset()
+    ) {
+        return Offset.Zero
+    }
+    val raw = (pivot - center) - (pivot - center - currentOffset) * (toScale / fromScale)
+    return if (raw.isFiniteOffset()) raw else Offset.Zero
+}
+
 @Composable
 internal fun ZoomableImage(
     url: String,
     onTap: () -> Unit,
     onZoomChanged: (Boolean) -> Unit,
     modifier: Modifier = Modifier,
+    contentDescription: String? = "Full screen image",
     decodeSize: coil3.size.Size = coil3.size.Size.ORIGINAL,
     // A smaller copy already in memory to show until the image is in (a picture's circle, #287).
     placeholderKey: coil3.memory.MemoryCache.Key? = null,
@@ -82,6 +100,7 @@ internal fun ZoomableImage(
 
     val zoomed = scale > 1.01f
     val onZoom by rememberUpdatedState(onZoomChanged)
+    val latestOnTap by rememberUpdatedState(onTap)
     LaunchedEffect(zoomed) { onZoom(zoomed) }
 
     // The image's on-screen size at scale 1 (fit inside the container).
@@ -124,7 +143,7 @@ internal fun ZoomableImage(
     // Offset that keeps the content point under [p] fixed while scaling to [s].
     fun offsetFor(p: Offset, from: Float, to: Float, current: Offset): Offset {
         val c = Offset(container.width / 2f, container.height / 2f)
-        return (p - c) - (p - c - current) * (to / from)
+        return computeZoomOffsetFor(p, c, from, to, current)
     }
 
     Box(
@@ -144,7 +163,7 @@ internal fun ZoomableImage(
                         awaitFirstDown(requireUnconsumed = false)
                     }
                     if (second == null) {
-                        onTap()
+                        latestOnTap()
                         return@awaitEachGesture
                     }
                     // Initial pass: while sliding, the pan / pinch handler below sees it consumed.
@@ -246,7 +265,7 @@ internal fun ZoomableImage(
             model = remember(url, decodeSize, placeholderKey) {
                 ImageRequest.Builder(context).data(url).size(decodeSize).placeholderMemoryCacheKey(placeholderKey).build()
             },
-            contentDescription = null,
+            contentDescription = contentDescription,
             contentScale = ContentScale.Fit,
             onState = { s ->
                 state = s

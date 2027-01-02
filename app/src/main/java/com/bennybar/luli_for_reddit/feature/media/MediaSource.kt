@@ -141,7 +141,8 @@ internal class Growth(private val viewer: MediaViewer) {
     }
 }
 
-private val Rect.aspect get() = width / height
+private val Rect.aspect: Float
+    get() = if (width > 0f && height > 0f) (width / height).takeIf { it.isFinite() } ?: 1f else 1f
 
 /** A media item's width / height aspect ratio, or 0f if unknown. */
 fun previewAspect(m: MediaAttachment): Float =
@@ -150,33 +151,55 @@ fun previewAspect(m: MediaAttachment): Float =
 fun previewAspect(t: Tweet): Float = t.media.firstOrNull()?.let(::previewAspect) ?: 0f
 
 /**
+ * Computes initial cover scale `k0` for shared-element grow transitions, returning `null`
+ * if any layer/spot dimension or aspect ratio is zero or non-finite.
+ */
+internal fun computeGrowScale(
+    spotW: Float,
+    spotH: Float,
+    layerW: Float,
+    layerH: Float,
+    aspect: Float,
+): Float? {
+    if (!spotW.isFinite() || !spotH.isFinite() || !layerW.isFinite() || !layerH.isFinite() || !aspect.isFinite()) return null
+    if (spotW <= 0f || spotH <= 0f || layerW <= 0f || layerH <= 0f || aspect <= 0f) return null
+    val fw: Float
+    val fh: Float
+    if (layerW / layerH > aspect) {
+        fh = layerH
+        fw = layerH * aspect
+    } else {
+        fw = layerW
+        fh = layerW / aspect
+    }
+    if (fw <= 0f || fh <= 0f || !fw.isFinite() || !fh.isFinite()) return null
+    val k0 = max(spotW / fw, spotH / fh)
+    return if (k0.isFinite() && k0 > 0f) k0 else null
+}
+
+/**
  * Draws a full-screen, fitted picture as if it were still in [spot] at [p] = 0 (cropped to
  * it, with its corners) and fitted on the screen at [p] = 1. [origin] is where this layer
  * sits in the root before any drag.
  */
 internal fun GraphicsLayerScope.growFrom(spot: GrowSpot, origin: Offset, p: Float) {
-    if (p >= 1f) return
+    if (!p.isFinite() || p >= 1f) return
+    val clampedP = p.coerceIn(0f, 1f)
     val w = size.width
     val h = size.height
-    if (w <= 0f || h <= 0f || spot.aspect <= 0f) return
-    // The picture fitted on the screen…
-    val fw: Float
-    val fh: Float
-    if (w / h > spot.aspect) { fh = h; fw = h * spot.aspect } else { fw = w; fh = w / spot.aspect }
-    // …scaled to cover the spot, as the card crops it.
-    val k0 = max(spot.rect.width / fw, spot.rect.height / fh)
-    val k = lerp(k0, 1f, p)
+    val k0 = computeGrowScale(spot.rect.width, spot.rect.height, w, h, spot.aspect) ?: return
+    val k = lerp(k0, 1f, clampedP)
     scaleX = k
     scaleY = k
-    translationX = (spot.rect.center.x - origin.x - w / 2) * (1 - p)
-    translationY = (spot.rect.center.y - origin.y - h / 2) * (1 - p)
+    translationX = (spot.rect.center.x - origin.x - w / 2f) * (1f - clampedP)
+    translationY = (spot.rect.center.y - origin.y - h / 2f) * (1f - clampedP)
     // The spot's window opening up into the whole picture.
-    val cw = lerp(spot.rect.width / k0, w, p)
-    val ch = lerp(spot.rect.height / k0, h, p)
-    val r = spot.radius / k0 * (1 - p)
+    val cw = lerp(spot.rect.width / k0, w, clampedP).coerceAtLeast(1f)
+    val ch = lerp(spot.rect.height / k0, h, clampedP).coerceAtLeast(1f)
+    val r = (spot.radius / k0 * (1f - clampedP)).coerceAtLeast(0f)
     shape = object : Shape {
         override fun createOutline(size: Size, layoutDirection: LayoutDirection, density: Density) =
-            Outline.Rounded(RoundRect(Rect(Offset((w - cw) / 2, (h - ch) / 2), Size(cw, ch)), CornerRadius(r)))
+            Outline.Rounded(RoundRect(Rect(Offset((w - cw) / 2f, (h - ch) / 2f), Size(cw, ch)), CornerRadius(r)))
     }
     clip = true
 }
