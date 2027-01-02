@@ -201,6 +201,7 @@ object AppTheme {
      * left, with its punctuation where it belongs). Compose's default follows
      * the layout direction only, so RTL text was laid out as if it were English.
      */
+    @OptIn(ExperimentalMaterial3ExpressiveApi::class)
     fun typography(font: AppFont): Typography = baseTypography(font).run {
         fun TextStyle.c() = copy(textDirection = TextDirection.Content)
         copy(
@@ -209,9 +210,25 @@ object AppTheme {
             titleLarge = titleLarge.c(), titleMedium = titleMedium.c(), titleSmall = titleSmall.c(),
             bodyLarge = bodyLarge.c(), bodyMedium = bodyMedium.c(), bodySmall = bodySmall.c(),
             labelLarge = labelLarge.c(), labelMedium = labelMedium.c(), labelSmall = labelSmall.c(),
+            displayLargeEmphasized = displayLargeEmphasized.c(),
+            displayMediumEmphasized = displayMediumEmphasized.c(),
+            displaySmallEmphasized = displaySmallEmphasized.c(),
+            headlineLargeEmphasized = headlineLargeEmphasized.c(),
+            headlineMediumEmphasized = headlineMediumEmphasized.c(),
+            headlineSmallEmphasized = headlineSmallEmphasized.c(),
+            titleLargeEmphasized = titleLargeEmphasized.c(),
+            titleMediumEmphasized = titleMediumEmphasized.c(),
+            titleSmallEmphasized = titleSmallEmphasized.c(),
+            bodyLargeEmphasized = bodyLargeEmphasized.c(),
+            bodyMediumEmphasized = bodyMediumEmphasized.c(),
+            bodySmallEmphasized = bodySmallEmphasized.c(),
+            labelLargeEmphasized = labelLargeEmphasized.c(),
+            labelMediumEmphasized = labelMediumEmphasized.c(),
+            labelSmallEmphasized = labelSmallEmphasized.c(),
         )
     }
 
+    @OptIn(ExperimentalMaterial3ExpressiveApi::class)
     private fun baseTypography(font: AppFont): Typography {
         val t = Typography()
         if (font == AppFont.ROBOTO) return t
@@ -226,6 +243,21 @@ object AppTheme {
                 titleLarge = t.titleLarge.r(), titleMedium = t.titleMedium.r(), titleSmall = t.titleSmall.r(),
                 bodyLarge = t.bodyLarge.p(), bodyMedium = t.bodyMedium.p(), bodySmall = t.bodySmall.p(),
                 labelLarge = t.labelLarge.p(), labelMedium = t.labelMedium.p(), labelSmall = t.labelSmall.p(),
+                displayLargeEmphasized = t.displayLargeEmphasized.r(),
+                displayMediumEmphasized = t.displayMediumEmphasized.r(),
+                displaySmallEmphasized = t.displaySmallEmphasized.r(),
+                headlineLargeEmphasized = t.headlineLargeEmphasized.r(),
+                headlineMediumEmphasized = t.headlineMediumEmphasized.r(),
+                headlineSmallEmphasized = t.headlineSmallEmphasized.r(),
+                titleLargeEmphasized = t.titleLargeEmphasized.r(),
+                titleMediumEmphasized = t.titleMediumEmphasized.r(),
+                titleSmallEmphasized = t.titleSmallEmphasized.r(),
+                bodyLargeEmphasized = t.bodyLargeEmphasized.p(),
+                bodyMediumEmphasized = t.bodyMediumEmphasized.p(),
+                bodySmallEmphasized = t.bodySmallEmphasized.p(),
+                labelLargeEmphasized = t.labelLargeEmphasized.p(),
+                labelMediumEmphasized = t.labelMediumEmphasized.p(),
+                labelSmallEmphasized = t.labelSmallEmphasized.p(),
             )
         }
         if (font == AppFont.GOOGLE_SANS) {
@@ -237,6 +269,21 @@ object AppTheme {
                 titleLarge = t.titleLarge.g(), titleMedium = t.titleMedium.g(), titleSmall = t.titleSmall.g(),
                 bodyLarge = t.bodyLarge.g(), bodyMedium = t.bodyMedium.g(), bodySmall = t.bodySmall.g(),
                 labelLarge = t.labelLarge.g(), labelMedium = t.labelMedium.g(), labelSmall = t.labelSmall.g(),
+                displayLargeEmphasized = t.displayLargeEmphasized.g(),
+                displayMediumEmphasized = t.displayMediumEmphasized.g(),
+                displaySmallEmphasized = t.displaySmallEmphasized.g(),
+                headlineLargeEmphasized = t.headlineLargeEmphasized.g(),
+                headlineMediumEmphasized = t.headlineMediumEmphasized.g(),
+                headlineSmallEmphasized = t.headlineSmallEmphasized.g(),
+                titleLargeEmphasized = t.titleLargeEmphasized.g(),
+                titleMediumEmphasized = t.titleMediumEmphasized.g(),
+                titleSmallEmphasized = t.titleSmallEmphasized.g(),
+                bodyLargeEmphasized = t.bodyLargeEmphasized.g(),
+                bodyMediumEmphasized = t.bodyMediumEmphasized.g(),
+                bodySmallEmphasized = t.bodySmallEmphasized.g(),
+                labelLargeEmphasized = t.labelLargeEmphasized.g(),
+                labelMediumEmphasized = t.labelMediumEmphasized.g(),
+                labelSmallEmphasized = t.labelSmallEmphasized.g(),
             )
         }
         fun TextStyle.j() = copy(fontFamily = jakarta)
@@ -252,6 +299,21 @@ object AppTheme {
             titleLarge = t.titleLarge.j(), titleMedium = t.titleMedium.j(), titleSmall = t.titleSmall.j(),
             bodyLarge = t.bodyLarge.j(), bodyMedium = t.bodyMedium.j(), bodySmall = t.bodySmall.j(),
             labelLarge = t.labelLarge.j(), labelMedium = t.labelMedium.j(), labelSmall = t.labelSmall.j(),
+            displayLargeEmphasized = wide(t.displayLargeEmphasized, FontWeight.Bold, 52, 56),
+            displayMediumEmphasized = wide(t.displayMediumEmphasized, FontWeight.Bold, 40, 46),
+            displaySmallEmphasized = wide(t.displaySmallEmphasized, FontWeight.Bold, 32, 38),
+            headlineLargeEmphasized = wide(t.headlineLargeEmphasized, FontWeight.Bold, 26, 32),
+            headlineMediumEmphasized = wide(t.headlineMediumEmphasized, FontWeight.Bold, 22, 28),
+            headlineSmallEmphasized = wide(t.headlineSmallEmphasized, FontWeight.Bold, 19, 26),
+            titleLargeEmphasized = t.titleLargeEmphasized.j(),
+            titleMediumEmphasized = t.titleMediumEmphasized.j(),
+            titleSmallEmphasized = t.titleSmallEmphasized.j(),
+            bodyLargeEmphasized = t.bodyLargeEmphasized.j(),
+            bodyMediumEmphasized = t.bodyMediumEmphasized.j(),
+            bodySmallEmphasized = t.bodySmallEmphasized.j(),
+            labelLargeEmphasized = t.labelLargeEmphasized.j(),
+            labelMediumEmphasized = t.labelMediumEmphasized.j(),
+            labelSmallEmphasized = t.labelSmallEmphasized.j(),
         )
     }
 
@@ -315,6 +377,16 @@ internal fun safeOpaqueArgbInt(argb: Long): Int =
 internal fun safeDensityFontScale(textScale: Double): Float =
     if (textScale.isFinite()) textScale.coerceIn(0.75, 1.5).toFloat() else 1f
 
+/**
+ * Combines the user's Android system accessibility font scale with the in-app UI text scale
+ * so OS font-size preferences are respected while staying inside a safe layout range.
+ */
+internal fun effectiveDensityFontScale(systemFontScale: Float, appTextScale: Double): Float {
+    val sys = if (systemFontScale.isFinite() && systemFontScale > 0f) systemFontScale else 1f
+    val appScale = safeDensityFontScale(appTextScale)
+    return (sys * appScale).coerceIn(0.75f, 2.0f)
+}
+
 internal fun resolveTextScales(settings: Settings): TextScales {
     val post = if (settings.postTextScale.isFinite()) settings.postTextScale.coerceIn(0.8, 1.6).toFloat() else 1f
     val comment = if (settings.commentTextScale.isFinite()) settings.commentTextScale.coerceIn(0.8, 1.6).toFloat() else 1f
@@ -359,7 +431,7 @@ fun IlayTheme(settings: Settings, content: @Composable () -> Unit) {
         CompositionLocalProvider(
             LocalVoteColors provides if (dark) AppTheme.voteDark else AppTheme.voteLight,
             LocalActionColors provides if (dark) XActionColors.dark else XActionColors.light,
-            LocalDensity provides Density(density.density, safeDensityFontScale(settings.textScale)),
+            LocalDensity provides Density(density.density, effectiveDensityFontScale(density.fontScale, settings.textScale)),
             LocalTextScales provides textScales,
             LocalCornerScale provides settings.cornerRoundness.factor,
             LocalCommentCornerScale provides settings.commentCornerRoundness.factor,

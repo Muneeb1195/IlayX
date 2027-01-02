@@ -155,7 +155,7 @@ class XGraphqlProtocolOverhaulTest {
 
     @Test
     fun xConstants_liveQueryIdsAndScopedFeatureCountsMatch2027Schema() {
-        assertEquals(40, XConstants.DEFAULT_QUERY_IDS.size)
+        assertEquals(47, XConstants.DEFAULT_QUERY_IDS.size)
         assertTrue("CommunitiesMembershipsSlice" in XConstants.DEFAULT_QUERY_IDS)
         assertTrue("CommunitiesMembershipsTimeline" in XConstants.DEFAULT_QUERY_IDS)
         assertTrue("CommunitiesExploreTimeline" in XConstants.DEFAULT_QUERY_IDS)

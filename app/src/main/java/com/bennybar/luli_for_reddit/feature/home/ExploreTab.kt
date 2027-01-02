@@ -32,7 +32,6 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -40,7 +39,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -59,6 +57,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.bennybar.luli_for_reddit.app
 import com.bennybar.luli_for_reddit.core.net.runCatchingCancellable
 import com.bennybar.luli_for_reddit.feature.feed.CollapsingTitleBar
+import com.bennybar.luli_for_reddit.feature.feed.ListRowSkeleton
 import com.bennybar.luli_for_reddit.feature.feed.collapsingHeader
 import com.bennybar.luli_for_reddit.feature.feed.rememberCollapsingTitle
 import com.bennybar.luli_for_reddit.model.TrendItem
@@ -66,6 +65,8 @@ import com.bennybar.luli_for_reddit.nav.LocalNavigator
 import com.bennybar.luli_for_reddit.nav.Route
 import com.bennybar.luli_for_reddit.settings.ExploreSection
 import com.bennybar.luli_for_reddit.ui.ErrorView
+import com.bennybar.luli_for_reddit.ui.RefreshBox
+import com.bennybar.luli_for_reddit.ui.groupRowClip
 import com.bennybar.luli_for_reddit.ui.rememberPersistentLazyListState
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
@@ -180,7 +181,7 @@ fun ExploreTab(bottomBarSpace: Dp) {
             }
         }
 
-        PullToRefreshBox(
+        RefreshBox(
             isRefreshing = refreshing,
             onRefresh = { load(isRefresh = true) },
             modifier = Modifier.fillMaxSize(),
@@ -359,9 +360,7 @@ fun ExploreTab(bottomBarSpace: Dp) {
                             }
                             when {
                                 loading -> item(key = "trends_loading", contentType = "loading") {
-                                    Box(Modifier.fillMaxWidth().padding(32.dp), contentAlignment = Alignment.Center) {
-                                        CircularProgressIndicator()
-                                    }
+                                    ListRowSkeleton(count = 5)
                                 }
                                 error != null && trends.isEmpty() -> item(key = "trends_error", contentType = "error") {
                                     ErrorView(error, onRetry = { load() })
@@ -374,9 +373,21 @@ fun ExploreTab(bottomBarSpace: Dp) {
                                         modifier = Modifier.padding(12.dp),
                                     )
                                 }
-                                else -> items(trends, key = { "${it.name}_${it.query}" }, contentType = { "trend_card" }) { trend ->
-                                    Box(Modifier.animateItem()) {
-                                        TrendCard(trend) { nav.openSearch(trend.query.ifBlank { trend.name }) }
+                                else -> item(key = "trends_stack", contentType = "trend_stack") {
+                                    Column(
+                                        Modifier.fillMaxWidth().animateItem(),
+                                        verticalArrangement = Arrangement.spacedBy(3.dp),
+                                    ) {
+                                        trends.forEachIndexed { idx, trend ->
+                                            TrendCard(
+                                                rank = idx + 1,
+                                                trend = trend,
+                                                first = idx == 0,
+                                                last = idx == trends.lastIndex,
+                                            ) {
+                                                nav.openSearch(trend.query.ifBlank { trend.name })
+                                            }
+                                        }
                                     }
                                 }
                             }
@@ -441,28 +452,49 @@ private fun ExploreQuickTile(
 }
 
 @Composable
-private fun TrendCard(trend: TrendItem, onClick: () -> Unit) {
+private fun TrendCard(
+    rank: Int,
+    trend: TrendItem,
+    first: Boolean,
+    last: Boolean,
+    onClick: () -> Unit,
+) {
     val cs = MaterialTheme.colorScheme
     Surface(
-        onClick = onClick,
-        shape = RoundedCornerShape(20.dp),
         color = cs.surfaceContainerLow,
-        modifier = Modifier.fillMaxWidth().testTag("trend_${trend.name}"),
+        modifier = Modifier
+            .fillMaxWidth()
+            .groupRowClip(first = first, last = last)
+            .clickable(onClick = onClick)
+            .testTag("trend_${trend.name}"),
     ) {
-        Column(Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
-            if (!trend.category.isNullOrBlank()) {
-                Text(trend.category, style = MaterialTheme.typography.labelSmall, color = cs.onSurfaceVariant)
-            }
+        Row(
+            Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
             Text(
-                trend.name,
-                style = MaterialTheme.typography.titleSmall,
-                fontWeight = FontWeight.SemiBold,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
+                "$rank",
+                style = MaterialTheme.typography.labelLarge,
+                fontWeight = FontWeight.Bold,
+                color = cs.primary,
+                modifier = Modifier.width(22.dp),
             )
-            if (!trend.tweetCountLabel.isNullOrBlank()) {
-                Spacer(Modifier.height(2.dp))
-                Text(trend.tweetCountLabel, style = MaterialTheme.typography.labelSmall, color = cs.onSurfaceVariant)
+            Column(Modifier.weight(1f)) {
+                if (!trend.category.isNullOrBlank()) {
+                    Text(trend.category, style = MaterialTheme.typography.labelSmall, color = cs.onSurfaceVariant)
+                }
+                Text(
+                    trend.name,
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                if (!trend.tweetCountLabel.isNullOrBlank()) {
+                    Spacer(Modifier.height(2.dp))
+                    Text(trend.tweetCountLabel, style = MaterialTheme.typography.labelSmall, color = cs.onSurfaceVariant)
+                }
             }
         }
     }

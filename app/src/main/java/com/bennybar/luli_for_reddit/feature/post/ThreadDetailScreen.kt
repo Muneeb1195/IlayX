@@ -47,10 +47,12 @@ import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material.icons.rounded.QuestionAnswer
 import androidx.compose.material.icons.rounded.Repeat
 import androidx.compose.material.icons.rounded.VerticalAlignTop
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FloatingToolbarDefaults
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.HorizontalFloatingToolbar
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -61,7 +63,6 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
-import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -127,7 +128,9 @@ import com.bennybar.luli_for_reddit.settings.commentsCalm
 import androidx.compose.runtime.key
 import androidx.compose.runtime.saveable.rememberSaveable
 import com.bennybar.luli_for_reddit.ui.ErrorView
+import com.bennybar.luli_for_reddit.ui.Loading
 import com.bennybar.luli_for_reddit.ui.Overlays
+import com.bennybar.luli_for_reddit.ui.RefreshBox
 import com.bennybar.luli_for_reddit.ui.rememberPersistentLazyListState
 import com.bennybar.luli_for_reddit.ui.theme.LocalActionColors
 import com.bennybar.luli_for_reddit.ui.theme.corner
@@ -168,7 +171,7 @@ internal fun isThreadSnapshotFresh(
     ttlMs: Long = 90_000L,
 ): Boolean = fetchedAtMs > 0L && (nowMs - fetchedAtMs) in 0L until ttlMs
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 fun ThreadDetailScreen(tweetId: String, authorHandle: String = "") {
     val nav = LocalNavigator.current
@@ -363,6 +366,10 @@ fun ThreadDetailScreen(tweetId: String, authorHandle: String = "") {
     val focusRequester = remember { FocusRequester() }
     val sessionState by app.session.state.collectAsStateWithLifecycle()
     val isSignedIn = sessionState is com.bennybar.luli_for_reddit.auth.SessionState.LoggedIn
+    var hasAiKey by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) {
+        hasAiKey = !app.secureStore.getOpenAiApiKey().isNullOrBlank()
+    }
     var initialCollapseApplied by remember(tweetId) { mutableStateOf(false) }
     LaunchedEffect(thread?.replyBranches) {
         if (settings.collapseTopLevel && !initialCollapseApplied && !thread?.replyBranches.isNullOrEmpty()) {
@@ -400,7 +407,7 @@ fun ThreadDetailScreen(tweetId: String, authorHandle: String = "") {
             BloomTopBar(
                 title = "Post",
                 actions = {
-                    if (focal != null) {
+                    if (focal != null && hasAiKey) {
                         IconButton(
                             onClick = { showSummarySheet(focal, thread) },
                             modifier = Modifier.testTag("thread_summarize_button"),
@@ -423,31 +430,27 @@ fun ThreadDetailScreen(tweetId: String, authorHandle: String = "") {
                 enter = scaleIn() + fadeIn(),
                 exit = scaleOut() + fadeOut(),
             ) {
-                Surface(
-                    shape = CircleShape,
-                    color = MaterialTheme.colorScheme.secondaryContainer,
-                    contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
-                    shadowElevation = 4.dp,
+                HorizontalFloatingToolbar(
+                    expanded = true,
+                    colors = FloatingToolbarDefaults.standardFloatingToolbarColors(),
                 ) {
-                    Row(Modifier.padding(horizontal = 4.dp, vertical = 2.dp), verticalAlignment = Alignment.CenterVertically) {
-                        IconButton(onClick = {
-                            Haptics.selection(view)
-                            jumpBranch(forward = false)
-                        }) {
-                            Icon(Icons.Rounded.KeyboardArrowUp, "Previous reply branch", Modifier.size(20.dp))
-                        }
-                        IconButton(onClick = {
-                            Haptics.selection(view)
-                            scope.launch { listState.animateScrollToItem(0) }
-                        }) {
-                            Icon(Icons.Rounded.VerticalAlignTop, "Scroll to top", Modifier.size(18.dp))
-                        }
-                        IconButton(onClick = {
-                            Haptics.selection(view)
-                            jumpBranch(forward = true)
-                        }) {
-                            Icon(Icons.Rounded.KeyboardArrowDown, "Next reply branch", Modifier.size(20.dp))
-                        }
+                    IconButton(onClick = {
+                        Haptics.selection(view)
+                        jumpBranch(forward = false)
+                    }) {
+                        Icon(Icons.Rounded.KeyboardArrowUp, "Previous reply branch", Modifier.size(20.dp))
+                    }
+                    IconButton(onClick = {
+                        Haptics.selection(view)
+                        scope.launch { listState.animateScrollToItem(0) }
+                    }) {
+                        Icon(Icons.Rounded.VerticalAlignTop, "Scroll to top", Modifier.size(18.dp))
+                    }
+                    IconButton(onClick = {
+                        Haptics.selection(view)
+                        jumpBranch(forward = true)
+                    }) {
+                        Icon(Icons.Rounded.KeyboardArrowDown, "Next reply branch", Modifier.size(20.dp))
                     }
                 }
             }
@@ -506,7 +509,7 @@ fun ThreadDetailScreen(tweetId: String, authorHandle: String = "") {
                             },
                             modifier = Modifier.testTag("thread_quick_reply_send"),
                         ) {
-                            if (sendingReply) CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
+                            if (sendingReply) Loading(Modifier.size(22.dp))
                             else Icon(Icons.AutoMirrored.Rounded.Send, "Send reply")
                         }
                     }
@@ -514,7 +517,7 @@ fun ThreadDetailScreen(tweetId: String, authorHandle: String = "") {
             }
         },
     ) { pad ->
-        PullToRefreshBox(
+        RefreshBox(
             isRefreshing = refreshing,
             onRefresh = { load(isRefresh = true) },
             modifier = Modifier.fillMaxSize().padding(pad),
@@ -664,7 +667,7 @@ fun ThreadDetailScreen(tweetId: String, authorHandle: String = "") {
                                     item(key = "more_replies", contentType = "loading_more") {
                                         Box(Modifier.fillMaxWidth().padding(vertical = 8.dp), contentAlignment = Alignment.Center) {
                                             if (loadingMore) {
-                                                CircularProgressIndicator(Modifier.size(24.dp), strokeWidth = 2.dp)
+                                                Loading(Modifier.size(32.dp))
                                             } else {
                                                 TextButton(onClick = { loadMoreReplies(cursor) }) {
                                                     Text("Show more replies")

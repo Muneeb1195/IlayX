@@ -28,7 +28,6 @@ import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material3.Button
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -60,7 +59,9 @@ import com.bennybar.luli_for_reddit.feature.markdown.RedditMarkdown
 import com.bennybar.luli_for_reddit.model.ThreadConversation
 import com.bennybar.luli_for_reddit.model.Tweet
 import com.bennybar.luli_for_reddit.nav.Route
+import com.bennybar.luli_for_reddit.ui.Loading
 import com.bennybar.luli_for_reddit.ui.Overlays
+import com.bennybar.luli_for_reddit.ui.rememberIlaySheetState
 import kotlinx.coroutines.launch
 
 /** Opens the Bloom AI summary bottom sheet for a tweet/thread. */
@@ -69,7 +70,7 @@ fun showSummarySheet(tweet: Tweet, initialThread: ThreadConversation? = null) {
     if (app.navigatorOrNull == null) return
     app.scope.launch {
         Overlays.show<Unit> { done ->
-            ModalBottomSheet(onDismissRequest = { done(null) }) {
+            ModalBottomSheet(onDismissRequest = { done(null) }, sheetState = rememberIlaySheetState(skipPartiallyExpanded = true)) {
                 SummarySheetContent(
                     tweet = tweet,
                     initialThread = initialThread,
@@ -171,7 +172,7 @@ private fun SummarySheetContent(
 
         when {
             apiKey == null -> Box(Modifier.fillMaxWidth().padding(32.dp), contentAlignment = Alignment.Center) {
-                CircularProgressIndicator()
+                Loading()
             }
             apiKey!!.isBlank() -> {
                 Text(
@@ -182,7 +183,7 @@ private fun SummarySheetContent(
                 Button(onClick = onConfigure) { Text("Open AI Settings") }
             }
             loading -> Box(Modifier.fillMaxWidth().padding(32.dp), contentAlignment = Alignment.Center) {
-                CircularProgressIndicator()
+                Loading()
             }
             error != null -> {
                 Text(error!!, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium)
@@ -226,7 +227,7 @@ fun showAskSheet(tweet: Tweet, thread: ThreadConversation?) {
                 }
             }
 
-            ModalBottomSheet(onDismissRequest = { done(null) }) {
+            ModalBottomSheet(onDismissRequest = { done(null) }, sheetState = rememberIlaySheetState(skipPartiallyExpanded = true)) {
                 Column(
                     Modifier
                         .fillMaxWidth()
@@ -315,7 +316,7 @@ fun showAskSheet(tweet: Tweet, thread: ThreadConversation?) {
                             },
                             modifier = Modifier.testTag("ai_ask_send"),
                         ) {
-                            if (asking) CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
+                            if (asking) Loading(Modifier.size(20.dp))
                             else Icon(Icons.AutoMirrored.Rounded.Send, "Send question")
                         }
                     }
@@ -370,10 +371,10 @@ fun SharedSummarySheet(
         loading = false
     }
 
-    ModalBottomSheet(onDismissRequest = done) {
+    ModalBottomSheet(onDismissRequest = done, sheetState = rememberIlaySheetState(skipPartiallyExpanded = true)) {
         when {
             loading -> Box(Modifier.fillMaxWidth().padding(40.dp), contentAlignment = Alignment.Center) {
-                CircularProgressIndicator()
+                Loading()
             }
             error != null -> Column(Modifier.padding(24.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Text(error!!, color = MaterialTheme.colorScheme.error)

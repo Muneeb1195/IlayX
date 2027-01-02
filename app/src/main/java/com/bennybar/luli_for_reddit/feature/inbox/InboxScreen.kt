@@ -26,7 +26,6 @@ import androidx.compose.material.icons.rounded.Mail
 import androidx.compose.material.icons.rounded.Notifications
 import androidx.compose.material.icons.rounded.PersonAdd
 import androidx.compose.material.icons.rounded.Repeat
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
@@ -34,7 +33,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -57,6 +55,8 @@ import com.bennybar.luli_for_reddit.core.LinkUtils
 import com.bennybar.luli_for_reddit.core.relativeTime
 import com.bennybar.luli_for_reddit.feature.feed.BloomTopBar
 import com.bennybar.luli_for_reddit.feature.feed.CollapsingTitleBar
+import com.bennybar.luli_for_reddit.feature.feed.ExpressiveEmptyState
+import com.bennybar.luli_for_reddit.feature.feed.ListRowSkeleton
 import com.bennybar.luli_for_reddit.feature.feed.XAvatar
 import com.bennybar.luli_for_reddit.feature.feed.collapsingHeader
 import com.bennybar.luli_for_reddit.feature.feed.rememberCollapsingTitle
@@ -69,6 +69,8 @@ import com.bennybar.luli_for_reddit.model.XNotification
 import com.bennybar.luli_for_reddit.nav.LocalNavigator
 import androidx.compose.runtime.key
 import com.bennybar.luli_for_reddit.ui.ErrorView
+import com.bennybar.luli_for_reddit.ui.Loading
+import com.bennybar.luli_for_reddit.ui.RefreshBox
 import com.bennybar.luli_for_reddit.ui.rememberPersistentLazyListState
 import com.bennybar.luli_for_reddit.ui.theme.LocalActionColors
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -166,7 +168,7 @@ fun InboxScreen(
                 }
             }
 
-            PullToRefreshBox(
+            RefreshBox(
                 isRefreshing = loading,
                 onRefresh = { scope.launch { app.inbox.refresh(activeTab) } },
                 modifier = Modifier.fillMaxSize(),
@@ -174,12 +176,20 @@ fun InboxScreen(
                 val listPad = PaddingValues(start = 12.dp, end = 12.dp, top = 6.dp, bottom = bottomBarSpace + 18.dp)
                 if (activeTab == 3) {
                     when {
-                        loading && dmConversations.isEmpty() -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                            CircularProgressIndicator()
-                        }
+                        loading && dmConversations.isEmpty() -> ListRowSkeleton(
+                            count = 6,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                        )
                         activeError != null && dmConversations.isEmpty() -> ErrorView(activeError, onRetry = { scope.launch { app.inbox.refresh(3) } })
                         dmConversations.isEmpty() -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                            Text("No Direct Messages yet.", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            ExpressiveEmptyState(
+                                icon = Icons.Rounded.Mail,
+                                title = "No Direct Messages yet",
+                                subtitle = "Conversations you start on X will appear here.",
+                                actionLabel = "Refresh",
+                                onAction = { scope.launch { app.inbox.refresh(3) } },
+                                actionTestTag = "inbox_dm_empty_refresh",
+                            )
                         }
                         else -> LazyColumn(
                             state = listState,
@@ -209,12 +219,20 @@ fun InboxScreen(
                         else -> allItems
                     }
                     when {
-                        loading && items.isEmpty() -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                            CircularProgressIndicator()
-                        }
+                        loading && items.isEmpty() -> ListRowSkeleton(
+                            count = 6,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                        )
                         activeError != null && items.isEmpty() -> ErrorView(activeError, onRetry = { scope.launch { app.inbox.refresh(activeTab) } })
                         items.isEmpty() -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                            Text("Nothing here yet.", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            ExpressiveEmptyState(
+                                icon = Icons.Rounded.Notifications,
+                                title = "Nothing here yet",
+                                subtitle = "Replies, mentions, likes, and reposts will show up here.",
+                                actionLabel = "Refresh",
+                                onAction = { scope.launch { app.inbox.refresh(activeTab) } },
+                                actionTestTag = "inbox_notif_empty_refresh",
+                            )
                         }
                         else -> LazyColumn(
                             state = listState,
@@ -240,7 +258,7 @@ fun InboxScreen(
                             if (loadingMore) {
                                 item(key = "_notif_loading_more", contentType = "loading_more") {
                                     Box(Modifier.fillMaxWidth().padding(vertical = 14.dp), contentAlignment = Alignment.Center) {
-                                        CircularProgressIndicator(Modifier.size(22.dp), strokeWidth = 2.dp)
+                                        Loading(Modifier.size(32.dp))
                                     }
                                 }
                             }

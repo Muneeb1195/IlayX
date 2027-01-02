@@ -35,7 +35,6 @@ import androidx.compose.material.icons.rounded.PushPin
 import androidx.compose.material.icons.rounded.Repeat
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Translate
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -89,6 +88,7 @@ import com.bennybar.luli_for_reddit.settings.ReadDim
 import com.bennybar.luli_for_reddit.settings.Settings
 import com.bennybar.luli_for_reddit.settings.SwipeAction
 import com.bennybar.luli_for_reddit.settings.readDim
+import com.bennybar.luli_for_reddit.ui.Loading
 import com.bennybar.luli_for_reddit.ui.theme.LocalActionColors
 import com.bennybar.luli_for_reddit.ui.theme.ScaledText
 import com.bennybar.luli_for_reddit.ui.theme.TextKind
@@ -439,7 +439,6 @@ fun TweetCard(
                             } else {
                                 TweetActionBar(
                                     tweet = effective,
-                                    showViews = settings.showViewCounts && !isFocal && effective.metrics.views > 0,
                                     onReply = onReplyAction,
                                     onRepost = onRepostAction,
                                     onLike = onLikeAction,
@@ -614,7 +613,12 @@ internal fun TweetStandardBody(
                 }
             }
             Text(
-                "@${effective.author.handle}",
+                buildString {
+                    append("@${effective.author.handle}")
+                    if (!isFocal && settings.showViewCounts && effective.metrics.views > 0) {
+                        append(" · ${formatCount(effective.metrics.views)} views")
+                    }
+                },
                 style = MaterialTheme.typography.bodySmall,
                 color = cs.onSurfaceVariant,
                 maxLines = 1,
@@ -679,7 +683,7 @@ internal fun TweetStandardBody(
 
     if (translating) {
         Row(Modifier.padding(top = 6.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            CircularProgressIndicator(Modifier.size(14.dp), strokeWidth = 2.dp)
+            Loading(Modifier.size(18.dp))
             Text("Translating…", style = MaterialTheme.typography.labelSmall, color = cs.onSurfaceVariant)
         }
     } else if (translatedText != null) {

@@ -1,6 +1,9 @@
 package com.bennybar.luli_for_reddit.feature.post
 
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
@@ -35,8 +38,8 @@ import androidx.compose.material.icons.rounded.Repeat
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Translate
 import androidx.compose.material.icons.rounded.UnfoldLess
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -45,13 +48,21 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -60,23 +71,30 @@ import com.bennybar.luli_for_reddit.app
 import com.bennybar.luli_for_reddit.core.LinkUtils
 import com.bennybar.luli_for_reddit.core.formatCount
 import com.bennybar.luli_for_reddit.core.relativeTime
+import com.bennybar.luli_for_reddit.feature.feed.Haptics
 import com.bennybar.luli_for_reddit.feature.feed.MenuGroup
+import com.bennybar.luli_for_reddit.feature.feed.QuotedTweetCard
 import com.bennybar.luli_for_reddit.feature.feed.SwipeActions
 import com.bennybar.luli_for_reddit.feature.feed.SwipeSpec
 import com.bennybar.luli_for_reddit.feature.feed.TweetLinkPreviewCard
+import com.bennybar.luli_for_reddit.feature.feed.TweetMediaBlock
+import com.bennybar.luli_for_reddit.feature.feed.TweetPollCard
 import com.bennybar.luli_for_reddit.feature.feed.TweetRichText
 import com.bennybar.luli_for_reddit.feature.feed.VerifiedBadge
 import com.bennybar.luli_for_reddit.feature.feed.XAvatar
+import com.bennybar.luli_for_reddit.feature.feed.rememberView
 import com.bennybar.luli_for_reddit.model.Tweet
 import com.bennybar.luli_for_reddit.nav.LocalNavigator
 import com.bennybar.luli_for_reddit.settings.Settings
 import com.bennybar.luli_for_reddit.settings.SwipeAction
 import com.bennybar.luli_for_reddit.settings.commentsCalm
+import com.bennybar.luli_for_reddit.ui.Loading
 import com.bennybar.luli_for_reddit.ui.Overlays
+import com.bennybar.luli_for_reddit.ui.rememberIlaySheetState
 import com.bennybar.luli_for_reddit.ui.theme.LocalActionColors
 import kotlinx.coroutines.launch
 
-@OptIn(ExperimentalFoundationApi::class, ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalFoundationApi::class, ExperimentalMaterial3Api::class, ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 internal fun ConnectedReplyRow(
     node: ReplyNode,
@@ -91,6 +109,7 @@ internal fun ConnectedReplyRow(
     val nav = LocalNavigator.current
     val cs = MaterialTheme.colorScheme
     val actions = LocalActionColors.current
+    val view = rememberView()
 
     val commentCornerFactor = settings.commentCornerRoundness.factor
     val outerRadius = (20f * commentCornerFactor).dp
@@ -109,7 +128,7 @@ internal fun ConnectedReplyRow(
     val openReplyMenu: () -> Unit = {
         app.scope.launch {
             Overlays.show<Unit> { done ->
-                ModalBottomSheet(onDismissRequest = { done(null) }) {
+                ModalBottomSheet(onDismissRequest = { done(null) }, sheetState = rememberIlaySheetState(skipPartiallyExpanded = true)) {
                     Column(Modifier.fillMaxWidth().navigationBarsPadding().padding(bottom = 14.dp)) {
                         MenuGroup {
                             item("Reply", Icons.AutoMirrored.Rounded.Reply) {
@@ -215,10 +234,11 @@ internal fun ConnectedReplyRow(
                                 )
                             }
                             Text(
-                                " · ${relativeTime(tweet.createdAtMs / 1000.0)}",
+                                " @${tweet.author.handle} · ${relativeTime(tweet.createdAtMs / 1000.0)}",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = cs.onSurfaceVariant,
                                 maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
                             )
                             if (node.isCollapsed) {
                                 Spacer(Modifier.width(4.dp))
@@ -253,6 +273,27 @@ internal fun ConnectedReplyRow(
                                     onBodyClick = { nav.openTweet(tweet) },
                                 )
                             }
+                            if (tweet.media.isNotEmpty()) {
+                                Spacer(Modifier.height(8.dp))
+                                TweetMediaBlock(
+                                    effective = tweet,
+                                    settings = settings,
+                                    mediaRadius = 14.dp,
+                                    mediaHeightCap = 220.dp,
+                                    onOpenMedia = { idx ->
+                                        app.forYou.learner.viewMedia(tweet)
+                                        nav.openTweetMedia(tweet, idx)
+                                    },
+                                )
+                            }
+                            tweet.poll?.let { poll ->
+                                Spacer(Modifier.height(8.dp))
+                                TweetPollCard(
+                                    tweetId = tweet.id,
+                                    poll = poll,
+                                    onVote = { choiceIdx -> app.actions.votePoll(tweet.id, poll, choiceIdx, nav) },
+                                )
+                            }
                             if (replyPreview != null) {
                                 Spacer(Modifier.height(6.dp))
                                 TweetLinkPreviewCard(
@@ -261,6 +302,12 @@ internal fun ConnectedReplyRow(
                                     onClick = { nav.openLink(it) },
                                     onLongClick = { nav.showLinkActionsSheet(it) },
                                 )
+                            }
+                            tweet.quotedTweet?.let { quoted ->
+                                Spacer(Modifier.height(8.dp))
+                                QuotedTweetCard(quoted, dataSaver = settings.dataSaver) {
+                                    if (quoted.id.isNotBlank()) nav.openQuotedTweet(quoted)
+                                }
                             }
                             Spacer(Modifier.height(6.dp))
                             Row(
@@ -271,35 +318,54 @@ internal fun ConnectedReplyRow(
                                     icon = Icons.Outlined.ChatBubbleOutline,
                                     contentDescription = "Reply",
                                     count = tweet.metrics.replies,
+                                    isSelected = false,
                                     tint = cs.onSurfaceVariant,
-                                    onClick = { nav.openComposer(replyToTweetId = tweet.id, replyToHandle = tweet.author.handle) },
+                                    onClick = {
+                                        Haptics.selection(view)
+                                        nav.openComposer(replyToTweetId = tweet.id, replyToHandle = tweet.author.handle)
+                                    },
                                 )
                                 ReplyActionChip(
                                     icon = if (tweet.viewerState.liked) Icons.Rounded.Favorite else Icons.Outlined.FavoriteBorder,
                                     contentDescription = if (tweet.viewerState.liked) "Unlike reply" else "Like reply",
                                     count = tweet.metrics.likes,
+                                    isSelected = tweet.viewerState.liked,
+                                    selectedStateLabel = if (tweet.viewerState.liked) "Liked" else "Not liked",
                                     tint = if (tweet.viewerState.liked) actions.like else cs.onSurfaceVariant,
-                                    onClick = { app.actions.toggleLike(tweet, nav, targetLabel = "reply") },
+                                    onClick = {
+                                        Haptics.medium(view)
+                                        app.actions.toggleLike(tweet, nav, targetLabel = "reply")
+                                    },
                                 )
                                 ReplyActionChip(
                                     icon = Icons.Rounded.Repeat,
                                     contentDescription = if (tweet.viewerState.reposted) "Undo repost" else "Repost reply",
                                     count = tweet.metrics.reposts,
+                                    isSelected = tweet.viewerState.reposted,
+                                    selectedStateLabel = if (tweet.viewerState.reposted) "Reposted" else "Not reposted",
                                     tint = if (tweet.viewerState.reposted) actions.repost else cs.onSurfaceVariant,
-                                    onClick = { app.actions.toggleRepost(tweet, nav, targetLabel = "reply") },
+                                    onClick = {
+                                        Haptics.medium(view)
+                                        app.actions.toggleRepost(tweet, nav, targetLabel = "reply")
+                                    },
                                 )
                                 ReplyActionChip(
                                     icon = if (tweet.viewerState.bookmarked) Icons.Rounded.Bookmark else Icons.Outlined.BookmarkBorder,
                                     contentDescription = if (tweet.viewerState.bookmarked) "Remove bookmark" else "Bookmark reply",
                                     count = tweet.metrics.bookmarks,
+                                    isSelected = tweet.viewerState.bookmarked,
+                                    selectedStateLabel = if (tweet.viewerState.bookmarked) "Bookmarked" else "Not bookmarked",
                                     tint = if (tweet.viewerState.bookmarked) actions.bookmark else cs.onSurfaceVariant,
-                                    onClick = { app.actions.toggleBookmark(tweet, nav) },
+                                    onClick = {
+                                        Haptics.medium(view)
+                                        app.actions.toggleBookmark(tweet, nav)
+                                    },
                                 )
                             }
                             if (!node.showMoreCursor.isNullOrBlank()) {
                                 Spacer(Modifier.height(6.dp))
                                 if (isExpanding) {
-                                    CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
+                                    Loading(Modifier.size(22.dp))
                                 } else {
                                     Box(
                                         modifier = Modifier
@@ -378,26 +444,53 @@ internal fun ConnectedReplyRow(
     }
 }
 
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 private fun ReplyActionChip(
     icon: ImageVector,
     contentDescription: String,
     count: Long,
+    isSelected: Boolean = false,
+    selectedStateLabel: String? = null,
     tint: Color,
     onClick: () -> Unit,
 ) {
+    val animatedTint by animateColorAsState(
+        targetValue = tint,
+        animationSpec = MaterialTheme.motionScheme.fastEffectsSpec(),
+        label = "replyChipTint",
+    )
+    val pop = remember { Animatable(1f) }
+    var initialized by remember { mutableStateOf(false) }
+    LaunchedEffect(isSelected) {
+        if (!initialized) {
+            initialized = true
+        } else if (isSelected) {
+            pop.snapTo(0.84f)
+            pop.animateTo(1.28f, spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = 900f))
+            pop.animateTo(1f, spring(dampingRatio = 0.65f, stiffness = 520f))
+        }
+    }
     Row(
         Modifier
             .minimumInteractiveComponentSize()
             .clip(CircleShape)
-            .clickable(onClick = onClick)
+            .clickable(role = Role.Button, onClick = onClick)
+            .semantics {
+                if (selectedStateLabel != null) stateDescription = selectedStateLabel
+            }
             .padding(vertical = 6.dp, horizontal = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(4.dp),
     ) {
-        Icon(icon, contentDescription, Modifier.size(16.dp), tint = tint)
+        Icon(
+            icon,
+            contentDescription,
+            Modifier.size(16.dp).graphicsLayer { scaleX = pop.value; scaleY = pop.value },
+            tint = animatedTint,
+        )
         if (count > 0) {
-            Text(formatCount(count.toInt()), style = MaterialTheme.typography.labelSmall, color = tint)
+            Text(formatCount(count), style = MaterialTheme.typography.labelSmall, color = animatedTint)
         }
     }
 }

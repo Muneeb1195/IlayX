@@ -1,7 +1,6 @@
 package com.bennybar.luli_for_reddit.nav
 
 import android.net.Uri
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -16,10 +15,7 @@ import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.OpenInBrowser
 import androidx.compose.material.icons.rounded.Share
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.Icon
-import androidx.compose.material3.ListItem
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
@@ -31,7 +27,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -40,6 +35,9 @@ import com.bennybar.luli_for_reddit.core.XDeepLinks
 import com.bennybar.luli_for_reddit.core.isTcoLink
 import com.bennybar.luli_for_reddit.core.resolveAndCleanUrl
 import com.bennybar.luli_for_reddit.core.routeForXUrl
+import com.bennybar.luli_for_reddit.feature.feed.MenuGroup
+import com.bennybar.luli_for_reddit.ui.Loading
+import com.bennybar.luli_for_reddit.ui.rememberIlaySheetState
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -62,7 +60,8 @@ internal fun LinkActionsBottomSheet(
         }
     }
 
-    ModalBottomSheet(onDismissRequest = onDismiss) {
+    val sheetState = rememberIlaySheetState(skipPartiallyExpanded = true)
+    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheetState) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -85,7 +84,7 @@ internal fun LinkActionsBottomSheet(
                         overflow = TextOverflow.Ellipsis,
                     )
                     if (resolving) {
-                        CircularProgressIndicator(Modifier.size(14.dp), strokeWidth = 2.dp)
+                        Loading(Modifier.size(18.dp))
                     }
                 }
             }
@@ -97,50 +96,44 @@ internal fun LinkActionsBottomSheet(
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.padding(horizontal = 20.dp, vertical = 6.dp),
             )
-            ListItem(
-                headlineContent = { Text("Open in app") },
-                leadingContent = { Icon(Icons.Rounded.OpenInBrowser, contentDescription = null) },
-                modifier = Modifier
-                    .clickable {
-                        onDismiss()
-                        val target = resolvedUrl
-                        val uri = runCatching { Uri.parse(target) }.getOrNull()
-                        val route = uri?.let { routeForXUrl(it) }
-                        if (route != null) navigator.push(route) else navigator.openInAppBrowser(target)
-                    }
-                    .testTag("link_action_open_in_app"),
-            )
-            ListItem(
-                headlineContent = { Text("Open in external browser") },
-                leadingContent = { Icon(Icons.AutoMirrored.Rounded.OpenInNew, contentDescription = null) },
-                modifier = Modifier
-                    .clickable {
-                        onDismiss()
-                        navigator.openExternal(resolvedUrl)
-                    }
-                    .testTag("link_action_open_external"),
-            )
-            ListItem(
-                headlineContent = { Text("Copy link") },
-                leadingContent = { Icon(Icons.Rounded.ContentCopy, contentDescription = null) },
-                modifier = Modifier
-                    .clickable {
-                        onDismiss()
-                        navigator.copyToClipboard(resolvedUrl, "Link copied")
-                    }
-                    .testTag("link_action_copy"),
-            )
-            ListItem(
-                headlineContent = { Text("Share link") },
-                leadingContent = { Icon(Icons.Rounded.Share, contentDescription = null) },
-                modifier = Modifier
-                    .clickable {
-                        onDismiss()
-                        navigator.share(resolvedUrl)
-                    }
-                    .testTag("link_action_share"),
-            )
-            Spacer(Modifier.height(8.dp))
+            MenuGroup {
+                item(
+                    title = "Open in app",
+                    icon = Icons.Rounded.OpenInBrowser,
+                    tag = "link_action_open_in_app",
+                ) {
+                    onDismiss()
+                    val target = resolvedUrl
+                    val uri = runCatching { Uri.parse(target) }.getOrNull()
+                    val route = uri?.let { routeForXUrl(it) }
+                    if (route != null) navigator.push(route) else navigator.openInAppBrowser(target)
+                }
+                item(
+                    title = "Open in external browser",
+                    icon = Icons.AutoMirrored.Rounded.OpenInNew,
+                    tag = "link_action_open_external",
+                ) {
+                    onDismiss()
+                    navigator.openExternal(resolvedUrl)
+                }
+                item(
+                    title = "Copy link",
+                    icon = Icons.Rounded.ContentCopy,
+                    tag = "link_action_copy",
+                ) {
+                    onDismiss()
+                    navigator.copyToClipboard(resolvedUrl, "Link copied")
+                }
+                item(
+                    title = "Share link",
+                    icon = Icons.Rounded.Share,
+                    tag = "link_action_share",
+                ) {
+                    onDismiss()
+                    navigator.share(resolvedUrl)
+                }
+            }
+            Spacer(Modifier.height(4.dp))
         }
     }
 }

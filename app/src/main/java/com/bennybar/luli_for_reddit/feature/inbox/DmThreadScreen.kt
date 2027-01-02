@@ -35,10 +35,10 @@ import androidx.compose.material.icons.rounded.Gif
 import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Videocam
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
@@ -48,7 +48,6 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.minimumInteractiveComponentSize
-import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -86,6 +85,8 @@ import com.bennybar.luli_for_reddit.model.XUser
 import com.bennybar.luli_for_reddit.nav.LocalNavigator
 import com.bennybar.luli_for_reddit.nav.NavCache
 import com.bennybar.luli_for_reddit.ui.ErrorView
+import com.bennybar.luli_for_reddit.ui.Loading
+import com.bennybar.luli_for_reddit.ui.RefreshBox
 import com.bennybar.luli_for_reddit.ui.rememberPersistentLazyListState
 import kotlinx.coroutines.launch
 
@@ -347,7 +348,7 @@ fun DmThreadScreen(
                             },
                             modifier = Modifier.testTag("dm_send_button"),
                         ) {
-                            if (sending) CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
+                            if (sending) Loading(Modifier.size(20.dp), color = LocalContentColor.current)
                             else Icon(Icons.AutoMirrored.Rounded.Send, "Send message")
                         }
                     }
@@ -355,14 +356,14 @@ fun DmThreadScreen(
             }
         },
     ) { pad ->
-        PullToRefreshBox(
+        RefreshBox(
             isRefreshing = refreshing,
             onRefresh = { load(isRefresh = true) },
             modifier = Modifier.fillMaxSize().padding(pad),
         ) {
             when {
                 loading -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    CircularProgressIndicator()
+                    Loading()
                 }
                 error != null && messages.isEmpty() -> ErrorView(error, onRetry = { load(isRefresh = true) })
                 messages.isEmpty() -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -379,7 +380,7 @@ fun DmThreadScreen(
                             item(key = "_load_older", contentType = "load_older") {
                                 Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
                                     if (loadingOlder) {
-                                        CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
+                                        Loading(Modifier.size(24.dp))
                                     } else {
                                         TextButton(
                                             onClick = ::loadOlder,
@@ -629,7 +630,7 @@ private fun DmMediaBlock(
             modifier = Modifier.fillMaxSize(),
             loading = {
                 Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    CircularProgressIndicator(Modifier.size(24.dp), strokeWidth = 2.dp)
+                    Loading(Modifier.size(28.dp))
                 }
             },
             error = {

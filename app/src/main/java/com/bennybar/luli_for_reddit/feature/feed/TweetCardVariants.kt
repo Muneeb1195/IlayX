@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -191,7 +192,10 @@ internal fun MiniTweetCard(
         glow = glow,
     ) {
         Column(Modifier.padding(horizontal = 14.dp, vertical = 12.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
+            Row(
+                Modifier.fillMaxWidth().heightIn(min = 48.dp).clickable { nav.openUser(effective.author) },
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
                 XAvatar(effective.author, size = 24.dp, onClick = { nav.openUser(effective.author) })
                 Spacer(Modifier.width(8.dp))
                 Text(
@@ -209,7 +213,12 @@ internal fun MiniTweetCard(
                 )
                 VerifiedBadge(effective.author.verifiedType, effective.author.isProtected)
                 Text(
-                    " · @${effective.author.handle} · ${relativeTime(effective.createdAtMs / 1000.0)}",
+                    buildString {
+                        append(" · @${effective.author.handle} · ${relativeTime(effective.createdAtMs / 1000.0)}")
+                        if (settings.showViewCounts && effective.metrics.views > 0) {
+                            append(" · ${formatCount(effective.metrics.views)}")
+                        }
+                    },
                     style = MaterialTheme.typography.labelSmall,
                     color = cs.onSurfaceVariant,
                     maxLines = 1,
@@ -260,7 +269,6 @@ internal fun MiniTweetCard(
             Spacer(Modifier.height(4.dp))
             TweetActionBar(
                 tweet = effective,
-                showViews = settings.showViewCounts && !settings.miniThumbLeft && effective.metrics.views > 0,
                 onReply = onReply,
                 onRepost = onRepost,
                 onLike = onLike,
@@ -302,7 +310,7 @@ internal fun CompactCardsTweetCard(
         glow = glow,
     ) {
         Column(Modifier.padding(start = 14.dp, top = 14.dp, end = 14.dp, bottom = 10.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
+            Row(Modifier.fillMaxWidth().heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
                 XAvatar(effective.author, size = 36.dp, onClick = { nav.openUser(effective.author) })
                 Spacer(Modifier.width(10.dp))
                 Column(Modifier.weight(1f).clickable { nav.openUser(effective.author) }) {
@@ -322,7 +330,18 @@ internal fun CompactCardsTweetCard(
                         )
                         VerifiedBadge(effective.author.verifiedType, effective.author.isProtected)
                     }
-                    Text("@${effective.author.handle}", style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant, maxLines = 1)
+                    Text(
+                        buildString {
+                            append("@${effective.author.handle}")
+                            if (settings.showViewCounts && effective.metrics.views > 0) {
+                                append(" · ${formatCount(effective.metrics.views)} views")
+                            }
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = cs.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
                 }
                 Text(
                     relativeTime(effective.createdAtMs / 1000.0),

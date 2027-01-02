@@ -37,7 +37,6 @@ import androidx.compose.material.icons.rounded.OpenInBrowser
 import androidx.compose.material.icons.rounded.Security
 import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material3.Button
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
@@ -49,7 +48,6 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
@@ -68,6 +66,8 @@ import com.bennybar.luli_for_reddit.core.net.ReleaseInfo
 import com.bennybar.luli_for_reddit.feature.feed.Haptics
 import com.bennybar.luli_for_reddit.feature.feed.rememberView
 import com.bennybar.luli_for_reddit.nav.LocalNavigator
+import com.bennybar.luli_for_reddit.ui.Loading
+import com.bennybar.luli_for_reddit.ui.rememberIlaySheetState
 
 /**
  * Dismissible floating M3 Expressive update banner shown quietly on Home when a newer release
@@ -139,7 +139,7 @@ fun InAppUpdateSheetHost() {
     val nav = LocalNavigator.current
     val view = rememberView()
     val cs = MaterialTheme.colorScheme
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val sheetState = rememberIlaySheetState(skipPartiallyExpanded = true)
 
     ModalBottomSheet(
         onDismissRequest = { app.updater.closeSheet() },
@@ -162,7 +162,7 @@ fun InAppUpdateSheetHost() {
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(16.dp),
                     ) {
-                        CircularProgressIndicator(Modifier.size(28.dp), strokeWidth = 3.dp)
+                        Loading(Modifier.size(32.dp))
                         Column {
                             Text(
                                 "Checking GitHub Releases…",
@@ -325,7 +325,7 @@ fun InAppUpdateSheetHost() {
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(14.dp),
                     ) {
-                        CircularProgressIndicator(Modifier.size(24.dp), strokeWidth = 2.5.dp)
+                        Loading(Modifier.size(28.dp))
                         Text(
                             "Verifying APK package integrity…",
                             style = MaterialTheme.typography.bodyMedium,

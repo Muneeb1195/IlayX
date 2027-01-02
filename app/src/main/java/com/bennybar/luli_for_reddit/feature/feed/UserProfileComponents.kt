@@ -1,6 +1,7 @@
 package com.bennybar.luli_for_reddit.feature.feed
 
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -29,7 +30,6 @@ import androidx.compose.material.icons.rounded.Mail
 import androidx.compose.material.icons.rounded.PersonAdd
 import androidx.compose.material.icons.rounded.PersonRemove
 import androidx.compose.material3.Button
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
@@ -40,7 +40,6 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -65,6 +64,8 @@ import com.bennybar.luli_for_reddit.core.net.runCatchingCancellable
 import com.bennybar.luli_for_reddit.model.XList
 import com.bennybar.luli_for_reddit.model.XUser
 import com.bennybar.luli_for_reddit.nav.LocalNavigator
+import com.bennybar.luli_for_reddit.ui.Loading
+import com.bennybar.luli_for_reddit.ui.rememberIlaySheetState
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -74,7 +75,7 @@ internal fun AddToListsSheet(
     onOpenLists: () -> Unit,
 ) {
     val nav = LocalNavigator.current
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val sheetState = rememberIlaySheetState(skipPartiallyExpanded = true)
     val allMemberships by app.screenState.listMembershipsFlow.collectAsStateWithLifecycle()
     val addedIds = allMemberships[targetUser.id].orEmpty()
     var lists by remember { mutableStateOf<List<XList>>(emptyList()) }
@@ -124,7 +125,7 @@ internal fun AddToListsSheet(
 
             when {
                 loading -> Box(Modifier.fillMaxWidth().padding(vertical = 28.dp), contentAlignment = Alignment.Center) {
-                    CircularProgressIndicator()
+                    Loading()
                 }
                 error != null -> Column(
                     Modifier.fillMaxWidth().padding(vertical = 16.dp),
@@ -203,66 +204,48 @@ internal fun AddToListsSheet(
                                 Spacer(Modifier.width(8.dp))
                                 if (busy) {
                                     Box(Modifier.size(48.dp), contentAlignment = Alignment.Center) {
-                                        CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
+                                        Loading(Modifier.size(24.dp))
                                     }
                                 } else {
-                                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                        if (isAdded) {
-                                            OutlinedButton(
-                                                onClick = {
-                                                    busyIds = busyIds + list.id
-                                                    app.actions.setListMember(
-                                                        listId = list.id,
-                                                        listName = list.name,
-                                                        userId = targetUser.id,
-                                                        handle = targetUser.handle,
-                                                        add = false,
-                                                        nav = nav,
-                                                    ) { busyIds = busyIds - list.id }
-                                                },
-                                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
-                                                modifier = Modifier.testTag("list_remove_member_${list.id}"),
-                                            ) {
-                                                Icon(Icons.Rounded.PersonRemove, null, Modifier.size(16.dp))
-                                                Spacer(Modifier.width(4.dp))
-                                                Text("Remove")
-                                            }
-                                        } else {
-                                            FilledTonalButton(
-                                                onClick = {
-                                                    busyIds = busyIds + list.id
-                                                    app.actions.setListMember(
-                                                        listId = list.id,
-                                                        listName = list.name,
-                                                        userId = targetUser.id,
-                                                        handle = targetUser.handle,
-                                                        add = true,
-                                                        nav = nav,
-                                                    ) { busyIds = busyIds - list.id }
-                                                },
-                                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
-                                                modifier = Modifier.testTag("list_add_member_${list.id}"),
-                                            ) {
-                                                Icon(Icons.Rounded.PersonAdd, null, Modifier.size(16.dp))
-                                                Spacer(Modifier.width(4.dp))
-                                                Text("Add")
-                                            }
-                                            IconButton(
-                                                onClick = {
-                                                    busyIds = busyIds + list.id
-                                                    app.actions.setListMember(
-                                                        listId = list.id,
-                                                        listName = list.name,
-                                                        userId = targetUser.id,
-                                                        handle = targetUser.handle,
-                                                        add = false,
-                                                        nav = nav,
-                                                    ) { busyIds = busyIds - list.id }
-                                                },
-                                                modifier = Modifier.testTag("list_remove_existing_${list.id}"),
-                                            ) {
-                                                Icon(Icons.Rounded.PersonRemove, "Remove from ${list.name}")
-                                            }
+                                    if (isAdded) {
+                                        OutlinedButton(
+                                            onClick = {
+                                                busyIds = busyIds + list.id
+                                                app.actions.setListMember(
+                                                    listId = list.id,
+                                                    listName = list.name,
+                                                    userId = targetUser.id,
+                                                    handle = targetUser.handle,
+                                                    add = false,
+                                                    nav = nav,
+                                                ) { busyIds = busyIds - list.id }
+                                            },
+                                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                                            modifier = Modifier.testTag("list_remove_member_${list.id}"),
+                                        ) {
+                                            Icon(Icons.Rounded.PersonRemove, null, Modifier.size(16.dp))
+                                            Spacer(Modifier.width(4.dp))
+                                            Text("Remove")
+                                        }
+                                    } else {
+                                        FilledTonalButton(
+                                            onClick = {
+                                                busyIds = busyIds + list.id
+                                                app.actions.setListMember(
+                                                    listId = list.id,
+                                                    listName = list.name,
+                                                    userId = targetUser.id,
+                                                    handle = targetUser.handle,
+                                                    add = true,
+                                                    nav = nav,
+                                                ) { busyIds = busyIds - list.id }
+                                            },
+                                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                                            modifier = Modifier.testTag("list_add_member_${list.id}"),
+                                        ) {
+                                            Icon(Icons.Rounded.PersonAdd, null, Modifier.size(16.dp))
+                                            Spacer(Modifier.width(4.dp))
+                                            Text("Add")
                                         }
                                     }
                                 }
@@ -286,6 +269,8 @@ internal fun ProfileHeaderCard(
     onMessage: (() -> Unit)?,
     onOpenWebsite: (String) -> Unit,
     onOpenAvatar: (String) -> Unit,
+    onOpenFollowing: (() -> Unit)? = null,
+    onOpenFollowers: (() -> Unit)? = null,
 ) {
     val cs = MaterialTheme.colorScheme
     Surface(
@@ -324,7 +309,7 @@ internal fun ProfileHeaderCard(
                                 Button(
                                     onClick = onToggleFollow,
                                     modifier = Modifier.testTag("profile_follow_button"),
-                                ) { Text("Follow") }
+                                ) { Text(if (user.followsViewer) "Follow back" else "Follow") }
                             }
                         }
                     }
@@ -338,14 +323,30 @@ internal fun ProfileHeaderCard(
                     )
                     VerifiedBadge(user.verifiedType, user.isProtected)
                 }
-                Text(
-                    buildString {
-                        append("@${user.handle}")
-                        if (user.followsViewer) append(" · Follows you")
-                    },
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = cs.onSurfaceVariant,
-                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(
+                        "@${user.handle}",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = cs.onSurfaceVariant,
+                    )
+                    if (user.followsViewer) {
+                        Surface(
+                            shape = RoundedCornerShape(8.dp),
+                            color = cs.surfaceContainerHighest,
+                        ) {
+                            Text(
+                                "Follows you",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Medium,
+                                color = cs.onSurfaceVariant,
+                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+                            )
+                        }
+                    }
+                }
                 val nav = LocalNavigator.current
                 val haptic = LocalHapticFeedback.current
                 if (user.bio.isNotBlank()) {
@@ -420,16 +421,32 @@ internal fun ProfileHeaderCard(
                     }
                 }
                 Spacer(Modifier.height(10.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     Text(
                         "${formatCount(user.followingCount)} Following",
                         style = MaterialTheme.typography.labelLarge,
                         fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .then(
+                                if (onOpenFollowing != null) Modifier.minimumInteractiveComponentSize().clickable(onClick = onOpenFollowing)
+                                else Modifier
+                            )
+                            .padding(horizontal = 4.dp, vertical = 4.dp)
+                            .testTag("profile_following_count"),
                     )
                     Text(
                         "${formatCount(user.followersCount)} Followers",
                         style = MaterialTheme.typography.labelLarge,
                         fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .then(
+                                if (onOpenFollowers != null) Modifier.minimumInteractiveComponentSize().clickable(onClick = onOpenFollowers)
+                                else Modifier
+                            )
+                            .padding(horizontal = 4.dp, vertical = 4.dp)
+                            .testTag("profile_followers_count"),
                     )
                 }
             }

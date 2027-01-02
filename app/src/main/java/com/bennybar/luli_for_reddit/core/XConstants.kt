@@ -51,6 +51,13 @@ object XConstants {
         "Followers" to "RE3xM4v1QcKYtlhEEcEuig",
         // Bookmarks & Search
         "Bookmarks" to "-o3LMml9J5Q8INq3-2dxlw",
+        "BookmarkFoldersSlice" to "i78YDd0Tza-dV4SYs58kRg",
+        "BookmarkFolderTimeline" to "IBPR7BliC4dF-i_sAv8c8A",
+        "createBookmarkFolder" to "6Xxqpq8TM_CREYiuof_h5w",
+        "bookmarkTweetToFolder" to "4KHZvvNbHNf07bsgnL9gWA",
+        "RemoveTweetFromBookmarkFolder" to "2Qbj9XZvtUvyJB4gFwWfaA",
+        "DeleteBookmarkFolder" to "2UTTsO-6zs93XqlEUZPsSg",
+        "EditBookmarkFolder" to "a6kPp1cS1Dgbsjhapz1PNw",
         "SearchTimeline" to "sWZ1gDRWJeyq091NSuyu8A",
         // Lists
         "ListLatestTweetsTimeline" to "7yT614JXCjkdG42WhigQ6A",
@@ -116,6 +123,9 @@ object XConstants {
         "CreateBookmark", "DeleteBookmark",
         "DeleteTweet", "DeleteList",
         "CommunityQuery", "CommunitiesFetchOneQuery",
+        "BookmarkFoldersSlice",
+        "createBookmarkFolder", "bookmarkTweetToFolder",
+        "RemoveTweetFromBookmarkFolder", "DeleteBookmarkFolder", "EditBookmarkFolder",
         -> "{}"
         "CreateList", "ListAddMember", "ListRemoveMember",
         "CommunitiesMembershipsSlice", "JoinCommunity", "LeaveCommunity",
@@ -159,7 +169,7 @@ object XConstants {
         "TweetDetail", "TweetResultByRestId" ->
             """{"withArticleRichContentState":true,"withArticlePlainText":false,"withGrokAnalyze":false,"withDisallowedReplyControls":false}"""
         "UserTweets", "UserTweetsAndReplies", "UserMedia", "UserHighlightsTweets", "Likes",
-        "HomeTimeline", "HomeLatestTimeline", "Bookmarks", "SearchTimeline",
+        "HomeTimeline", "HomeLatestTimeline", "Bookmarks", "BookmarkFolderTimeline", "SearchTimeline",
         "Following", "Followers",
         "ListLatestTweetsTimeline", "ListsManagementPageTimeline",
         "CommunityTweetsTimeline", "CommunitiesExploreTimeline", "CommunitiesRankedTimeline",

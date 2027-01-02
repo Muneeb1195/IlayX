@@ -286,6 +286,139 @@ class XClient(
         )
     }
 
+    suspend fun fetchUserFollowList(
+        account: XAccountSession,
+        userId: String,
+        followers: Boolean,
+        cursor: String? = null,
+        count: Int = 40,
+        handle: String? = null,
+    ): Result<String> {
+        val op = if (followers) "Followers" else "Following"
+        val vars = JSONObject()
+            .put("userId", userId)
+            .put("count", count)
+            .put("includePromotedContent", false)
+            .put("withGrokTranslatedBio", false)
+        if (!cursor.isNullOrBlank()) vars.put("cursor", cursor)
+        val suffix = if (followers) "/followers" else "/following"
+        val referer = handle?.trim()?.removePrefix("@")?.takeIf { it.isNotBlank() }?.let {
+            val encoded = java.net.URLEncoder.encode(it, "UTF-8")
+            "${XConstants.BASE_URL}/$encoded$suffix"
+        }
+        return transport.executeGraphqlGet(
+            operationName = op,
+            variables = vars,
+            account = account,
+            refererOverride = referer,
+            useFastClient = true,
+        )
+    }
+
+    suspend fun fetchBookmarkFolders(
+        account: XAccountSession,
+        cursor: String? = null,
+    ): Result<String> {
+        val vars = JSONObject()
+        if (!cursor.isNullOrBlank()) vars.put("cursor", cursor)
+        return transport.executeGraphqlGet(
+            operationName = "BookmarkFoldersSlice",
+            variables = vars,
+            account = account,
+            refererOverride = "${XConstants.BASE_URL}/i/bookmarks",
+            useFastClient = true,
+        )
+    }
+
+    suspend fun fetchBookmarkFolderTimeline(
+        account: XAccountSession,
+        folderId: String,
+        cursor: String? = null,
+        count: Int = 20,
+        forceNetwork: Boolean = false,
+    ): Result<String> {
+        val vars = JSONObject()
+            .put("bookmark_collection_id", folderId)
+            .put("count", count)
+            .put("includePromotedContent", false)
+        if (!cursor.isNullOrBlank()) vars.put("cursor", cursor)
+        return transport.executeGraphqlGet(
+            operationName = "BookmarkFolderTimeline",
+            variables = vars,
+            account = account,
+            refererOverride = "${XConstants.BASE_URL}/i/bookmarks/$folderId",
+            forceNetwork = forceNetwork,
+        )
+    }
+
+    suspend fun createBookmarkFolder(account: XAccountSession, name: String): Result<String> {
+        val vars = JSONObject().put("name", name.trim())
+        return transport.executeGraphqlPost(
+            operationName = "createBookmarkFolder",
+            variables = vars,
+            account = account,
+            refererOverride = "${XConstants.BASE_URL}/i/bookmarks",
+        )
+    }
+
+    suspend fun addTweetToBookmarkFolder(
+        account: XAccountSession,
+        folderId: String,
+        tweetId: String,
+    ): Result<String> {
+        val vars = JSONObject()
+            .put("bookmark_collection_id", folderId)
+            .put("tweet_id", tweetId)
+        return transport.executeGraphqlPost(
+            operationName = "bookmarkTweetToFolder",
+            variables = vars,
+            account = account,
+            refererOverride = "${XConstants.BASE_URL}/i/bookmarks",
+        )
+    }
+
+    suspend fun removeTweetFromBookmarkFolder(
+        account: XAccountSession,
+        folderId: String,
+        tweetId: String,
+    ): Result<String> {
+        val vars = JSONObject()
+            .put("bookmark_collection_id", folderId)
+            .put("tweet_id", tweetId)
+        return transport.executeGraphqlPost(
+            operationName = "RemoveTweetFromBookmarkFolder",
+            variables = vars,
+            account = account,
+            refererOverride = "${XConstants.BASE_URL}/i/bookmarks/$folderId",
+        )
+    }
+
+    suspend fun editBookmarkFolder(
+        account: XAccountSession,
+        folderId: String,
+        name: String,
+    ): Result<String> {
+        val vars = JSONObject()
+            .put("bookmark_collection_id", folderId)
+            .put("name", name.trim())
+        return transport.executeGraphqlPost(
+            operationName = "EditBookmarkFolder",
+            variables = vars,
+            account = account,
+            refererOverride = "${XConstants.BASE_URL}/i/bookmarks/$folderId",
+        )
+    }
+
+    suspend fun deleteBookmarkFolder(account: XAccountSession, folderId: String): Result<String> {
+        val vars = JSONObject().put("bookmark_collection_id", folderId)
+        return transport.executeGraphqlPost(
+            operationName = "DeleteBookmarkFolder",
+            variables = vars,
+            account = account,
+            refererOverride = "${XConstants.BASE_URL}/i/bookmarks/$folderId",
+        )
+    }
+
     // =========================================================================
     // Search, Typeahead & Trends
     // =========================================================================

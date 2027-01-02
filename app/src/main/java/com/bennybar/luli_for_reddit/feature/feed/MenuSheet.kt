@@ -25,6 +25,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -47,6 +48,7 @@ class MenuEntry(
     val leading: (@Composable () -> Unit)? = null,
     val trailing: (@Composable () -> Unit)? = null,
     val titleContent: (@Composable () -> Unit)? = null,
+    val tag: String? = null,
     val onClick: (() -> Unit)? = null,
 )
 
@@ -62,9 +64,10 @@ class MenuGroupScope internal constructor() {
         leading: (@Composable () -> Unit)? = null,
         trailing: (@Composable () -> Unit)? = null,
         titleContent: (@Composable () -> Unit)? = null,
+        tag: String? = null,
         onClick: (() -> Unit)? = null,
     ) {
-        entries += MenuEntry(title, icon, subtitle, selected, danger, leading, trailing, titleContent, onClick)
+        entries += MenuEntry(title, icon, subtitle, selected, danger, leading, trailing, titleContent, tag, onClick)
     }
 }
 
@@ -125,7 +128,8 @@ private fun MenuRow(e: MenuEntry, first: Boolean, last: Boolean) {
                     else -> Modifier.clickable(onClick = click)
                 },
             )
-            .padding(start = 16.dp, top = 10.dp, end = 12.dp, bottom = 10.dp),
+            .padding(start = 16.dp, top = 10.dp, end = 12.dp, bottom = 10.dp)
+            .then(if (e.tag != null) Modifier.testTag(e.tag) else Modifier),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(16.dp),
     ) {

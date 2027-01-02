@@ -28,8 +28,14 @@ sealed interface Route {
         val draftKey: String? = null,
     ) : Route
 
-    /** X User Profile screen (`@handle`). */
+    /** X User Profile screen (`@handle`) and Following / Followers directory. */
     @Serializable data class User(val handle: String) : Route
+    @Serializable data class FollowList(
+        val userId: String,
+        val handle: String,
+        val displayName: String = "",
+        val initialTab: Int = 0,
+    ) : Route
 
     /** Universal X Search (Top / Latest / People / Media) with optional initial query or profile scope. */
     @Serializable data class Search(val query: String = "", val fromHandle: String? = null) : Route

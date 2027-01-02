@@ -473,3 +473,11 @@ data class DmConversation(
     val lastTimestampMs: Long get() = lastActivityMs
     val lastMessagePreview: String get() = lastMessageText
 }
+
+@Immutable
+@Serializable
+data class BookmarkFolder(
+    val id: String,
+    val name: String,
+    val thumbnailUrl: String = "",
+)

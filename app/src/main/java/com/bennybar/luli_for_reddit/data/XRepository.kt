@@ -12,6 +12,7 @@ import com.bennybar.luli_for_reddit.core.net.mapCatchingCancellable
 import com.bennybar.luli_for_reddit.core.net.recoverCatchingCancellable
 import com.bennybar.luli_for_reddit.core.net.runCatchingCancellable
 import com.bennybar.luli_for_reddit.core.storage.XAccountSession
+import com.bennybar.luli_for_reddit.model.BookmarkFolder
 import com.bennybar.luli_for_reddit.model.CommunitiesHubData
 import com.bennybar.luli_for_reddit.model.DmConversation
 import com.bennybar.luli_for_reddit.model.DmMessage
@@ -539,6 +540,95 @@ class XRepository(
         timelineCache.get(key)?.let { return it }
         val elem = diskCache.read(key, maxAgeMillis = BOOKMARKS_DISK_TTL_MS) ?: return null
         return runCatching { AppJson.decodeFromJsonElement(TimelinePage.serializer(), elem) }.getOrNull()
+    }
+
+    suspend fun loadFollowList(
+        userId: String,
+        followers: Boolean,
+        cursor: String? = null,
+        handle: String? = null,
+    ): Result<Pair<List<XUser>, String?>> {
+        val acct = runCatching { requireAccount() }.getOrElse { return Result.failure(it) }
+        return client.fetchUserFollowList(
+            account = acct,
+            userId = userId,
+            followers = followers,
+            cursor = cursor,
+            handle = handle,
+        ).mapCatchingCancellable { raw ->
+            withContext(Dispatchers.Default) { XGraphqlParser.parseUsersTimelinePage(raw) }
+        }.onSuccess { (users, _) ->
+            rememberUserSnapshots(users)
+        }
+    }
+
+    suspend fun loadBookmarkFolders(cursor: String? = null): Result<Pair<List<BookmarkFolder>, String?>> {
+        val acct = runCatching { requireAccount() }.getOrElse { return Result.failure(it) }
+        return client.fetchBookmarkFolders(acct, cursor).mapCatchingCancellable { raw ->
+            withContext(Dispatchers.Default) { XGraphqlParser.parseBookmarkFolders(raw) }
+        }
+    }
+
+    suspend fun loadBookmarkFolderTimeline(
+        folderId: String,
+        cursor: String? = null,
+        forceRefresh: Boolean = false,
+    ): Result<TimelinePage> {
+        val acct = runCatching { requireAccount() }.getOrElse { return Result.failure(it) }
+        val key = "bookmark_folder_${acct.userId}_${folderId}_${cursor.orEmpty()}"
+        if (!forceRefresh && cursor.isNullOrBlank()) {
+            timelineCache.get(key)?.let { return Result.success(it) }
+        }
+        return timelineCoalescer.run(key) {
+            client.fetchBookmarkFolderTimeline(
+                account = acct,
+                folderId = folderId,
+                cursor = cursor,
+                forceNetwork = forceRefresh,
+            ).mapCatchingCancellable { raw ->
+                withContext(Dispatchers.Default) {
+                    sanitizeNextCursor(XGraphqlParser.parseTimelinePage(raw), cursor)
+                }
+            }.onSuccess { page ->
+                rememberTweetSnapshots(page.tweets)
+                if (cursor.isNullOrBlank() && page.tweets.isNotEmpty()) {
+                    timelineCache.put(key, page)
+                }
+            }
+        }
+    }
+
+    suspend fun createBookmarkFolder(name: String): Result<BookmarkFolder?> {
+        val acct = runCatching { requireAccount() }.getOrElse { return Result.failure(it) }
+        return client.createBookmarkFolder(acct, name).mapCatchingCancellable { raw ->
+            withContext(Dispatchers.Default) { XGraphqlParser.parseCreatedBookmarkFolder(raw) }
+        }
+    }
+
+    suspend fun addTweetToBookmarkFolder(folderId: String, tweetId: String): Result<Unit> {
+        val acct = runCatching { requireAccount() }.getOrElse { return Result.failure(it) }
+        return client.addTweetToBookmarkFolder(acct, folderId, tweetId).onSuccess {
+            timelineCache.remove("bookmark_folder_${acct.userId}_${folderId}_")
+        }.map {}
+    }
+
+    suspend fun removeTweetFromBookmarkFolder(folderId: String, tweetId: String): Result<Unit> {
+        val acct = runCatching { requireAccount() }.getOrElse { return Result.failure(it) }
+        return client.removeTweetFromBookmarkFolder(acct, folderId, tweetId).onSuccess {
+            timelineCache.remove("bookmark_folder_${acct.userId}_${folderId}_")
+        }.map {}
+    }
+
+    suspend fun editBookmarkFolder(folderId: String, name: String): Result<Unit> {
+        val acct = runCatching { requireAccount() }.getOrElse { return Result.failure(it) }
+        return client.editBookmarkFolder(acct, folderId, name).map {}
+    }
+
+    suspend fun deleteBookmarkFolder(folderId: String): Result<Unit> {
+        val acct = runCatching { requireAccount() }.getOrElse { return Result.failure(it) }
+        return client.deleteBookmarkFolder(acct, folderId).onSuccess {
+            timelineCache.remove("bookmark_folder_${acct.userId}_${folderId}_")
+        }.map {}
     }
 
     // =========================================================================
@@ -1222,6 +1312,22 @@ class XRepository(
 
     suspend fun bookmarks(cursor: String? = null, forceRefresh: Boolean = false): TimelinePage =
         loadBookmarks(cursor, forceRefresh).getOrThrow()
+
+    suspend fun bookmarkFolders(cursor: String? = null): Pair<List<BookmarkFolder>, String?> =
+        loadBookmarkFolders(cursor).getOrThrow()
+
+    suspend fun bookmarkFolderTimeline(
+        folderId: String,
+        cursor: String? = null,
+        forceRefresh: Boolean = false,
+    ): TimelinePage = loadBookmarkFolderTimeline(folderId, cursor, forceRefresh).getOrThrow()
+
+    suspend fun followList(
+        userId: String,
+        followers: Boolean,
+        cursor: String? = null,
+        handle: String? = null,
+    ): Pair<List<XUser>, String?> = loadFollowList(userId, followers, cursor, handle).getOrThrow()
 
     suspend fun exploreTrends(forceRefresh: Boolean = false): List<TrendItem> =
         loadExploreTrends(forceRefresh).getOrThrow()

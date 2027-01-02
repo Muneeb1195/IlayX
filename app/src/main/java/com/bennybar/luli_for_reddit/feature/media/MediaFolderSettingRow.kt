@@ -15,7 +15,6 @@ import androidx.compose.material3.ListItem
 import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.rememberCoroutineScope
@@ -25,6 +24,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.bennybar.luli_for_reddit.app
 import com.bennybar.luli_for_reddit.ui.Overlays
+import com.bennybar.luli_for_reddit.ui.rememberIlaySheetState
 import kotlinx.coroutines.launch
 
 private enum class FolderChoice { GALLERY, PICK }
@@ -56,7 +56,7 @@ fun MediaFolderSettingRow(modifier: Modifier = Modifier) {
 
 @OptIn(ExperimentalMaterial3Api::class)
 private suspend fun showFolderSheet(folder: MediaFolder?): FolderChoice? = Overlays.show { done ->
-    val state = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val state = rememberIlaySheetState(skipPartiallyExpanded = true)
     val scope = rememberCoroutineScope()
     fun pick(choice: FolderChoice) {
         scope.launch { state.hide() }.invokeOnCompletion { done(choice) }

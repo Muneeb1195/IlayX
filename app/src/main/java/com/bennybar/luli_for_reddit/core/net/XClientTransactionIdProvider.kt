@@ -445,6 +445,11 @@ class XClientTransactionIdProvider(
                 resp.body.string()
             }
 
+            if (isXWebHtml(html)) {
+                Log.d(TAG, "Direct txId skipped: x-web shell detected (no ondemand.s)")
+                return@withContext null
+            }
+
             val verificationKey = VERIFICATION_META_REGEX.find(html)?.groupValues?.getOrNull(1).orEmpty()
             val svgPaths = extractSvgPathsFromHtml(html)
             if (verificationKey.isBlank() || svgPaths.isEmpty()) return@withContext null
@@ -522,6 +527,11 @@ class XClientTransactionIdProvider(
             Regex("""(\d{1,8})\s*:\s*["']ondemand\.s["']""")
         private val ONDEMAND_HASH_REGEX =
             Regex("""["']ondemand\.s["']\s*:\s*["']([a-f0-9]{6,24})["']""", RegexOption.IGNORE_CASE)
+
+        /** Detects X's newer ESM `x-web` shell (no `responsive-web/client-web` Webpack manifest or `ondemand.s`). */
+        internal fun isXWebHtml(html: String): Boolean =
+            (html.contains("abs.twimg.com/x-web/", ignoreCase = true) || html.contains("window.__INITIAL_DATA__")) &&
+                !html.contains("abs.twimg.com/responsive-web/", ignoreCase = true)
 
         /**
          * Extracts the active `ondemand.s.<hash>a.js` URL from X's HTML supporting:

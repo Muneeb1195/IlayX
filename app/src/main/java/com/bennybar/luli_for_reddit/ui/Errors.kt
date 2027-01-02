@@ -33,7 +33,7 @@ import java.util.concurrent.CancellationException
 
 /** Turns raw X / network exceptions into friendly, actionable copy. */
 fun friendlyError(e: Any?): String {
-    if (e is RuntimeException && e !is CancellationException && e !is XApiException) Analytics.nonFatal(e)
+    if (e is RuntimeException && e !is CancellationException) Analytics.nonFatal(e)
     if (e is XApiException) {
         return when (e) {
             is XApiException.AuthOrChallengeError ->

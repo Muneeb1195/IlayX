@@ -39,6 +39,7 @@ data class XDomSnapshot(
     val webpackOperations: List<ParsedWebpackOperation> = emptyList(),
     val featureSwitchDefaults: Map<String, Boolean> = emptyMap(),
     val scriptChunkUrls: List<String> = emptyList(),
+    val isXWeb: Boolean = false,
 )
 
 /** Live GraphQL operation hash + optional features, fieldToggles, boolean variable flags & HTTP method captured from real `x.com` traffic. */
@@ -177,10 +178,11 @@ class XHiddenBrowser(private val appContext: Context) {
                 repeat(12) {
                     if (webView !== view) return@withTimeoutOrNull dom
                     dom = evaluateDomSnapshot(view)
-                    if (dom != null && dom!!.verificationKey.isNotBlank() && dom!!.svgPaths.size >= 4) {
+                    val snap = dom
+                    if (snap != null && snap.verificationKey.isNotBlank() && snap.svgPaths.size >= 4) {
                         // Give React a brief extra moment to fire HomeTimeline/Viewer so shouldInterceptRequest sniffs live hashes
                         if (capturedOps.size == beforeCount) delay(800L)
-                        return@withTimeoutOrNull dom
+                        return@withTimeoutOrNull snap
                     }
                     delay(450L)
                 }
@@ -716,6 +718,7 @@ class XHiddenBrowser(private val appContext: Context) {
             webpackOperations = webpackOps,
             featureSwitchDefaults = featureDefaults,
             scriptChunkUrls = scriptUrls.toList(),
+            isXWeb = obj.optBoolean("isXWeb", false),
         )
     }
 
@@ -908,7 +911,10 @@ class XHiddenBrowser(private val appContext: Context) {
 
         private val DOM_EXTRACT_JS = """
             (function() {
-              var out = { verification: '', svgPaths: [], ondemand: '', webpackOps: [], featureDefaults: {}, scriptUrls: [] };
+              var out = { verification: '', svgPaths: [], ondemand: '', webpackOps: [], featureDefaults: {}, scriptUrls: [], isXWeb: false };
+              try {
+                out.isXWeb = !!window.__INITIAL_DATA__;
+              } catch (e) {}
               try {
                 var meta = document.querySelector('meta[name="twitter-site-verification"]');
                 out.verification = meta ? (meta.getAttribute('content') || '') : '';
@@ -938,6 +944,20 @@ class XHiddenBrowser(private val appContext: Context) {
                   if (src.indexOf('abs.twimg.com/responsive-web/') >= 0 && !urlSet[src]) {
                     urlSet[src] = true;
                     out.scriptUrls.push(src);
+                  }
+                }
+                if (out.isXWeb) {
+                  var imTag = document.querySelector('script[type="importmap"]');
+                  if (imTag && imTag.textContent) {
+                    var im = JSON.parse(imTag.textContent);
+                    var imps = im && im.imports ? Object.values(im.imports) : [];
+                    for (var ii = 0; ii < imps.length && out.scriptUrls.length < 160; ii++) {
+                      var iu = String(imps[ii] || '');
+                      if (iu.indexOf('https://abs.twimg.com/x-web/') === 0 && iu.endsWith('.js') && !urlSet[iu]) {
+                        urlSet[iu] = true;
+                        out.scriptUrls.push(iu);
+                      }
+                    }
                   }
                 }
                 var html = document.documentElement ? document.documentElement.innerHTML : '';

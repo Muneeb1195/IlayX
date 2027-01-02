@@ -28,7 +28,6 @@ import androidx.compose.material.icons.rounded.BookmarkAdd
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Search
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -71,6 +70,7 @@ import com.bennybar.luli_for_reddit.model.XUser
 import com.bennybar.luli_for_reddit.nav.LocalNavigator
 import com.bennybar.luli_for_reddit.nav.LocalScreenTransition
 import com.bennybar.luli_for_reddit.ui.ErrorView
+import com.bennybar.luli_for_reddit.ui.Loading
 import com.bennybar.luli_for_reddit.ui.rememberPersistentLazyListState
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -406,13 +406,14 @@ fun SearchScreen(initialQuery: String = "", fromHandle: String? = null) {
                                 contentType = { "topic_row" },
                             ) { topic ->
                                 ListItem(
-                                    headlineContent = { Text(topic) },
                                     leadingContent = { Icon(Icons.Rounded.Search, null) },
                                     modifier = Modifier.clickable {
                                         input = TextFieldValue(topic, selection = TextRange(topic.length))
                                         executeSearch(topic)
                                     },
-                                )
+                                ) {
+                                    Text(topic)
+                                }
                             }
                         }
                         if (savedSearches.isNotEmpty()) {
@@ -430,7 +431,6 @@ fun SearchScreen(initialQuery: String = "", fromHandle: String? = null) {
                                 contentType = { "saved_search_row" },
                             ) { saved ->
                                 ListItem(
-                                    headlineContent = { Text(saved.query) },
                                     leadingContent = { Icon(Icons.Rounded.History, null) },
                                     trailingContent = {
                                         IconButton(onClick = {
@@ -444,7 +444,9 @@ fun SearchScreen(initialQuery: String = "", fromHandle: String? = null) {
                                         input = TextFieldValue(saved.query, selection = TextRange(saved.query.length))
                                         executeSearch(saved.query)
                                     },
-                                )
+                                ) {
+                                    Text(saved.query)
+                                }
                             }
                         }
                     }
@@ -452,7 +454,7 @@ fun SearchScreen(initialQuery: String = "", fromHandle: String? = null) {
             }
 
             loading && activeTab == SearchTab.PEOPLE -> Box(Modifier.fillMaxSize().padding(pad), contentAlignment = Alignment.Center) {
-                CircularProgressIndicator()
+                Loading()
             }
 
             error != null && activeTab == SearchTab.PEOPLE -> ErrorView(

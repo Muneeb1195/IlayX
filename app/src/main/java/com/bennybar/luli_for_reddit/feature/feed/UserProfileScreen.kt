@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.VolumeOff
@@ -21,12 +22,11 @@ import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.PrimaryScrollableTabRow
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Tab
@@ -55,6 +55,7 @@ import com.bennybar.luli_for_reddit.nav.LocalNavigator
 import com.bennybar.luli_for_reddit.nav.NavCache
 import com.bennybar.luli_for_reddit.nav.Route
 import com.bennybar.luli_for_reddit.ui.ErrorView
+import com.bennybar.luli_for_reddit.ui.rememberIlaySheetState
 import com.bennybar.luli_for_reddit.ui.rememberPersistentLazyListState
 
 internal enum class ProfileTab(val label: String) {
@@ -81,7 +82,12 @@ internal fun visibleProfileTabs(isSelf: Boolean, verifiedType: VerifiedType): Li
             add(ProfileTab.LIKES)
         }
     } else {
-        listOf(ProfileTab.POSTS, ProfileTab.REPLIES, ProfileTab.HIGHLIGHTS, ProfileTab.MEDIA)
+        buildList {
+            add(ProfileTab.POSTS)
+            add(ProfileTab.REPLIES)
+            if (verifiedType != VerifiedType.NONE) add(ProfileTab.HIGHLIGHTS)
+            add(ProfileTab.MEDIA)
+        }
     }
 
 /**
@@ -104,6 +110,7 @@ internal fun buildDmConversationId(a: String, b: String): String {
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun UserProfileScreen(handle: String) {
     val cleanHandle = remember(handle) { handle.trim().removePrefix("@") }
@@ -218,73 +225,18 @@ fun UserProfileScreen(handle: String) {
                             tint = if (isFavorite) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
-                    Box {
-                        IconButton(
-                            onClick = { menuOpen = true },
-                            modifier = Modifier.testTag("profile_more_button"),
-                        ) {
-                            Icon(Icons.Rounded.MoreVert, "Profile options")
-                        }
-                        DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
-                            if (!isSelf && app.session.account != null && !user?.id.isNullOrBlank()) {
-                                DropdownMenuItem(
-                                    text = { Text("Add/remove from Lists") },
-                                    leadingIcon = { Icon(Icons.Rounded.PlaylistAdd, null) },
-                                    onClick = {
-                                        menuOpen = false
-                                        listsSheetOpen = true
-                                    },
-                                    modifier = Modifier.testTag("profile_manage_lists_menu_item"),
-                                )
-                            }
-                            if (!isSelf) {
-                                DropdownMenuItem(
-                                    text = { Text(if (isMuted) "Unmute @$cleanHandle" else "Mute @$cleanHandle") },
-                                    leadingIcon = {
-                                        Icon(
-                                            if (isMuted) Icons.AutoMirrored.Rounded.VolumeUp else Icons.AutoMirrored.Rounded.VolumeOff,
-                                            null,
-                                        )
-                                    },
-                                    onClick = {
-                                        menuOpen = false
-                                        app.actions.setMuteUser(user?.id.orEmpty(), cleanHandle, mute = !isMuted, nav = nav)
-                                    },
-                                    modifier = Modifier.testTag("profile_mute_menu_item"),
-                                )
-                                DropdownMenuItem(
-                                    text = { Text(if (isBlocked) "Unblock @$cleanHandle" else "Block @$cleanHandle") },
-                                    leadingIcon = { Icon(Icons.Rounded.Block, null) },
-                                    onClick = {
-                                        menuOpen = false
-                                        if (isBlocked) {
-                                            app.actions.setBlockUser(user?.id.orEmpty(), cleanHandle, block = false, nav = nav)
-                                        } else {
-                                            showBlockDialog = true
-                                        }
-                                    },
-                                    modifier = Modifier.testTag("profile_block_menu_item"),
-                                )
-                            }
-                            DropdownMenuItem(
-                                text = { Text("Open on x.com") },
-                                leadingIcon = { Icon(Icons.Rounded.Link, null) },
-                                onClick = {
-                                    menuOpen = false
-                                    nav.openXWeb("${XConstants.BASE_URL}/$cleanHandle", "@$cleanHandle")
-                                },
-                                modifier = Modifier.testTag("profile_open_web_menu_item"),
-                            )
-                        }
+                    IconButton(
+                        onClick = { menuOpen = true },
+                        modifier = Modifier.testTag("profile_more_button"),
+                    ) {
+                        Icon(Icons.Rounded.MoreVert, "Profile options")
                     }
                 },
             )
         },
     ) { pad ->
         when {
-            loading -> Box(Modifier.fillMaxSize().padding(pad), contentAlignment = Alignment.Center) {
-                CircularProgressIndicator()
-            }
+            loading -> ProfileSkeleton(Modifier.fillMaxSize().padding(pad))
             error != null && user == null -> ErrorView(error, Modifier.padding(pad), onRetry = { reloadNonce++ })
             user != null && feedController != null -> {
                 val profile = user!!
@@ -304,7 +256,7 @@ fun UserProfileScreen(handle: String) {
                     emptyMessage = "No ${activeTab.label.lowercase()} to show.",
                     viewingHandle = cleanHandle,
                     header = {
-                        Column(Modifier.fillMaxWidth().padding(bottom = 10.dp)) {
+                        Column(Modifier.fillMaxWidth().padding(bottom = 6.dp)) {
                             ProfileHeaderCard(
                                 user = profile,
                                 listState = profileListState,
@@ -324,26 +276,88 @@ fun UserProfileScreen(handle: String) {
                                 } else null,
                                 onOpenWebsite = { nav.openLink(it) },
                                 onOpenAvatar = { url -> nav.openPicture(url, profile.displayName) },
+                                onOpenFollowing = if (profile.id.isNotBlank()) {
+                                    { nav.openFollowList(profile.id, profile.handle, profile.displayName, initialTab = 0) }
+                                } else null,
+                                onOpenFollowers = if (profile.id.isNotBlank()) {
+                                    { nav.openFollowList(profile.id, profile.handle, profile.displayName, initialTab = 1) }
+                                } else null,
                             )
-                            Spacer(Modifier.height(8.dp))
-                            PrimaryScrollableTabRow(
-                                selectedTabIndex = safeTabIdx,
-                                edgePadding = 4.dp,
-                                divider = {},
-                                containerColor = MaterialTheme.colorScheme.surface,
-                            ) {
-                                visibleTabs.forEachIndexed { idx, tab ->
-                                    Tab(
-                                        selected = safeTabIdx == idx,
-                                        onClick = { activeTabName = tab.name },
-                                        text = { Text(tab.label) },
-                                        modifier = Modifier.testTag("profile_tab_${tab.name.lowercase()}"),
-                                    )
-                                }
+                        }
+                    },
+                    stickyHeaderContent = {
+                        PrimaryScrollableTabRow(
+                            selectedTabIndex = safeTabIdx,
+                            edgePadding = 4.dp,
+                            divider = {},
+                            containerColor = MaterialTheme.colorScheme.surface,
+                        ) {
+                            visibleTabs.forEachIndexed { idx, tab ->
+                                Tab(
+                                    selected = safeTabIdx == idx,
+                                    onClick = { activeTabName = tab.name },
+                                    text = { Text(tab.label) },
+                                    modifier = Modifier.testTag("profile_tab_${tab.name.lowercase()}"),
+                                )
                             }
                         }
                     },
                 )
+            }
+        }
+    }
+
+    if (menuOpen) {
+        val menuSheetState = rememberIlaySheetState(skipPartiallyExpanded = true)
+        ModalBottomSheet(
+            onDismissRequest = { menuOpen = false },
+            sheetState = menuSheetState,
+        ) {
+            Column(Modifier.fillMaxWidth().navigationBarsPadding().padding(bottom = 14.dp)) {
+                MenuLabel("@$cleanHandle")
+                MenuGroup {
+                    if (!isSelf && app.session.account != null && !user?.id.isNullOrBlank()) {
+                        item(
+                            title = "Add/remove from Lists",
+                            icon = Icons.Rounded.PlaylistAdd,
+                            tag = "profile_manage_lists_menu_item",
+                        ) {
+                            menuOpen = false
+                            listsSheetOpen = true
+                        }
+                    }
+                    if (!isSelf) {
+                        item(
+                            title = if (isMuted) "Unmute @$cleanHandle" else "Mute @$cleanHandle",
+                            icon = if (isMuted) Icons.AutoMirrored.Rounded.VolumeUp else Icons.AutoMirrored.Rounded.VolumeOff,
+                            tag = "profile_mute_menu_item",
+                        ) {
+                            menuOpen = false
+                            app.actions.setMuteUser(user?.id.orEmpty(), cleanHandle, mute = !isMuted, nav = nav)
+                        }
+                        item(
+                            title = if (isBlocked) "Unblock @$cleanHandle" else "Block @$cleanHandle",
+                            icon = Icons.Rounded.Block,
+                            danger = !isBlocked,
+                            tag = "profile_block_menu_item",
+                        ) {
+                            menuOpen = false
+                            if (isBlocked) {
+                                app.actions.setBlockUser(user?.id.orEmpty(), cleanHandle, block = false, nav = nav)
+                            } else {
+                                showBlockDialog = true
+                            }
+                        }
+                    }
+                    item(
+                        title = "Open on x.com",
+                        icon = Icons.Rounded.Link,
+                        tag = "profile_open_web_menu_item",
+                    ) {
+                        menuOpen = false
+                        nav.openXWeb("${XConstants.BASE_URL}/$cleanHandle", "@$cleanHandle")
+                    }
+                }
             }
         }
     }

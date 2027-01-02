@@ -374,6 +374,10 @@ class FeedModule(private val app: AppContainer) : UserScoped {
         }
     }
 
+    fun bookmarkFolder(folderId: String): FeedController = controllerForce("bookmark_folder:$folderId") { cursor, force ->
+        app.repository.bookmarkFolderTimeline(folderId, cursor = cursor, forceRefresh = force)
+    }
+
     fun listFeed(listId: String): FeedController = controllerForce("list:$listId") { cursor, force ->
         app.repository.listTimeline(listId, cursor = cursor, forceRefresh = force)
     }

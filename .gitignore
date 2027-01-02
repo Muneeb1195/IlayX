@@ -12,6 +12,7 @@
 .cxx
 .kotlin/
 /.claude/
+/.serena/
 # Local release signing secrets (never commit)
 key.properties
 *.jks

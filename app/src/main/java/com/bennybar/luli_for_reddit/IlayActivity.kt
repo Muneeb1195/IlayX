@@ -81,6 +81,7 @@ import com.bennybar.luli_for_reddit.feature.digest.DigestScreen
 import com.bennybar.luli_for_reddit.feature.feed.BookmarksScreen
 import com.bennybar.luli_for_reddit.feature.feed.CommunitiesScreen
 import com.bennybar.luli_for_reddit.feature.feed.CommunityFeedScreen
+import com.bennybar.luli_for_reddit.feature.feed.FollowListScreen
 import com.bennybar.luli_for_reddit.feature.feed.HistoryScreen
 import com.bennybar.luli_for_reddit.feature.feed.MediaBrowserScreen
 import com.bennybar.luli_for_reddit.feature.feed.ListFeedScreen
@@ -358,6 +359,15 @@ private fun AppRoot(
                                 )
                             }
                             screen<Route.User> { UserProfileScreen(it.toRoute<Route.User>().handle) }
+                            screen<Route.FollowList> {
+                                val r = it.toRoute<Route.FollowList>()
+                                FollowListScreen(
+                                    userId = r.userId,
+                                    handle = r.handle,
+                                    displayName = r.displayName,
+                                    initialTab = r.initialTab,
+                                )
+                            }
                             screen<Route.Search> {
                                 val r = it.toRoute<Route.Search>()
                                 val from = remember {

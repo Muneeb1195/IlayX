@@ -30,7 +30,6 @@ import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material3.Button
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
@@ -133,7 +132,7 @@ fun MediaBrowserScreen(feedKey: String = "home") {
 
     Box(Modifier.fillMaxSize().background(Color.Black)) {
         when {
-            loading -> CircularProgressIndicator(Modifier.align(Alignment.Center), color = Color.White)
+            loading -> com.bennybar.luli_for_reddit.ui.Loading(Modifier.align(Alignment.Center), color = Color.White)
             error != null -> Column(
                 modifier = Modifier.align(Alignment.Center).padding(24.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,

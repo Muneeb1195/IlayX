@@ -135,6 +135,13 @@ class AppNavigator(
         if (clean.isNotEmpty()) push(Route.User(clean))
     }
 
+    fun openFollowList(userId: String, handle: String, displayName: String = "", initialTab: Int = 0) {
+        val clean = handle.trim().removePrefix("@")
+        if (userId.isNotBlank() && clean.isNotBlank()) {
+            push(Route.FollowList(userId = userId, handle = clean, displayName = displayName, initialTab = initialTab))
+        }
+    }
+
     fun openSearch(query: String = "", fromHandle: String? = null) =
         push(Route.Search(query = query, fromHandle = fromHandle))
 

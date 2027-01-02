@@ -852,11 +852,17 @@ class XEndpointRegistry(
             "DeleteRetweet",
             "DeleteTweet",
             "DeleteList",
+            "createBookmarkFolder",
+            "bookmarkTweetToFolder",
+            "RemoveTweetFromBookmarkFolder",
+            "DeleteBookmarkFolder",
+            "EditBookmarkFolder",
         )
 
         internal val KNOWN_NO_FEATURES_OPS = KNOWN_NO_FEATURES_MUTATIONS + setOf(
             "CommunityQuery",
             "CommunitiesFetchOneQuery",
+            "BookmarkFoldersSlice",
         )
 
         internal val MUTATION_OPERATIONS = KNOWN_NO_FEATURES_MUTATIONS + setOf(
@@ -899,17 +905,21 @@ class XEndpointRegistry(
         private val DYNAMIC_CHUNK_IMPORT_REGEX =
             Regex("""\.e\((\d{1,8})\)""")
         private val GQL_OP_REGEX =
-            Regex("""["']?queryId["']?\s*:\s*["']([A-Za-z0-9_-]{12,64})["']\s*,\s*["']?operationName["']?\s*:\s*["']([A-Za-z0-9_]+)["']""")
+            Regex("""["'`]?queryId["'`]?\s*:\s*["'`]([A-Za-z0-9_-]{12,64})["'`]\s*,\s*["'`]?operationName["'`]?\s*:\s*["'`]([A-Za-z0-9_]+)["'`]""")
         private val GQL_OP_REVERSED_REGEX =
-            Regex("""["']?operationName["']?\s*:\s*["']([A-Za-z0-9_]+)["']\s*,\s*["']?queryId["']?\s*:\s*["']([A-Za-z0-9_-]{12,64})["']""")
+            Regex("""["'`]?operationName["'`]?\s*:\s*["'`]([A-Za-z0-9_]+)["'`]\s*,\s*["'`]?queryId["'`]?\s*:\s*["'`]([A-Za-z0-9_-]{12,64})["'`]""")
+        private val RELAY_OP_REGEX =
+            Regex("""params\s*:\s*\{[^}]{0,260}?["'`]?id["'`]?\s*:\s*["'`]([A-Za-z0-9_-]{12,64})["'`][^}]{0,260}?["'`]?name["'`]?\s*:\s*["'`]([A-Za-z0-9_]+)["'`]""")
+        private val RELAY_OP_REVERSED_REGEX =
+            Regex("""params\s*:\s*\{[^}]{0,260}?["'`]?name["'`]?\s*:\s*["'`]([A-Za-z0-9_]+)["'`][^}]{0,260}?["'`]?id["'`]?\s*:\s*["'`]([A-Za-z0-9_-]{12,64})["'`]""")
         private val OP_TYPE_REGEX =
-            Regex("""["']?operationType["']?\s*:\s*["'](query|mutation)["']""", RegexOption.IGNORE_CASE)
+            Regex("""["'`]?operation(?:Type|Kind)["'`]?\s*:\s*["'`](query|mutation)["'`]""", RegexOption.IGNORE_CASE)
         private val FEATURE_SWITCHES_REGEX =
-            Regex("""["']?featureSwitches["']?\s*:\s*\[([^\]]*)\]""")
+            Regex("""["'`]?featureSwitches["'`]?\s*:\s*\[([^\]]*)\]""")
         private val FIELD_TOGGLES_REGEX =
-            Regex("""["']?fieldToggles["']?\s*:\s*\[([^\]]*)\]""")
+            Regex("""["'`]?fieldToggles["'`]?\s*:\s*\[([^\]]*)\]""")
         private val QUOTED_STRING_REGEX =
-            Regex("""["']([A-Za-z0-9_.-]+)["']""")
+            Regex("""["'`]([A-Za-z0-9_.-]+)["'`]""")
         private val FEATURE_DEFAULT_ENTRY_REGEX =
             Regex("""["']([a-z][a-z0-9_]{4,96})["']\s*:\s*\{\s*["']value["']\s*:\s*["']?(true|false)["']?\s*\}""")
 
@@ -1102,6 +1112,12 @@ class XEndpointRegistry(
                 captureMatch(match, match.groupValues[1], match.groupValues[2])
             }
             for (match in GQL_OP_REVERSED_REGEX.findAll(js)) {
+                captureMatch(match, match.groupValues[2], match.groupValues[1])
+            }
+            for (match in RELAY_OP_REGEX.findAll(js)) {
+                captureMatch(match, match.groupValues[1], match.groupValues[2])
+            }
+            for (match in RELAY_OP_REVERSED_REGEX.findAll(js)) {
                 captureMatch(match, match.groupValues[2], match.groupValues[1])
             }
             return out

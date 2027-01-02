@@ -34,13 +34,14 @@ import androidx.compose.material.icons.rounded.Save
 import androidx.compose.material.icons.rounded.Videocam
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -48,6 +49,7 @@ import androidx.compose.material3.TextField
 import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
@@ -60,9 +62,12 @@ import androidx.compose.runtime.snapshots.SnapshotStateList
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -71,7 +76,13 @@ import androidx.compose.ui.unit.dp
 import coil3.compose.AsyncImage
 import com.bennybar.luli_for_reddit.app
 import com.bennybar.luli_for_reddit.feature.feed.BloomTopBar
+import com.bennybar.luli_for_reddit.feature.feed.MenuGroup
+import com.bennybar.luli_for_reddit.feature.feed.MenuLabel
 import com.bennybar.luli_for_reddit.nav.LocalNavigator
+import com.bennybar.luli_for_reddit.ui.Loading
+import com.bennybar.luli_for_reddit.ui.rememberIlaySheetState
+import com.bennybar.luli_for_reddit.ui.sendingButtonColors
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
@@ -140,6 +151,28 @@ internal fun mergeComposerAttachments(
 internal fun normalizeComposerReplyHandle(raw: String?): String? =
     raw?.trim()?.removePrefix("@")?.takeIf { it.isNotBlank() }
 
+/** Pure character progress-ring state for the composer limit indicator. */
+internal data class CharRingState(
+    val progress: Float,
+    val remaining: Int,
+    val showNumber: Boolean,
+    val isWarning: Boolean,
+    val isOverLimit: Boolean,
+)
+
+internal fun computeComposerCharRing(length: Int, limit: Int = MAX_TWEET_CHARS): CharRingState {
+    val safeLimit = limit.coerceAtLeast(1)
+    val safeLen = length.coerceAtLeast(0)
+    val rem = safeLimit - safeLen
+    return CharRingState(
+        progress = (safeLen.toFloat() / safeLimit.toFloat()).coerceIn(0f, 1f),
+        remaining = rem,
+        showNumber = rem <= 30,
+        isWarning = rem in 0..30,
+        isOverLimit = rem < 0,
+    )
+}
+
 private enum class ReplyAudience(val label: String, val apiValue: String?) {
     EVERYONE("Everyone can reply", null),
     FOLLOWING("Accounts you follow", "Community"),
@@ -162,6 +195,7 @@ private val UriListSaver = listSaver<SnapshotStateList<Uri>, String>(
  * X Post / Reply / Quote / Community Composer with zero-permission Android Photo Picker,
  * chunked upload via `XMediaUploader`, reply audience selector, and automatic local drafts.
  */
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ComposerScreen(
     replyToTweetId: String? = null,
@@ -196,6 +230,20 @@ fun ComposerScreen(
     var posting by remember { mutableStateOf(false) }
     var uploadStatus by remember { mutableStateOf<String?>(null) }
     val pickedUris = rememberSaveable(effectiveDraftKey, saver = UriListSaver) { mutableStateListOf() }
+    val focusRequester = remember { FocusRequester() }
+    val keyboard = LocalSoftwareKeyboardController.current
+    var hasAutoFocused by rememberSaveable(effectiveDraftKey) { mutableStateOf(false) }
+
+    LaunchedEffect(Unit) {
+        if (!hasAutoFocused) {
+            hasAutoFocused = true
+            delay(120L)
+            runCatching {
+                focusRequester.requestFocus()
+                keyboard?.show()
+            }
+        }
+    }
 
     fun kindFor(uri: Uri): ComposerMediaKind =
         classifyComposerMediaMime(runCatching { ctx.contentResolver.getType(uri) }.getOrNull())
@@ -261,7 +309,8 @@ fun ComposerScreen(
         k == ComposerMediaKind.VIDEO || k == ComposerMediaKind.GIF
     }
     val canAttachMore = !posting && !hasSingleSlotMedia && pickedUris.size < MAX_COMPOSER_IMAGES
-    val remainingChars = MAX_TWEET_CHARS - text.length
+    val charRing = remember(text.length) { computeComposerCharRing(text.length, MAX_TWEET_CHARS) }
+    val remainingChars = charRing.remaining
     val canPost = !posting && (text.isNotBlank() || pickedUris.isNotEmpty())
 
     Scaffold(
@@ -300,6 +349,7 @@ fun ComposerScreen(
                     }
                     Button(
                         enabled = canPost,
+                        colors = sendingButtonColors(posting),
                         onClick = {
                             if (!app.session.isSignedIn) {
                                 nav.showSnackbar("Sign in to publish posts.")
@@ -361,7 +411,7 @@ fun ComposerScreen(
                         modifier = Modifier.padding(end = 8.dp).testTag("composer_post_button"),
                     ) {
                         if (posting) {
-                            CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp, color = cs.onPrimary)
+                            Loading(Modifier.size(18.dp), color = LocalContentColor.current)
                         } else {
                             Text(if (replyToTweetId != null) "Reply" else "Post")
                         }
@@ -390,50 +440,49 @@ fun ComposerScreen(
                         ) {
                             Icon(Icons.Rounded.Image, "Attach photos or video", tint = cs.primary)
                         }
-                        Box {
-                            FilterChip(
-                                selected = false,
-                                onClick = { audienceMenu = true },
-                                leadingIcon = { Icon(Icons.Rounded.Public, null, Modifier.size(16.dp)) },
-                                label = { Text(audience.label, style = MaterialTheme.typography.labelSmall) },
-                                modifier = Modifier
-                                    .heightIn(min = 48.dp)
-                                    .testTag("composer_audience_chip"),
-                            )
-                            DropdownMenu(expanded = audienceMenu, onDismissRequest = { audienceMenu = false }) {
-                                ReplyAudience.entries.forEach { option ->
-                                    DropdownMenuItem(
-                                        text = { Text(option.label) },
-                                        trailingIcon = if (option == audience) {
-                                            { Icon(Icons.Rounded.Check, null, Modifier.size(18.dp)) }
-                                        } else null,
-                                        onClick = {
-                                            audience = option
-                                            audienceMenu = false
-                                        },
-                                    )
-                                }
-                            }
-                        }
+                        FilterChip(
+                            selected = false,
+                            onClick = { audienceMenu = true },
+                            leadingIcon = { Icon(Icons.Rounded.Public, null, Modifier.size(16.dp)) },
+                            label = { Text(audience.label, style = MaterialTheme.typography.labelSmall) },
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("composer_audience_chip"),
+                        )
                     }
                     val counterDesc = if (remainingChars >= 0) {
                         "$remainingChars characters remaining"
                     } else {
                         "${-remainingChars} characters over 280-character standard limit"
                     }
-                    Text(
-                        "$remainingChars",
-                        style = MaterialTheme.typography.labelMedium,
-                        fontWeight = FontWeight.SemiBold,
-                        color = when {
-                            remainingChars < 0 -> cs.error
-                            remainingChars < 30 -> cs.tertiary
-                            else -> cs.onSurfaceVariant
-                        },
+                    val ringColor = when {
+                        charRing.isOverLimit -> cs.error
+                        charRing.isWarning -> cs.tertiary
+                        else -> cs.primary
+                    }
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                         modifier = Modifier
                             .semantics { contentDescription = counterDesc }
                             .testTag("composer_char_counter"),
-                    )
+                    ) {
+                        if (charRing.showNumber) {
+                            Text(
+                                "$remainingChars",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = ringColor,
+                            )
+                        }
+                        CircularProgressIndicator(
+                            progress = { charRing.progress },
+                            modifier = Modifier.size(22.dp),
+                            strokeWidth = 2.5.dp,
+                            color = ringColor,
+                            trackColor = cs.surfaceContainerHighest,
+                        )
+                    }
                 }
             }
         },
@@ -461,7 +510,7 @@ fun ComposerScreen(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
-                            CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
+                            Loading(Modifier.size(20.dp))
                             Text(uploadStatus!!, style = MaterialTheme.typography.bodySmall, color = cs.onPrimaryContainer)
                         }
                     }
@@ -490,6 +539,7 @@ fun ComposerScreen(
                     modifier = Modifier
                         .fillMaxWidth()
                         .heightIn(min = 160.dp)
+                        .focusRequester(focusRequester)
                         .receiveKeyboardMedia { uri -> appendAttachments(listOf(uri)) }
                         .testTag("composer_text_input"),
                 )
@@ -584,6 +634,30 @@ fun ComposerScreen(
                             color = cs.onSurfaceVariant,
                             modifier = Modifier.padding(14.dp),
                         )
+                    }
+                }
+            }
+        }
+    }
+
+    if (audienceMenu) {
+        val audienceSheetState = rememberIlaySheetState(skipPartiallyExpanded = true)
+        ModalBottomSheet(
+            onDismissRequest = { audienceMenu = false },
+            sheetState = audienceSheetState,
+        ) {
+            Column(Modifier.fillMaxWidth().navigationBarsPadding().padding(bottom = 14.dp)) {
+                MenuLabel("Who can reply?")
+                MenuGroup {
+                    ReplyAudience.entries.forEach { option ->
+                        item(
+                            title = option.label,
+                            icon = Icons.Rounded.Public,
+                            selected = option == audience,
+                        ) {
+                            audience = option
+                            audienceMenu = false
+                        }
                     }
                 }
             }

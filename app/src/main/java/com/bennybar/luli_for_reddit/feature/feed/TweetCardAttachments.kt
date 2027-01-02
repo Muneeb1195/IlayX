@@ -44,7 +44,6 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -87,6 +86,7 @@ import com.bennybar.luli_for_reddit.settings.Settings
 import com.bennybar.luli_for_reddit.settings.autoplayAllowed
 import com.bennybar.luli_for_reddit.settings.autoplayMode
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.bennybar.luli_for_reddit.ui.rememberIlaySheetState
 import com.bennybar.luli_for_reddit.ui.theme.LocalActionColors
 import com.bennybar.luli_for_reddit.ui.theme.corner
 import java.util.Locale
@@ -838,7 +838,7 @@ private fun CommunityNoteReaderSheet(
     val cs = MaterialTheme.colorScheme
     val nav = LocalNavigator.current
     val haptic = LocalHapticFeedback.current
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val sheetState = rememberIlaySheetState(skipPartiallyExpanded = true)
     val externalUrl = note.resolvedDestinationUrl
     val uniqueSourceUrls = remember(note.links) {
         note.links.map { it.url }.filter { it.isNotBlank() }.distinct()

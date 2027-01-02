@@ -42,7 +42,6 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TextField
 import androidx.compose.material3.TextFieldDefaults
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -62,14 +61,12 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.bennybar.luli_for_reddit.ui.ConnectedChoice
 import com.bennybar.luli_for_reddit.ui.Overlays
+import com.bennybar.luli_for_reddit.ui.rememberIlaySheetState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.lazy.LazyRow
-
-import androidx.compose.material3.SegmentedButton
-import androidx.compose.material3.SegmentedButtonDefaults
-import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import kotlinx.coroutines.delay
@@ -167,7 +164,7 @@ internal fun SwitchTile(
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun <T> OverlaySheet(done: (T?) -> Unit, content: @Composable ColumnScope.(close: (T?) -> Unit) -> Unit) {
-    val state = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val state = rememberIlaySheetState(skipPartiallyExpanded = true)
     val scope = rememberCoroutineScope()
     var guard by remember { mutableStateOf(true) }
     LaunchedEffect(Unit) {
@@ -204,13 +201,6 @@ internal suspend fun <T> pickOption(options: List<PickOption<T>>, current: T?): 
                 for (o in options) {
                     val selected = o.value == current
                     ListItem(
-                        headlineContent = {
-                            Text(
-                                o.label,
-                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-                                color = if (selected) cs.onSecondaryContainer else Color.Unspecified,
-                            )
-                        },
                         supportingContent = o.subtitle?.let { { Text(it) } },
                         leadingContent = o.icon?.let {
                             {
@@ -234,7 +224,13 @@ internal suspend fun <T> pickOption(options: List<PickOption<T>>, current: T?): 
                         modifier = Modifier
                             .padding(vertical = 2.dp)
                             .selectable(selected = selected, role = Role.RadioButton) { close(o) },
-                    )
+                    ) {
+                        Text(
+                            o.label,
+                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                            color = if (selected) cs.onSecondaryContainer else Color.Unspecified,
+                        )
+                    }
                 }
             }
         }
@@ -362,17 +358,13 @@ internal fun <T> InlineChoice(
         Spacer(Modifier.height(10.dp))
         val segmented = choices.size <= 4 && choices.all { it.label.length <= 10 && it.icon == null }
         if (segmented) {
-            SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
-                choices.forEachIndexed { i, c ->
-                    SegmentedButton(
-                        selected = c.value == selected,
-                        onClick = { onSelect(c.value) },
-                        shape = SegmentedButtonDefaults.itemShape(i, choices.size),
-                        // The chosen one in the light accent, as Theme's Mode and the app's chips (#351).
-                        modifier = Modifier.semantics { contentDescription = "$title: ${c.label}" },
-                    ) { Text(c.label, maxLines = 1) }
-                }
-            }
+            ConnectedChoice(
+                options = choices.map { it.value to it.label },
+                selected = selected,
+                onSelect = onSelect,
+                fill = true,
+                modifier = Modifier.padding(horizontal = 16.dp),
+            )
         } else {
             LazyRow(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),

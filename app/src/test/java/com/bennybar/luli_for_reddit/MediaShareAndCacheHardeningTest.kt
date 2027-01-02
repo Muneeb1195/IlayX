@@ -111,8 +111,12 @@ class MediaShareAndCacheHardeningTest {
         assertTrue(ProfileTab.LIKES in verifiedSelf)
 
         val otherProfile = visibleProfileTabs(isSelf = false, verifiedType = VerifiedType.NONE)
-        assertTrue(ProfileTab.HIGHLIGHTS in otherProfile)
+        assertFalse(ProfileTab.HIGHLIGHTS in otherProfile)
         assertFalse(ProfileTab.LIKES in otherProfile)
+
+        val verifiedOtherProfile = visibleProfileTabs(isSelf = false, verifiedType = VerifiedType.BLUE)
+        assertTrue(ProfileTab.HIGHLIGHTS in verifiedOtherProfile)
+        assertFalse(ProfileTab.LIKES in verifiedOtherProfile)
     }
 
     @Test

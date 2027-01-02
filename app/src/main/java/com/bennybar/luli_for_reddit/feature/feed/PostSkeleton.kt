@@ -202,6 +202,96 @@ fun ThreadDetailSkeleton(modifier: Modifier = Modifier) {
 }
 
 /**
+ * Shimmer skeleton matching a UserProfileScreen header (banner, avatar, bio, stats) + feed cards.
+ */
+@Composable
+fun ProfileSkeleton(modifier: Modifier = Modifier) {
+    val cs = MaterialTheme.colorScheme
+    val shimmer = rememberShimmerProgress()
+    val readProgress: () -> Float = { shimmer.value }
+    val base = cs.surfaceContainerHigh
+    val highlight = cs.surfaceContainerHighest
+
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(horizontal = 12.dp, vertical = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Surface(
+            shape = RoundedCornerShape(26.dp),
+            color = cs.surfaceContainerLow,
+            border = BorderStroke(0.75.dp, cs.outlineVariant.copy(alpha = 0.22f)),
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Column(Modifier.padding(bottom = 16.dp)) {
+                ShimmerBar(null, 130.dp, readProgress, base, highlight, RoundedCornerShape(topStart = 26.dp, topEnd = 26.dp))
+                Column(Modifier.padding(horizontal = 16.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        ShimmerBar(68.dp, 68.dp, readProgress, base, highlight, CircleShape)
+                        Spacer(Modifier.weight(1f))
+                        ShimmerBar(92.dp, 36.dp, readProgress, base, highlight, CircleShape)
+                    }
+                    ShimmerBar(150.dp, 16.dp, readProgress, base, highlight)
+                    ShimmerBar(96.dp, 12.dp, readProgress, base, highlight)
+                    ShimmerBar(null, 13.dp, readProgress, base, highlight)
+                    ShimmerBar(210.dp, 13.dp, readProgress, base, highlight)
+                    Spacer(Modifier.height(4.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                        ShimmerBar(86.dp, 12.dp, readProgress, base, highlight)
+                        ShimmerBar(86.dp, 12.dp, readProgress, base, highlight)
+                    }
+                }
+            }
+        }
+        PostSkeleton(progress = readProgress, showMedia = false)
+        PostSkeleton(progress = readProgress, showMedia = true)
+    }
+}
+
+/**
+ * Compact shimmering row stack for Explore trends or Inbox notifications/DMs.
+ */
+@Composable
+fun ListRowSkeleton(
+    count: Int = 5,
+    modifier: Modifier = Modifier,
+) {
+    val cs = MaterialTheme.colorScheme
+    val shimmer = rememberShimmerProgress()
+    val readProgress: () -> Float = { shimmer.value }
+    val base = cs.surfaceContainerHigh
+    val highlight = cs.surfaceContainerHighest
+
+    Column(
+        modifier = modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(3.dp),
+    ) {
+        repeat(count) { idx ->
+            val top = if (idx == 0) 24.dp else 4.dp
+            val bottom = if (idx == count - 1) 24.dp else 4.dp
+            Surface(
+                shape = RoundedCornerShape(topStart = top, topEnd = top, bottomStart = bottom, bottomEnd = bottom),
+                color = cs.surfaceContainerLow,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Row(
+                    Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    ShimmerBar(32.dp, 32.dp, readProgress, base, highlight, CircleShape)
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        ShimmerBar(if (idx % 2 == 0) 168.dp else 132.dp, 13.dp, readProgress, base, highlight)
+                        ShimmerBar(if (idx % 2 == 0) 104.dp else 148.dp, 10.dp, readProgress, base, highlight)
+                    }
+                }
+            }
+        }
+    }
+}
+
+/**
  * M3 Expressive empty state with tonal icon medallion, hierarchy typography, and optional action.
  */
 @Composable

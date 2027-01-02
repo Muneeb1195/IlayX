@@ -39,6 +39,7 @@ import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -47,7 +48,6 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
@@ -58,6 +58,7 @@ import com.bennybar.luli_for_reddit.feature.feed.MenuLabel
 import com.bennybar.luli_for_reddit.settings.PostDisplay
 import com.bennybar.luli_for_reddit.settings.ThemeMode
 import com.bennybar.luli_for_reddit.ui.Overlays
+import com.bennybar.luli_for_reddit.ui.rememberIlaySheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -286,6 +287,7 @@ fun FrontpageTab(bottomBarSpace: Dp) {
     }
 }
 
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 private fun ExpressiveTimelinePill(
     label: String,
@@ -294,19 +296,20 @@ private fun ExpressiveTimelinePill(
     onClick: () -> Unit,
 ) {
     val cs = MaterialTheme.colorScheme
+    val effectsSpec = MaterialTheme.motionScheme.fastEffectsSpec<androidx.compose.ui.graphics.Color>()
     val bg by animateColorAsState(
         targetValue = if (selected) cs.primaryContainer else cs.surfaceContainerLow,
-        animationSpec = spring(dampingRatio = 0.78f, stiffness = 520f),
+        animationSpec = effectsSpec,
         label = "timelinePillBg_$tag",
     )
     val fg by animateColorAsState(
         targetValue = if (selected) cs.onPrimaryContainer else cs.onSurfaceVariant,
-        animationSpec = spring(dampingRatio = 0.85f, stiffness = 520f),
+        animationSpec = effectsSpec,
         label = "timelinePillFg_$tag",
     )
     val borderColor by animateColorAsState(
         targetValue = if (selected) cs.primary.copy(alpha = 0.25f) else cs.outlineVariant.copy(alpha = 0.35f),
-        animationSpec = spring(dampingRatio = 0.85f, stiffness = 520f),
+        animationSpec = effectsSpec,
         label = "timelinePillBorder_$tag",
     )
     Box(
@@ -341,7 +344,7 @@ private fun ExpressiveTimelinePill(
 private fun showHomeQuickMenu(nav: com.bennybar.luli_for_reddit.nav.AppNavigator, feedKey: String) {
     app.scope.launch {
         Overlays.show<Unit> { done ->
-            val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+            val sheetState = rememberIlaySheetState(skipPartiallyExpanded = true)
             val scope = rememberCoroutineScope()
             val closeAndThen: ((() -> Unit)?) -> Unit = { after ->
                 scope.launch {

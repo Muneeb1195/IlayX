@@ -83,7 +83,6 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Hd
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material3.ripple
 import androidx.compose.ui.platform.testTag
@@ -261,9 +260,8 @@ internal fun HdUpgradeButton(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             when {
-                loading -> CircularProgressIndicator(
-                    modifier = Modifier.size(14.dp),
-                    strokeWidth = 2.dp,
+                loading -> com.bennybar.luli_for_reddit.ui.Loading(
+                    modifier = Modifier.size(16.dp),
                     color = Color.White,
                 )
                 loaded -> Icon(Icons.Rounded.Check, null, Modifier.size(15.dp), tint = fg)

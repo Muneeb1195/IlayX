@@ -43,9 +43,6 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.SegmentedButton
-import androidx.compose.material3.SegmentedButtonDefaults
-import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
@@ -81,6 +78,7 @@ import com.bennybar.luli_for_reddit.settings.PaletteStyle
 import com.bennybar.luli_for_reddit.settings.Settings
 import com.bennybar.luli_for_reddit.settings.ThemeMode
 import com.bennybar.luli_for_reddit.settings.colorChoice
+import com.bennybar.luli_for_reddit.ui.ConnectedChoice
 import com.bennybar.luli_for_reddit.ui.theme.AppTheme
 import com.bennybar.luli_for_reddit.ui.theme.isAppInDarkTheme
 import com.bennybar.luli_for_reddit.ui.theme.safeOpaqueArgbInt
@@ -177,17 +175,13 @@ fun ThemeModeControls() {
     val ctrl = app.settings
     Column(Modifier.padding(horizontal = 16.dp)) {
         Heading("Mode")
-        SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
-            val modes = listOf(ThemeMode.SYSTEM to "System", ThemeMode.LIGHT to "Light", ThemeMode.DARK to "Dark")
-            modes.forEachIndexed { i, (mode, label) ->
-                SegmentedButton(
-                    selected = s.themeMode == mode,
-                    onClick = { ctrl.setThemeMode(mode) },
-                    shape = SegmentedButtonDefaults.itemShape(i, modes.size),
-                    modifier = Modifier.testTag("theme_mode_${mode.name.lowercase(Locale.US)}"),
-                ) { Text(label) }
-            }
-        }
+        ConnectedChoice(
+            options = listOf(ThemeMode.SYSTEM to "System", ThemeMode.LIGHT to "Light", ThemeMode.DARK to "Dark"),
+            selected = s.themeMode,
+            onSelect = ctrl::setThemeMode,
+            fill = true,
+            itemTag = { mode -> "theme_mode_${mode.name.lowercase(Locale.US)}" },
+        )
         SwitchTile("AMOLED black", AMOLED_SUBTITLE, Icons.Rounded.DarkMode, s.amoled, onChange = ctrl::setAmoled)
         SwitchTile("Different colours in dark mode", SEPARATE_DARK_SUBTITLE, Icons.Rounded.Contrast, s.separateDarkColors, onChange = ctrl::setSeparateDarkColors)
     }
@@ -253,15 +247,13 @@ fun ThemeAccentControls(editingDark: MutableState<Boolean?>) {
     Column(Modifier.padding(horizontal = 16.dp)) {
         if (t.separate) {
             // Which mode the accent and palette below are for.
-            SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth().padding(top = 16.dp)) {
-                listOf(false to "Light mode", true to "Dark mode").forEachIndexed { i, (isDark, label) ->
-                    SegmentedButton(
-                        selected = t.editing == isDark,
-                        onClick = { editingDark.value = isDark },
-                        shape = SegmentedButtonDefaults.itemShape(i, 2),
-                    ) { Text(label) }
-                }
-            }
+            ConnectedChoice(
+                options = listOf(false to "Light mode", true to "Dark mode"),
+                selected = t.editing,
+                onSelect = { editingDark.value = it },
+                fill = true,
+                modifier = Modifier.padding(top = 16.dp),
+            )
         }
         Heading(t.accentHeading)
         SwitchTile("Wallpaper colours", WALLPAPER_SUBTITLE, Icons.Rounded.Wallpaper, t.choice.useDynamicColor, onChange = t.setDynamic)

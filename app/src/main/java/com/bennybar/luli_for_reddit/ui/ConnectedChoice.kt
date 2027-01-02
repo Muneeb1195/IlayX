@@ -16,12 +16,15 @@ import androidx.compose.material3.ToggleButton
 import androidx.compose.material3.ToggleButtonShapes
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import com.bennybar.luli_for_reddit.feature.feed.Haptics
+import com.bennybar.luli_for_reddit.feature.feed.rememberView
 
 /** Material 3 Expressive's connected button shapes for item [i] of [count] (round ends, tight inner corners). */
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
@@ -52,16 +55,24 @@ fun <K> ConnectedChoice(
     fill: Boolean = true,
     icon: ((K) -> ImageVector)? = null,
     iconOnly: Boolean = false,
+    itemTag: ((K) -> String)? = null,
 ) {
+    val view = rememberView()
     Row(
         if (fill) modifier.fillMaxWidth() else modifier,
         horizontalArrangement = Arrangement.spacedBy(ConnectedGap),
     ) {
         options.forEachIndexed { i, (key, label) ->
+            val tag = itemTag?.invoke(key)
             ToggleButton(
                 checked = key == selected,
-                onCheckedChange = { onSelect(key) },
-                modifier = (if (fill) Modifier.weight(1f) else Modifier).semantics { role = Role.RadioButton },
+                onCheckedChange = {
+                    if (key != selected) Haptics.selection(view)
+                    onSelect(key)
+                },
+                modifier = (if (fill) Modifier.weight(1f) else Modifier)
+                    .semantics { role = Role.RadioButton }
+                    .then(if (tag != null) Modifier.testTag(tag) else Modifier),
                 shapes = connectedShapes(i, options.size),
                 contentPadding = PaddingValues(horizontal = if (fill) 8.dp else 16.dp),
             ) {

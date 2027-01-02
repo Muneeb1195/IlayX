@@ -1,7 +1,11 @@
 package com.bennybar.luli_for_reddit.ui
 
 import androidx.compose.material3.ColorScheme
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.SheetState
+import androidx.compose.material3.SheetValue
+import androidx.compose.material3.rememberBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
@@ -73,3 +77,21 @@ fun OverlayHost() {
         }
     }
 }
+
+/**
+ * Material 3 1.5.0 modal sheet state helper replacing the deprecated `rememberModalBottomSheetState`.
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun rememberIlaySheetState(
+    skipPartiallyExpanded: Boolean = true,
+    confirmValueChange: (SheetValue) -> Boolean = { true },
+): SheetState = rememberBottomSheetState(
+    initialValue = SheetValue.Hidden,
+    enabledValues = if (skipPartiallyExpanded) {
+        setOf(SheetValue.Hidden, SheetValue.Expanded)
+    } else {
+        setOf(SheetValue.Hidden, SheetValue.PartiallyExpanded, SheetValue.Expanded)
+    },
+    confirmValueChange = confirmValueChange,
+)

@@ -9,33 +9,43 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.CreateNewFolder
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.DeleteSweep
+import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -46,8 +56,12 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.bennybar.luli_for_reddit.app
+import com.bennybar.luli_for_reddit.core.net.runCatchingCancellable
 import com.bennybar.luli_for_reddit.core.relativeTime
+import com.bennybar.luli_for_reddit.model.BookmarkFolder
 import com.bennybar.luli_for_reddit.nav.LocalNavigator
+import com.bennybar.luli_for_reddit.ui.rememberIlaySheetState
+import kotlinx.coroutines.launch
 
 /** Formats a saved library entry's author line without ever producing a stray `@` when handle is blank. */
 internal fun formatSavedEntryAuthor(displayName: String, handle: String): String {
@@ -61,23 +75,104 @@ internal fun formatSavedEntryAuthor(displayName: String, handle: String): String
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun BookmarksScreen() {
+    val nav = LocalNavigator.current
+    val scope = rememberCoroutineScope()
     val activeAccountKey = app.session.handle.lowercase()
-    val controller = remember(activeAccountKey) { app.feed.bookmarks() }
+    var folders by remember(activeAccountKey) { mutableStateOf<List<BookmarkFolder>>(emptyList()) }
+    var selectedFolderId by androidx.compose.runtime.saveable.rememberSaveable(activeAccountKey) { mutableStateOf<String?>(null) }
+    var showCreateFolder by remember { mutableStateOf(false) }
+    var newFolderName by remember { mutableStateOf("") }
+    var renameTarget by remember { mutableStateOf<BookmarkFolder?>(null) }
+    var renameText by remember { mutableStateOf("") }
+    var deleteTarget by remember { mutableStateOf<BookmarkFolder?>(null) }
+    var folderMenuOpen by remember { mutableStateOf(false) }
+
+    LaunchedEffect(activeAccountKey) {
+        if (app.session.account != null) {
+            runCatchingCancellable { app.repository.loadBookmarkFolders() }
+                .getOrNull()
+                ?.getOrNull()
+                ?.first
+                ?.let { loaded ->
+                    folders = loaded
+                    if (selectedFolderId != null && loaded.none { it.id == selectedFolderId }) {
+                        selectedFolderId = null
+                    }
+                }
+        }
+    }
+
+    val selectedFolder = remember(folders, selectedFolderId) {
+        selectedFolderId?.let { id -> folders.firstOrNull { it.id == id } }
+    }
+    val controller = remember(activeAccountKey, selectedFolder?.id) {
+        val fid = selectedFolder?.id
+        if (fid == null) app.feed.bookmarks() else app.feed.bookmarkFolder(fid)
+    }
     val state by controller.state.collectAsStateWithLifecycle()
     val overrides by app.tweetOverrides.state.collectAsStateWithLifecycle()
     val contentFilters by app.contentFilters.state.collectAsStateWithLifecycle()
     val settings by app.settings.state.collectAsStateWithLifecycle()
     var filterQuery by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf("") }
 
-    val listState = com.bennybar.luli_for_reddit.ui.rememberPersistentLazyListState("bookmarks:all", itemCount = state.tweets.size)
+    val listState = com.bennybar.luli_for_reddit.ui.rememberPersistentLazyListState(
+        "bookmarks:${selectedFolder?.id ?: "all"}",
+        itemCount = state.tweets.size,
+    )
     val collapsing = rememberPageHeader(listState)
     Scaffold(
-        topBar = { BloomTopBar("Bookmarks", collapsing = collapsing) },
+        topBar = {
+            BloomTopBar(
+                title = selectedFolder?.name ?: "Bookmarks",
+                collapsing = collapsing,
+                actions = {
+                    if (app.session.account != null) {
+                        IconButton(
+                            onClick = {
+                                newFolderName = ""
+                                showCreateFolder = true
+                            },
+                            modifier = Modifier.testTag("bookmarks_new_folder_button"),
+                        ) {
+                            Icon(Icons.Rounded.CreateNewFolder, "New bookmark folder")
+                        }
+                    }
+                    if (selectedFolder != null) {
+                        IconButton(onClick = { folderMenuOpen = true }) {
+                            Icon(Icons.Rounded.MoreVert, "Folder options")
+                        }
+                    }
+                },
+            )
+        },
         modifier = Modifier.collapsingHeader(collapsing),
     ) { pad ->
         Column(Modifier.fillMaxSize().padding(pad)) {
+            if (folders.isNotEmpty()) {
+                LazyRow(
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.fillMaxWidth().testTag("bookmark_folders_row"),
+                ) {
+                    item(key = "folder_all") {
+                        FilterChip(
+                            selected = selectedFolderId == null,
+                            onClick = { selectedFolderId = null },
+                            label = { Text("All") },
+                        )
+                    }
+                    items(folders, key = { it.id }) { folder ->
+                        FilterChip(
+                            selected = selectedFolderId == folder.id,
+                            onClick = { selectedFolderId = folder.id },
+                            label = { Text(folder.name, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                        )
+                    }
+                }
+            }
             if (state.tweets.isNotEmpty() || filterQuery.isNotBlank()) {
                 OutlinedTextField(
                     value = filterQuery,
@@ -161,10 +256,137 @@ fun BookmarksScreen() {
                 TweetListView(
                     controller = controller,
                     listState = listState,
-                    emptyMessage = "No bookmarked posts yet.",
+                    emptyMessage = if (selectedFolder != null) "No posts in \"${selectedFolder.name}\" yet." else "No bookmarked posts yet.",
                 )
             }
         }
+    }
+
+    if (folderMenuOpen && selectedFolder != null) {
+        val folderSheetState = rememberIlaySheetState(skipPartiallyExpanded = true)
+        ModalBottomSheet(
+            onDismissRequest = { folderMenuOpen = false },
+            sheetState = folderSheetState,
+        ) {
+            Column(Modifier.fillMaxWidth().navigationBarsPadding().padding(bottom = 14.dp)) {
+                MenuLabel(selectedFolder.name)
+                MenuGroup {
+                    item("Rename folder", Icons.Rounded.Edit) {
+                        folderMenuOpen = false
+                        renameTarget = selectedFolder
+                        renameText = selectedFolder.name
+                    }
+                    item("Delete folder", Icons.Rounded.DeleteOutline, danger = true) {
+                        folderMenuOpen = false
+                        deleteTarget = selectedFolder
+                    }
+                }
+            }
+        }
+    }
+
+    if (showCreateFolder) {
+        AlertDialog(
+            onDismissRequest = { showCreateFolder = false },
+            title = { Text("New bookmark folder") },
+            text = {
+                OutlinedTextField(
+                    value = newFolderName,
+                    onValueChange = { if (it.length <= 25) newFolderName = it },
+                    label = { Text("Folder name") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth().testTag("bookmark_folder_name_input"),
+                )
+            },
+            confirmButton = {
+                Button(
+                    enabled = newFolderName.isNotBlank(),
+                    onClick = {
+                        val name = newFolderName.trim()
+                        showCreateFolder = false
+                        scope.launch {
+                            app.repository.createBookmarkFolder(name)
+                                .onSuccess { created ->
+                                    if (created != null) {
+                                        folders = folders + created
+                                    } else {
+                                        app.repository.loadBookmarkFolders().getOrNull()?.first?.let { folders = it }
+                                    }
+                                    nav.showSnackbar("Created \"$name\"")
+                                }
+                                .onFailure { err ->
+                                    nav.showSnackbar(err.message ?: "Couldn't create bookmark folder")
+                                }
+                        }
+                    },
+                ) { Text("Create") }
+            },
+            dismissButton = { TextButton(onClick = { showCreateFolder = false }) { Text("Cancel") } },
+        )
+    }
+
+    renameTarget?.let { target ->
+        AlertDialog(
+            onDismissRequest = { renameTarget = null },
+            title = { Text("Rename folder") },
+            text = {
+                OutlinedTextField(
+                    value = renameText,
+                    onValueChange = { if (it.length <= 25) renameText = it },
+                    label = { Text("Folder name") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            },
+            confirmButton = {
+                Button(
+                    enabled = renameText.isNotBlank(),
+                    onClick = {
+                        val updatedName = renameText.trim()
+                        renameTarget = null
+                        scope.launch {
+                            app.repository.editBookmarkFolder(target.id, updatedName)
+                                .onSuccess {
+                                    folders = folders.map { if (it.id == target.id) it.copy(name = updatedName) else it }
+                                    nav.showSnackbar("Renamed to \"$updatedName\"")
+                                }
+                                .onFailure { err ->
+                                    nav.showSnackbar(err.message ?: "Couldn't rename folder")
+                                }
+                        }
+                    },
+                ) { Text("Save") }
+            },
+            dismissButton = { TextButton(onClick = { renameTarget = null }) { Text("Cancel") } },
+        )
+    }
+
+    deleteTarget?.let { target ->
+        AlertDialog(
+            onDismissRequest = { deleteTarget = null },
+            title = { Text("Delete \"${target.name}\"?") },
+            text = { Text("Posts remain in your All Bookmarks feed.") },
+            confirmButton = {
+                Button(
+                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
+                    onClick = {
+                        deleteTarget = null
+                        scope.launch {
+                            app.repository.deleteBookmarkFolder(target.id)
+                                .onSuccess {
+                                    folders = folders.filterNot { it.id == target.id }
+                                    if (selectedFolderId == target.id) selectedFolderId = null
+                                    nav.showSnackbar("Deleted \"${target.name}\"")
+                                }
+                                .onFailure { err ->
+                                    nav.showSnackbar(err.message ?: "Couldn't delete folder")
+                                }
+                        }
+                    },
+                ) { Text("Delete") }
+            },
+            dismissButton = { TextButton(onClick = { deleteTarget = null }) { Text("Cancel") } },
+        )
     }
 }
 

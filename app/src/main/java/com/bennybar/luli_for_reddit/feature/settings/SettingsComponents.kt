@@ -38,9 +38,6 @@ import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
-import androidx.compose.material3.SegmentedButton
-import androidx.compose.material3.SegmentedButtonDefaults
-import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
@@ -76,6 +73,7 @@ import com.bennybar.luli_for_reddit.feature.feed.Haptics
 import com.bennybar.luli_for_reddit.feature.feed.rememberView
 import com.bennybar.luli_for_reddit.feature.post.validateAiBaseUrl
 import com.bennybar.luli_for_reddit.ui.AppIconPreview
+import com.bennybar.luli_for_reddit.ui.ConnectedChoice
 import com.bennybar.luli_for_reddit.ui.groupRowClip
 import com.bennybar.luli_for_reddit.ui.switchThumb
 import kotlinx.coroutines.launch
@@ -324,7 +322,6 @@ internal fun SettingsGroup(title: String, content: @Composable () -> Unit) {
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun SegmentedSetting(
     title: String,
@@ -332,23 +329,15 @@ internal fun SegmentedSetting(
     selectedIndex: Int,
     onSelect: (Int) -> Unit,
 ) {
-    val view = rememberView()
     Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)) {
         Text(title, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
         Spacer(Modifier.height(8.dp))
-        SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
-            options.forEachIndexed { idx, label ->
-                SegmentedButton(
-                    selected = idx == selectedIndex,
-                    onClick = {
-                        Haptics.selection(view)
-                        onSelect(idx)
-                    },
-                    shape = SegmentedButtonDefaults.itemShape(index = idx, count = options.size),
-                    label = { Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                )
-            }
-        }
+        ConnectedChoice(
+            options = options.mapIndexed { idx, label -> idx to label },
+            selected = selectedIndex,
+            onSelect = onSelect,
+            fill = true,
+        )
     }
 }
 
@@ -394,7 +383,6 @@ internal fun PickerDialogRow(
     var open by remember { mutableStateOf(false) }
     val showAsPill = valueLabel.length <= 22
     ListItem(
-        headlineContent = { Text(title, fontWeight = FontWeight.Medium) },
         supportingContent = if (!showAsPill) {
             { Text(valueLabel, color = cs.onSurfaceVariant) }
         } else {
@@ -423,7 +411,9 @@ internal fun PickerDialogRow(
             Haptics.selection(view)
             open = true
         },
-    )
+    ) {
+        Text(title, fontWeight = FontWeight.Medium)
+    }
     if (open) {
         AlertDialog(
             onDismissRequest = { open = false },
@@ -483,7 +473,6 @@ internal fun AppIconPickerRow(
     var open by remember { mutableStateOf(false) }
 
     ListItem(
-        headlineContent = { Text("App icon", fontWeight = FontWeight.Medium) },
         supportingContent = { Text("${selected.label} launcher icon", color = cs.onSurfaceVariant) },
         leadingContent = { AppIconPreview(selected, 38.dp) },
         trailingContent = {
@@ -508,7 +497,9 @@ internal fun AppIconPickerRow(
                 open = true
             }
             .testTag("settings_app_icon_row"),
-    )
+    ) {
+        Text("App icon", fontWeight = FontWeight.Medium)
+    }
 
     if (open) {
         AlertDialog(
@@ -602,7 +593,6 @@ internal fun SettingsActionRow(
     val cs = MaterialTheme.colorScheme
     val view = rememberView()
     ListItem(
-        headlineContent = { Text(title, fontWeight = FontWeight.Medium) },
         supportingContent = { Text(subtitle, color = cs.onSurfaceVariant) },
         leadingContent = {
             Box(
@@ -622,7 +612,9 @@ internal fun SettingsActionRow(
                 onClick()
             }
             .testTag(tag),
-    )
+    ) {
+        Text(title, fontWeight = FontWeight.Medium)
+    }
 }
 
 @Composable
@@ -636,7 +628,6 @@ internal fun SettingsSwitchRow(
     val cs = MaterialTheme.colorScheme
     val view = rememberView()
     ListItem(
-        headlineContent = { Text(title, fontWeight = FontWeight.Medium) },
         supportingContent = { Text(subtitle, color = cs.onSurfaceVariant) },
         trailingContent = {
             Switch(
@@ -656,7 +647,9 @@ internal fun SettingsSwitchRow(
                     onCheckedChange(it)
                 },
             ),
-    )
+    ) {
+        Text(title, fontWeight = FontWeight.Medium)
+    }
 }
 
 @Composable

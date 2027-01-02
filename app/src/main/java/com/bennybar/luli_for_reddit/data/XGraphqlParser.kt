@@ -5,6 +5,7 @@ import com.bennybar.luli_for_reddit.core.XConstants
 import com.bennybar.luli_for_reddit.core.net.AdaptiveImageQualitySelector
 import com.bennybar.luli_for_reddit.model.ArticleBlock
 import com.bennybar.luli_for_reddit.model.ArticleLinkRange
+import com.bennybar.luli_for_reddit.model.BookmarkFolder
 import com.bennybar.luli_for_reddit.model.CommunitiesHubData
 import com.bennybar.luli_for_reddit.model.CommunityNote
 import com.bennybar.luli_for_reddit.model.DmConversation
@@ -654,24 +655,48 @@ object XGraphqlParser {
         return parseUserObject(userRes)
     }
 
-    fun parseUsersTimeline(rawJson: String): List<XUser> {
-        val root = runCatching { JSONObject(rawJson) }.getOrNull() ?: return emptyList()
-        val instructions = findInstructionsArray(root) ?: return emptyList()
+    fun parseUsersTimeline(rawJson: String): List<XUser> = parseUsersTimelinePage(rawJson).first
+
+    /** Parses a user list GraphQL response (`Following`, `Followers`, `SearchTimeline` People) with pagination cursor. */
+    fun parseUsersTimelinePage(rawJson: String): Pair<List<XUser>, String?> {
+        val root = runCatching { JSONObject(rawJson) }.getOrNull() ?: return emptyList<XUser>() to null
+        val instructions = findInstructionsArray(root) ?: return emptyList<XUser>() to null
         val users = mutableListOf<XUser>()
         val seen = HashSet<String>()
+        var bottomCursor: String? = null
         for (i in 0 until instructions.length()) {
             val entries = instructions.optJSONObject(i)?.optJSONArray("entries") ?: continue
             for (j in 0 until entries.length()) {
-                val content = entries.optJSONObject(j)?.optJSONObject("content") ?: continue
-                val userRes = content
-                    .optJSONObject("itemContent")
-                    ?.optJSONObject("user_results")
-                    ?.optJSONObject("result")
-                if (userRes != null) {
-                    parseUserObject(userRes)?.let { u ->
-                        if (seen.add(u.handle.lowercase())) users.add(u)
+                val entry = entries.optJSONObject(j) ?: continue
+                val entryId = entry.optString("entryId")
+                val content = entry.optJSONObject("content") ?: continue
+                val entryType = content.optString("entryType").ifBlank { content.optString("__typename") }
+                if (entryType.contains("Cursor", ignoreCase = true) || entryId.startsWith("cursor-")) {
+                    val cType = content.optString("cursorType")
+                    val cVal = content.optString("value")
+                    if (cVal.isNotBlank() && (cType.equals("Bottom", ignoreCase = true) || entryId.startsWith("cursor-bottom"))) {
+                        bottomCursor = cVal
                     }
                     continue
+                }
+                val itemContent = content.optJSONObject("itemContent")
+                if (itemContent != null) {
+                    val itemType = itemContent.optString("itemType").ifBlank { itemContent.optString("__typename") }
+                    if (itemType.contains("Cursor", ignoreCase = true)) {
+                        val cType = itemContent.optString("cursorType")
+                        val cVal = itemContent.optString("value")
+                        if (cVal.isNotBlank() && cType.equals("Bottom", ignoreCase = true)) {
+                            bottomCursor = cVal
+                        }
+                        continue
+                    }
+                    val userRes = itemContent.optJSONObject("user_results")?.optJSONObject("result")
+                    if (userRes != null) {
+                        parseUserObject(userRes)?.let { u ->
+                            if (seen.add(u.handle.lowercase())) users.add(u)
+                        }
+                        continue
+                    }
                 }
                 val items = content.optJSONArray("items") ?: continue
                 for (k in 0 until items.length()) {
@@ -687,7 +712,48 @@ object XGraphqlParser {
                 }
             }
         }
-        return users
+        return users to bottomCursor
+    }
+
+    /** Parses `BookmarkFoldersSlice` into folders and optional `next_cursor`. */
+    fun parseBookmarkFolders(rawJson: String): Pair<List<BookmarkFolder>, String?> {
+        val root = runCatching { JSONObject(rawJson) }.getOrNull() ?: return emptyList<BookmarkFolder>() to null
+        val viewerResult = root.optJSONObject("data")
+            ?.optJSONObject("viewer")
+            ?.optJSONObject("user_results")
+            ?.optJSONObject("result")
+            ?: return emptyList<BookmarkFolder>() to null
+        val unwrapped = viewerResult.optJSONObject("user") ?: viewerResult
+        val slice = unwrapped.optJSONObject("bookmark_collections_slice") ?: return emptyList<BookmarkFolder>() to null
+        val items = slice.optJSONArray("items") ?: return emptyList<BookmarkFolder>() to null
+        val folders = ArrayList<BookmarkFolder>(items.length())
+        for (i in 0 until items.length()) {
+            val item = items.optJSONObject(i) ?: continue
+            val id = item.optString("id").ifBlank { item.optString("id_str") }
+            val name = item.optString("name").trim()
+            if (id.isBlank() || name.isBlank()) continue
+            val thumb = item.optJSONObject("media")
+                ?.optJSONObject("media_info")
+                ?.optString("original_img_url")
+                .orEmpty()
+            folders.add(BookmarkFolder(id = id, name = name, thumbnailUrl = thumb))
+        }
+        val nextCursor = slice.optJSONObject("slice_info")?.optString("next_cursor")?.takeIf { it.isNotBlank() }
+        return folders to nextCursor
+    }
+
+    /** Parses `createBookmarkFolder` mutation response. */
+    fun parseCreatedBookmarkFolder(rawJson: String): BookmarkFolder? {
+        val root = runCatching { JSONObject(rawJson) }.getOrNull() ?: return null
+        val created = root.optJSONObject("data")?.optJSONObject("bookmark_collection_create") ?: return null
+        val id = created.optString("id").ifBlank { created.optString("id_str") }
+        val name = created.optString("name").trim()
+        if (id.isBlank() || name.isBlank()) return null
+        val thumb = created.optJSONObject("media")
+            ?.optJSONObject("media_info")
+            ?.optString("original_img_url")
+            .orEmpty()
+        return BookmarkFolder(id = id, name = name, thumbnailUrl = thumb)
     }
 
     fun parseInitialStateViewerUser(html: String, preferredUserId: String? = null): XUser? {

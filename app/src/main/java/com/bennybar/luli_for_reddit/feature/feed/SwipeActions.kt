@@ -158,7 +158,7 @@ internal suspend fun PointerInputScope.detectSwipeDrags(
             // Taken by something inside the row, as horizontalDrag would stop.
             next.isConsumed -> { onDragCancel(); return@awaitEachGesture }
         }
-        val dx = next!!.positionChange().x
+        val dx = next.positionChange().x
         if (dx != 0f) onDrag(next, dx)
         next.consume()
     }

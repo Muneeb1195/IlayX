@@ -24,11 +24,11 @@ import androidx.compose.material.icons.rounded.OpenInBrowser
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material.icons.rounded.Upload
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.ListItemDefaults
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
@@ -62,6 +62,7 @@ import com.bennybar.luli_for_reddit.feature.about.UpdateUiState
 import com.bennybar.luli_for_reddit.feature.about.showWhatsNewSheet
 import com.bennybar.luli_for_reddit.feature.media.clearVideoCache
 import com.bennybar.luli_for_reddit.nav.AppNavigator
+import com.bennybar.luli_for_reddit.ui.Loading
 import com.bennybar.luli_for_reddit.settings.Settings
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -165,7 +166,7 @@ internal fun LazyListScope.dataAndHealthSettingsSection(
                         modifier = Modifier.weight(1f).testTag("refresh_x_endpoints_button"),
                     ) {
                         if (refreshingEndpoints) {
-                            CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
+                            Loading(Modifier.size(18.dp), color = LocalContentColor.current)
                         } else {
                             Icon(Icons.Rounded.Refresh, null, Modifier.size(18.dp))
                             Spacer(Modifier.width(6.dp))
@@ -403,11 +404,12 @@ internal fun LazyListScope.privacyAndAboutSettingsSection(
                 tag = "settings_github_repo",
             ) { nav.openInBrowser(Uri.parse(GitHubReleaseChecker.REPO_URL)) }
             ListItem(
-                headlineContent = { Text("Ilay for X") },
                 supportingContent = { Text("Version ${XConstants.APP_VERSION} · 100% Direct First-Party X Engine · Zero Telemetry") },
                 leadingContent = { Icon(Icons.Rounded.Info, null, tint = MaterialTheme.colorScheme.primary) },
                 colors = ListItemDefaults.colors(containerColor = Color.Transparent),
-            )
+            ) {
+                Text("Ilay for X")
+            }
         }
     }
 }
