@@ -169,7 +169,7 @@ internal fun ConnectedReplyRow(
                             XAvatar(
                                 user = tweet.author,
                                 size = 32.dp,
-                                onClick = { nav.openUser(tweet.author.handle) },
+                                onClick = { nav.openUser(tweet.author) },
                             )
                             if (!node.isLastInBranch || node.hiddenChildCount > 0) {
                                 Spacer(Modifier.height(4.dp))

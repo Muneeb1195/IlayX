@@ -6,6 +6,7 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
@@ -21,6 +22,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -28,7 +30,9 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.bennybar.luli_for_reddit.app
 import com.bennybar.luli_for_reddit.model.Tweet
@@ -84,10 +88,17 @@ fun showTuneSheet(tweet: Tweet) {
                                     app.forYou.explicit.setAuthor(handle, 0)
                                     nav.showSnackbar("Reset @${tweet.author.handle}")
                                 },
-                                modifier = Modifier.weight(1f),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .defaultMinSize(minHeight = 48.dp)
+                                    .testTag("tune_author_more"),
                             ) {
                                 Icon(Icons.Rounded.ThumbUp, null)
-                                Text(" More from @${tweet.author.handle}", maxLines = 1)
+                                Text(
+                                    " More from @${tweet.author.handle}",
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
                             }
                         } else {
                             OutlinedButton(
@@ -96,10 +107,13 @@ fun showTuneSheet(tweet: Tweet) {
                                     app.forYou.explicit.setAuthor(handle, 1)
                                     nav.showSnackbar("More from @${tweet.author.handle} in Ilay Mix")
                                 },
-                                modifier = Modifier.weight(1f),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .defaultMinSize(minHeight = 48.dp)
+                                    .testTag("tune_author_more"),
                             ) {
                                 Icon(Icons.Rounded.ThumbUp, null)
-                                Text(" More", maxLines = 1)
+                                Text(" More", maxLines = 1, overflow = TextOverflow.Ellipsis)
                             }
                         }
 
@@ -110,10 +124,13 @@ fun showTuneSheet(tweet: Tweet) {
                                     app.forYou.explicit.setAuthor(handle, 0)
                                     nav.showSnackbar("Reset @${tweet.author.handle}")
                                 },
-                                modifier = Modifier.weight(1f),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .defaultMinSize(minHeight = 48.dp)
+                                    .testTag("tune_author_less"),
                             ) {
                                 Icon(Icons.Rounded.ThumbDown, null)
-                                Text(" Less", maxLines = 1)
+                                Text(" Less", maxLines = 1, overflow = TextOverflow.Ellipsis)
                             }
                         } else {
                             OutlinedButton(
@@ -122,10 +139,13 @@ fun showTuneSheet(tweet: Tweet) {
                                     app.forYou.explicit.setAuthor(handle, -1)
                                     nav.showSnackbar("Less from @${tweet.author.handle} in Ilay Mix")
                                 },
-                                modifier = Modifier.weight(1f),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .defaultMinSize(minHeight = 48.dp)
+                                    .testTag("tune_author_less"),
                             ) {
                                 Icon(Icons.Rounded.ThumbDown, null)
-                                Text(" Less", maxLines = 1)
+                                Text(" Less", maxLines = 1, overflow = TextOverflow.Ellipsis)
                             }
                         }
                     }
@@ -159,6 +179,9 @@ fun showTuneSheet(tweet: Tweet) {
                                             },
                                         )
                                     },
+                                    modifier = Modifier
+                                        .minimumInteractiveComponentSize()
+                                        .testTag("tune_keyword_$kw"),
                                 )
                             }
                         }

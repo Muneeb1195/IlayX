@@ -162,6 +162,12 @@ private fun rememberDepthRailColors(): List<Color> {
  * - Floating quick-jump toolbar (Prev ↑ / Next ↓ / Top)
  * - AI Summarize / Ask actions + inline quick-reply bar + on-device For You dwell/bounce learning
  */
+internal fun isThreadSnapshotFresh(
+    fetchedAtMs: Long,
+    nowMs: Long = System.currentTimeMillis(),
+    ttlMs: Long = 90_000L,
+): Boolean = fetchedAtMs > 0L && (nowMs - fetchedAtMs) in 0L until ttlMs
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ThreadDetailScreen(tweetId: String, authorHandle: String = "") {
@@ -300,7 +306,7 @@ fun ThreadDetailScreen(tweetId: String, authorHandle: String = "") {
             thread = snap.conversation
             if (snap.quotes.isNotEmpty()) quotes = snap.quotes
             loading = false
-            if (System.currentTimeMillis() - snap.fetchedAtMs < 90_000L && snap.conversation.replyBranches.isNotEmpty()) {
+            if (isThreadSnapshotFresh(snap.fetchedAtMs)) {
                 return@LaunchedEffect
             }
         } else {

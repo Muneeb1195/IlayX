@@ -16,7 +16,6 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 
@@ -38,6 +37,7 @@ class HistoryStore(
     private val saveScope: CoroutineScope? = null,
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO.limitedParallelism(1),
     private val debounceMs: Long = 3_000L,
+    private val readCap: Int = READ_CAP,
 ) : UserScoped {
     private data class Snapshot(
         val targetKey: String,
@@ -81,8 +81,10 @@ class HistoryStore(
         val list = (prefs.getStringList(nextKey) ?: emptyList()).mapNotNull { s ->
             runCatching {
                 val j = AppJson.parseToJsonElement(s)
+                val id = j["id"].str()?.trim().orEmpty()
+                if (id.isEmpty()) return@mapNotNull null
                 HistoryEntry(
-                    id = j["id"].str() ?: "",
+                    id = id,
                     authorHandle = j["handle"].str() ?: "",
                     authorName = j["name"].str() ?: "",
                     textSnippet = j["text"].str() ?: "",
@@ -92,16 +94,25 @@ class HistoryStore(
                     avatarUrl = j["avatar"].str(),
                 )
             }.getOrNull()
-        }
+        }.take(CAP)
         val nextRead = LinkedHashMap<String, Long>()
         val stored = prefs.getString(nextReadKey)
         if (stored != null) {
             for (pair in stored.split(',').asReversed()) {
                 val i = pair.indexOf(':')
-                if (i > 0) nextRead[pair.substring(0, i)] = pair.substring(i + 1).toLongOrNull() ?: 0
+                if (i <= 0) continue
+                val id = pair.substring(0, i).trim()
+                if (id.isEmpty()) continue
+                nextRead.remove(id)
+                nextRead[id] = pair.substring(i + 1).toLongOrNull() ?: 0
+                if (nextRead.size > readCap) nextRead.remove(nextRead.keys.first())
             }
         } else {
-            for (e in list.asReversed()) nextRead[e.id] = e.viewedAt / 1000
+            for (e in list.asReversed()) {
+                nextRead.remove(e.id)
+                nextRead[e.id] = e.viewedAt / 1000
+                if (nextRead.size > readCap) nextRead.remove(nextRead.keys.first())
+            }
         }
         val idSet = synchronized(lock) {
             key = nextKey
@@ -119,9 +130,11 @@ class HistoryStore(
     fun record(t: Tweet) = markViewed(t)
 
     fun markViewed(t: Tweet) {
+        val cleanId = t.id.trim()
+        if (cleanId.isEmpty()) return
         val snippet = t.article?.title?.takeIf { it.isNotBlank() } ?: t.text.take(180)
         val entry = HistoryEntry(
-            id = t.id,
+            id = cleanId,
             authorHandle = t.author.handle,
             authorName = t.author.displayName,
             textSnippet = snippet,
@@ -130,18 +143,16 @@ class HistoryStore(
             sensitive = t.isSensitive,
             avatarUrl = t.author.avatarUrl.takeIf { it.isNotBlank() },
         )
-        val (list, idSet) = synchronized(lock) {
-            read.remove(t.id)
-            read[t.id] = entry.viewedAt / 1000
-            if (read.size > READ_CAP) read.remove(read.keys.first())
-            val nextList = (listOf(entry) + _state.value.filter { it.id != t.id }).take(CAP)
+        val idSet = synchronized(lock) {
+            read.remove(cleanId)
+            read[cleanId] = entry.viewedAt / 1000
+            if (read.size > readCap) read.remove(read.keys.first())
+            val nextList = (listOf(entry) + _state.value.filter { it.id != cleanId }).take(CAP)
             _state.value = nextList
             dirty = true
-            nextList to buildIdSetLocked(nextList)
+            buildIdSetLocked(nextList)
         }
         _ids.value = idSet
-        @Suppress("UNUSED_EXPRESSION")
-        list
         scheduleDebouncedSave()
     }
 

@@ -1,5 +1,6 @@
 package com.bennybar.luli_for_reddit.feature.feed
 
+import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
@@ -15,22 +16,35 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Article
+import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.ExpandLess
+import androidx.compose.material.icons.rounded.ExpandMore
+import androidx.compose.material.icons.rounded.Groups
 import androidx.compose.material.icons.rounded.Link
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -645,38 +659,121 @@ fun QuotedTweetCard(quoted: QuotedTweet, onClick: () -> Unit) {
     }
 }
 
-@OptIn(ExperimentalFoundationApi::class)
+internal fun isLongCommunityNote(summary: String): Boolean =
+    summary.length > 220 || summary.count { it == '\n' } >= 4
+
+@OptIn(ExperimentalFoundationApi::class, ExperimentalMaterial3Api::class)
 @Composable
 internal fun CommunityNoteCard(note: CommunityNote, onOpenUrl: (String) -> Unit) {
     val cs = MaterialTheme.colorScheme
     val nav = LocalNavigator.current
     val actions = LocalActionColors.current
     val haptic = LocalHapticFeedback.current
+    var expanded by remember(note.id, note.summary) { mutableStateOf(false) }
+    var hasOverflow by remember(note.id, note.summary) { mutableStateOf(false) }
+    var readerOpen by remember(note.id, note.summary) { mutableStateOf(false) }
+    val canExpand = hasOverflow || isLongCommunityNote(note.summary)
+    val externalUrl = note.resolvedDestinationUrl
+
     Surface(
         shape = RoundedCornerShape(14.dp),
         color = actions.noteBg,
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("community_note_card"),
     ) {
-        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Text(
-                note.title.ifBlank { "Readers added context" },
-                style = MaterialTheme.typography.labelMedium,
-                fontWeight = FontWeight.Bold,
-                color = actions.noteFg,
-            )
+        Column(
+            Modifier
+                .animateContentSize()
+                .padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Icon(
+                    Icons.Rounded.Groups,
+                    contentDescription = null,
+                    modifier = Modifier.size(16.dp),
+                    tint = actions.noteFg,
+                )
+                Text(
+                    note.title.ifBlank { "Readers added context" },
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = actions.noteFg,
+                    modifier = Modifier.weight(1f),
+                )
+                IconButton(
+                    onClick = { readerOpen = true },
+                    modifier = Modifier.testTag("community_note_open_reader_icon"),
+                ) {
+                    Icon(
+                        Icons.AutoMirrored.Rounded.OpenInNew,
+                        contentDescription = "Read full community note",
+                        modifier = Modifier.size(18.dp),
+                        tint = cs.primary,
+                    )
+                }
+            }
             TweetRichText(
                 text = note.summary,
                 style = MaterialTheme.typography.bodySmall,
                 color = actions.noteFg,
                 linkColor = cs.primary,
                 underlineLinks = true,
+                maxLines = if (expanded) Int.MAX_VALUE else 4,
+                overflow = TextOverflow.Ellipsis,
+                explicitLinks = note.links,
                 onMentionClick = { nav.openUser(it) },
                 onHashtagClick = { nav.openSearch(it) },
                 onUrlClick = onOpenUrl,
                 onUrlLongClick = { nav.showLinkActionsSheet(it) },
+                onTextLayout = { result ->
+                    if (!expanded) {
+                        hasOverflow = result.hasVisualOverflow
+                    }
+                },
             )
-            if (!note.destinationUrl.isNullOrBlank()) {
-                val dest = note.destinationUrl
+            if (expanded && note.footerText.isNotBlank()) {
+                Text(
+                    note.footerText,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = actions.noteFg.copy(alpha = 0.78f),
+                )
+            }
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                if (canExpand) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(2.dp),
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable { expanded = !expanded }
+                            .padding(horizontal = 4.dp, vertical = 4.dp)
+                            .testTag("community_note_toggle_expand"),
+                    ) {
+                        Icon(
+                            if (expanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp),
+                            tint = cs.primary,
+                        )
+                        Text(
+                            if (expanded) "Show less" else "Show more",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = cs.primary,
+                        )
+                    }
+                }
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(4.dp),
@@ -684,21 +781,154 @@ internal fun CommunityNoteCard(note: CommunityNote, onOpenUrl: (String) -> Unit)
                         .minimumInteractiveComponentSize()
                         .clip(RoundedCornerShape(8.dp))
                         .combinedClickable(
-                            onClick = { onOpenUrl(dest) },
+                            onClick = { readerOpen = true },
                             onLongClick = {
-                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                nav.showLinkActionsSheet(dest)
+                                if (externalUrl.isNotBlank()) {
+                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                    nav.showLinkActionsSheet(externalUrl)
+                                }
                             },
                         )
-                        .padding(vertical = 4.dp),
+                        .padding(horizontal = 4.dp, vertical = 4.dp)
+                        .testTag("community_note_open_reader"),
                 ) {
                     Icon(Icons.Rounded.Link, null, Modifier.size(14.dp), tint = cs.primary)
                     Text(
-                        "View note details",
+                        if (canExpand) "Read full note" else "Note details",
                         style = MaterialTheme.typography.labelMedium,
                         fontWeight = FontWeight.SemiBold,
                         color = cs.primary,
                     )
+                }
+            }
+        }
+    }
+
+    if (readerOpen) {
+        CommunityNoteReaderSheet(
+            note = note,
+            onDismiss = { readerOpen = false },
+            onOpenUrl = { url ->
+                readerOpen = false
+                onOpenUrl(url)
+            },
+        )
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
+@Composable
+private fun CommunityNoteReaderSheet(
+    note: CommunityNote,
+    onDismiss: () -> Unit,
+    onOpenUrl: (String) -> Unit,
+) {
+    val cs = MaterialTheme.colorScheme
+    val nav = LocalNavigator.current
+    val haptic = LocalHapticFeedback.current
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val externalUrl = note.resolvedDestinationUrl
+    val uniqueSourceUrls = remember(note.links) {
+        note.links.map { it.url }.filter { it.isNotBlank() }.distinct()
+    }
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .navigationBarsPadding()
+                .padding(start = 20.dp, end = 20.dp, bottom = 24.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Icon(Icons.Rounded.Groups, null, Modifier.size(20.dp), tint = cs.primary)
+                Text(
+                    note.title.ifBlank { "Readers added context" },
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = cs.onSurface,
+                )
+            }
+            TweetRichText(
+                text = note.summary,
+                style = MaterialTheme.typography.bodyMedium,
+                color = cs.onSurface,
+                linkColor = cs.primary,
+                underlineLinks = true,
+                explicitLinks = note.links,
+                onMentionClick = {
+                    onDismiss()
+                    nav.openUser(it)
+                },
+                onHashtagClick = {
+                    onDismiss()
+                    nav.openSearch(it)
+                },
+                onUrlClick = onOpenUrl,
+                onUrlLongClick = { nav.showLinkActionsSheet(it) },
+            )
+            if (uniqueSourceUrls.isNotEmpty()) {
+                HorizontalDivider(color = cs.outlineVariant)
+                Text(
+                    "Sources",
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.SemiBold,
+                    color = cs.onSurfaceVariant,
+                )
+                uniqueSourceUrls.forEachIndexed { idx, sourceUrl ->
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .minimumInteractiveComponentSize()
+                            .clip(RoundedCornerShape(10.dp))
+                            .combinedClickable(
+                                onClick = { onOpenUrl(sourceUrl) },
+                                onLongClick = {
+                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                    nav.showLinkActionsSheet(sourceUrl)
+                                },
+                            )
+                            .padding(horizontal = 8.dp, vertical = 6.dp)
+                            .testTag("community_note_source_$idx"),
+                    ) {
+                        Icon(Icons.Rounded.Link, null, Modifier.size(16.dp), tint = cs.primary)
+                        Text(
+                            LinkUtils.formatDisplayUrl(sourceUrl, maxLength = 48).ifBlank { sourceUrl },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = cs.primary,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                }
+            }
+            if (note.footerText.isNotBlank()) {
+                Text(
+                    note.footerText,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = cs.onSurfaceVariant,
+                )
+            }
+            if (externalUrl.isNotBlank()) {
+                FilledTonalButton(
+                    onClick = { onOpenUrl(externalUrl) },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("community_note_open_external"),
+                ) {
+                    Icon(Icons.AutoMirrored.Rounded.OpenInNew, null, Modifier.size(18.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text("View note on X")
                 }
             }
         }

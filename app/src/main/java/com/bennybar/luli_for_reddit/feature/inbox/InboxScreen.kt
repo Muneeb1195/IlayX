@@ -39,6 +39,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -187,8 +188,16 @@ fun InboxScreen(
                             modifier = Modifier.fillMaxSize(),
                         ) {
                             items(dmConversations, key = { it.id }, contentType = { "dm_conversation" }) { convo ->
+                                val peer = remember(convo, app.session.handle) {
+                                    resolveDirectDmPeer(convo, app.session.handle)
+                                }
                                 Box(Modifier.animateItem()) {
-                                    DmConversationCard(convo) { nav.openDm(convo.id, convo.title) }
+                                    DmConversationCard(
+                                        convo = convo,
+                                        peer = peer,
+                                        onAvatarClick = peer?.let { u -> { nav.openUser(u) } },
+                                        onClick = { nav.openDm(convo.id, convo.title, peer?.handle.orEmpty()) },
+                                    )
                                 }
                             }
                         }
@@ -221,8 +230,9 @@ fun InboxScreen(
                                 Box(Modifier.animateItem()) {
                                     NotificationCard(item) {
                                         when {
+                                            item.targetTweet != null -> nav.openTweet(item.targetTweet)
                                             !item.targetTweetId.isNullOrBlank() -> nav.openTweetId(item.targetTweetId)
-                                            item.actors.isNotEmpty() -> nav.openUser(item.actors.first().handle)
+                                            item.actors.isNotEmpty() -> nav.openUser(item.actors.first())
                                         }
                                     }
                                 }
@@ -300,10 +310,23 @@ private fun NotificationCard(item: XNotification, onClick: () -> Unit) {
     }
 }
 
+/** Returns the navigable 1:1 contact for a direct DM conversation, or null for group chats. */
+internal fun resolveDirectDmPeer(convo: DmConversation, selfHandle: String): com.bennybar.luli_for_reddit.model.XUser? {
+    if (convo.isGroup) return null
+    val other = convo.participants.firstOrNull { !it.handle.equals(selfHandle, ignoreCase = true) }
+        ?: convo.participants.firstOrNull()
+    return other?.takeIf { it.handle.isNotBlank() }
+}
+
 @Composable
-private fun DmConversationCard(convo: DmConversation, onClick: () -> Unit) {
+private fun DmConversationCard(
+    convo: DmConversation,
+    peer: com.bennybar.luli_for_reddit.model.XUser?,
+    onAvatarClick: (() -> Unit)?,
+    onClick: () -> Unit,
+) {
     val cs = MaterialTheme.colorScheme
-    val peer = convo.participants.firstOrNull { !it.handle.equals(app.session.handle, ignoreCase = true) }
+    val displayPeer = peer ?: convo.participants.firstOrNull { !it.handle.equals(app.session.handle, ignoreCase = true) }
         ?: convo.participants.firstOrNull()
     Surface(
         onClick = onClick,
@@ -312,8 +335,15 @@ private fun DmConversationCard(convo: DmConversation, onClick: () -> Unit) {
         modifier = Modifier.fillMaxWidth().testTag("dm_convo_${convo.id}"),
     ) {
         Row(Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
-            if (peer != null) {
-                XAvatar(peer, size = 46.dp)
+            if (displayPeer != null) {
+                Box(
+                    modifier = Modifier
+                        .size(48.dp)
+                        .testTag("dm_inbox_avatar_${displayPeer.handle}"),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    XAvatar(displayPeer, size = 46.dp, onClick = onAvatarClick)
+                }
             } else {
                 Icon(Icons.Rounded.Mail, null, Modifier.size(36.dp), tint = cs.primary)
             }

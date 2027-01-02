@@ -1,6 +1,7 @@
 package com.bennybar.luli_for_reddit.data
 
 import com.bennybar.luli_for_reddit.core.LinkUtils
+import com.bennybar.luli_for_reddit.core.XConstants
 import com.bennybar.luli_for_reddit.core.net.AdaptiveImageQualitySelector
 import com.bennybar.luli_for_reddit.model.ArticleBlock
 import com.bennybar.luli_for_reddit.model.ArticleLinkRange
@@ -450,18 +451,54 @@ object XGraphqlParser {
         )
     }
 
-    /** Parses X's `birdwatch_pivot` Community Notes payload. */
-    private fun parseCommunityNote(node: JSONObject?): CommunityNote? {
+    /** Parses X's `birdwatch_pivot` Community Notes payload including full text, clickable entity links, and footer. */
+    internal fun parseCommunityNote(node: JSONObject?): CommunityNote? {
         val pivot = node?.optJSONObject("birdwatch_pivot") ?: return null
-        val subtitle = pivot.optJSONObject("subtitle")?.optString("text").orEmpty()
-            .ifBlank { pivot.optJSONObject("note")?.optJSONObject("summary")?.optString("text").orEmpty() }
-            .ifBlank { pivot.optString("shorttitle") }
+        val subtitleObj = pivot.optJSONObject("subtitle")
+        val noteObj = pivot.optJSONObject("note")
+        val noteSummaryObj = noteObj?.optJSONObject("summary")
+        val noteV1SummaryObj = noteObj?.optJSONObject("data_v1")?.optJSONObject("summary")
+
+        // Prefer whichever rich summary object carries the longest non-blank text alongside its matching entities.
+        val bestRichObj = listOfNotNull(subtitleObj, noteSummaryObj, noteV1SummaryObj)
+            .filter { it.optString("text").isNotBlank() }
+            .maxByOrNull { it.optString("text").trim().length }
+
+        val (summary, links) = if (bestRichObj != null) {
+            parseRichTextWithEntities(
+                rawText = bestRichObj.optString("text"),
+                entities = bestRichObj.optJSONArray("entities"),
+            )
+        } else {
+            val fallbackText = decodeBasicHtml(pivot.optString("shorttitle")).trim()
+            fallbackText to emptyList()
+        }
+        if (summary.isBlank()) return null
+
+        val title = decodeBasicHtml(
+            pivot.optString("title")
+                .ifBlank { pivot.optString("shorttitle") }
+                .ifBlank { "Readers added context" },
+        ).trim()
+        val rawDest = pivot.optString("destinationUrl")
+            .ifBlank { pivot.optString("destination_url") }
             .trim()
-        if (subtitle.isBlank()) return null
-        val title = pivot.optString("title").ifBlank { "Readers added context" }
-        val url = LinkUtils.cleanUrl(pivot.optString("destinationUrl"))
-        val id = pivot.optJSONObject("note")?.optString("rest_id").orEmpty()
-        return CommunityNote(id = id, title = title, summary = subtitle, destinationUrl = url)
+        val resolvedRawDest = if (rawDest.startsWith("/")) "${XConstants.BASE_URL}$rawDest" else rawDest
+        val url = LinkUtils.cleanUrl(resolvedRawDest)
+        val id = noteObj?.optString("rest_id").orEmpty()
+            .ifBlank { noteObj?.optString("id").orEmpty() }
+            .ifBlank { pivot.optString("note_id") }
+            .trim()
+        val footerText = decodeBasicHtml(pivot.optJSONObject("footer")?.optString("text").orEmpty()).trim()
+
+        return CommunityNote(
+            id = id,
+            title = title,
+            summary = summary,
+            destinationUrl = url,
+            links = links,
+            footerText = footerText,
+        )
     }
 
     /** Parses X Articles (`article.article_results.result`) including Draft.js rich blocks & cover image. */
@@ -711,7 +748,7 @@ object XGraphqlParser {
         val descUrls = profileBioObj?.optJSONObject("entities")?.optJSONObject("description")?.optJSONArray("urls")
             ?: legacy?.optJSONObject("entities")?.optJSONObject("description")?.optJSONArray("urls")
             ?: rawUser.optJSONObject("entities")?.optJSONObject("description")?.optJSONArray("urls")
-        val bio = expandBioUrls(rawBio, descUrls)
+        val (bio, bioLinks) = parseBioWithLinks(rawBio, descUrls)
 
         val websiteUrls = profileBioObj?.optJSONObject("entities")?.optJSONObject("url")?.optJSONArray("urls")
             ?: legacy?.optJSONObject("entities")?.optJSONObject("url")?.optJSONArray("urls")
@@ -771,6 +808,7 @@ object XGraphqlParser {
             avatarUrl = avatar,
             bannerUrl = banner,
             bio = bio,
+            bioLinks = bioLinks,
             location = location,
             websiteUrl = websiteUrl,
             isVerified = verifiedType != VerifiedType.NONE,
@@ -797,13 +835,15 @@ object XGraphqlParser {
         val handle = json.optString("screen_name", "user")
         val createdAt = json.optString("created_at")
         val entities = json.optJSONObject("entities")
-        val bio = expandBioUrls(
+        val (bio, bioLinks) = parseBioWithLinks(
             json.optString("description"),
             entities?.optJSONObject("description")?.optJSONArray("urls"),
         )
-        val websiteUrl = entities?.optJSONObject("url")?.optJSONArray("urls")
-            ?.optJSONObject(0)?.let { it.optString("expanded_url").ifBlank { it.optString("url") } }
-            .orEmpty().ifBlank { json.optString("url") }
+        val websiteUrl = LinkUtils.cleanUrl(
+            entities?.optJSONObject("url")?.optJSONArray("urls")
+                ?.optJSONObject(0)?.let { it.optString("expanded_url").ifBlank { it.optString("url") } }
+                .orEmpty().ifBlank { json.optString("url") },
+        )
         val verified = json.optBoolean("verified") || json.optBoolean("ext_is_blue_verified") || json.optBoolean("is_blue_verified")
         val vType = when {
             json.optString("verified_type").equals("Business", ignoreCase = true) -> VerifiedType.GOLD
@@ -818,6 +858,7 @@ object XGraphqlParser {
             avatarUrl = json.optString("profile_image_url_https").replace("_normal", "_400x400"),
             bannerUrl = json.optString("profile_banner_url"),
             bio = bio,
+            bioLinks = bioLinks,
             location = json.optString("location"),
             websiteUrl = websiteUrl,
             isVerified = vType != VerifiedType.NONE,
@@ -1381,19 +1422,184 @@ object XGraphqlParser {
             .trim()
     }
 
-    private fun expandBioUrls(bio: String, descriptionUrls: JSONArray?): String {
-        if (bio.isBlank() || descriptionUrls == null) return bio
-        var expanded = bio
-        for (i in 0 until descriptionUrls.length()) {
-            val u = descriptionUrls.optJSONObject(i) ?: continue
-            val shortUrl = u.optString("url")
-            val rawExpanded = u.optString("expanded_url").ifBlank { u.optString("display_url") }
-            val cleanExpanded = LinkUtils.cleanUrl(rawExpanded)
-            if (shortUrl.isNotBlank() && cleanExpanded.isNotBlank()) {
-                expanded = expanded.replace(shortUrl, cleanExpanded)
+    private data class RawTextSpan(
+        val startChar: Int,
+        val endChar: Int,
+        val replacementText: String?,
+        val url: String,
+    )
+
+    private fun codePointOffsetToCharIndex(text: String, cpOffset: Int): Int {
+        if (cpOffset <= 0 || text.isEmpty()) return 0
+        val totalCodePoints = text.codePointCount(0, text.length)
+        if (cpOffset >= totalCodePoints) return text.length
+        return text.offsetByCodePoints(0, cpOffset)
+    }
+
+    private fun decodeBasicHtml(s: String): String = s
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&#39;", "'")
+        .replace("&amp;", "&")
+
+    private fun rebuildTextWithLinkRanges(
+        rawText: String,
+        spans: List<RawTextSpan>,
+        trimEdges: Boolean,
+    ): Pair<String, List<ArticleLinkRange>> {
+        if (rawText.isEmpty()) return "" to emptyList()
+        val sorted = spans
+            .filter { it.startChar in 0 until rawText.length && it.endChar > it.startChar && it.url.isNotBlank() }
+            .sortedBy { it.startChar }
+
+        val sb = StringBuilder(rawText.length + 16)
+        val outLinks = mutableListOf<ArticleLinkRange>()
+        var cursor = 0
+        for (span in sorted) {
+            if (span.startChar < cursor) continue
+            val safeEnd = span.endChar.coerceAtMost(rawText.length)
+            if (span.startChar > cursor) {
+                sb.append(decodeBasicHtml(rawText.substring(cursor, span.startChar)))
+            }
+            val newStart = sb.length
+            val label = span.replacementText ?: decodeBasicHtml(rawText.substring(span.startChar, safeEnd))
+            sb.append(label)
+            val newEnd = sb.length
+            if (newEnd > newStart) {
+                outLinks.add(ArticleLinkRange(start = newStart, end = newEnd, url = span.url))
+            }
+            cursor = safeEnd
+        }
+        if (cursor < rawText.length) {
+            sb.append(decodeBasicHtml(rawText.substring(cursor)))
+        }
+
+        val built = sb.toString()
+        if (!trimEdges) return built to outLinks
+
+        val leadingTrim = built.indexOfFirst { !it.isWhitespace() }.let { if (it < 0) built.length else it }
+        val trimmed = built.trim()
+        if (trimmed.isEmpty()) return "" to emptyList()
+        val shifted = outLinks.mapNotNull { range ->
+            val s = (range.start - leadingTrim).coerceIn(0, trimmed.length)
+            val e = (range.end - leadingTrim).coerceIn(s, trimmed.length)
+            if (e > s) range.copy(start = s, end = e) else null
+        }
+        return trimmed to shifted
+    }
+
+    /**
+     * Parses X RichText `{ text, entities: [{ fromIndex, toIndex, ref: { url } }] }` (used in Community Notes).
+     */
+    internal fun parseRichTextWithEntities(rawText: String, entities: JSONArray?): Pair<String, List<ArticleLinkRange>> {
+        if (rawText.isBlank()) return "" to emptyList()
+        if (entities == null || entities.length() == 0) {
+            return decodeBasicHtml(rawText).trim() to emptyList()
+        }
+        val spans = mutableListOf<RawTextSpan>()
+        for (i in 0 until entities.length()) {
+            val e = entities.optJSONObject(i) ?: continue
+            val fromCp = e.optInt("fromIndex", e.optInt("from_index", -1))
+            val toCp = e.optInt("toIndex", e.optInt("to_index", -1))
+            if (fromCp < 0 || toCp <= fromCp) continue
+            val ref = e.optJSONObject("ref")
+            val rawUrl = ref?.optString("url").orEmpty()
+                .ifBlank { ref?.optString("timeline_url").orEmpty() }
+                .ifBlank { e.optString("expanded_url") }
+                .ifBlank { e.optString("url") }
+                .trim()
+            if (rawUrl.isBlank()) continue
+            val normalizedRaw = if (rawUrl.startsWith("/")) "${XConstants.BASE_URL}$rawUrl" else rawUrl
+            val cleanUrl = LinkUtils.cleanUrl(normalizedRaw).ifBlank { LinkUtils.normalizeUrl(normalizedRaw) }
+            if (cleanUrl.isBlank()) continue
+            val startChar = codePointOffsetToCharIndex(rawText, fromCp)
+            val endChar = codePointOffsetToCharIndex(rawText, toCp)
+            if (endChar > startChar) {
+                spans.add(RawTextSpan(startChar = startChar, endChar = endChar, replacementText = null, url = cleanUrl))
             }
         }
-        return expanded
+        return rebuildTextWithLinkRanges(rawText, spans, trimEdges = true)
+    }
+
+    /**
+     * Expands profile bio `entities.description.urls` using X's exact code-point `indices` (falling back
+     * to substring lookup when indices are missing) and returns the clean bio plus exact clickable
+     * [ArticleLinkRange] boundaries so adjacent text (`|Writer`, `•NYC`, emojis) is never swallowed.
+     */
+    internal fun parseBioWithLinks(bio: String, descriptionUrls: JSONArray?): Pair<String, List<ArticleLinkRange>> {
+        if (bio.isBlank()) return "" to emptyList()
+        if (descriptionUrls == null || descriptionUrls.length() == 0) {
+            return decodeBasicHtml(bio) to emptyList()
+        }
+        val spans = mutableListOf<RawTextSpan>()
+        var fallbackSearchFrom = 0
+        for (i in 0 until descriptionUrls.length()) {
+            val u = descriptionUrls.optJSONObject(i) ?: continue
+            val shortUrl = u.optString("url").trim()
+            val rawExpanded = u.optString("expanded_url")
+                .ifBlank { u.optString("display_url") }
+                .ifBlank { shortUrl }
+                .trim()
+            val cleanExpanded = LinkUtils.cleanUrl(rawExpanded).ifBlank { LinkUtils.normalizeUrl(rawExpanded) }
+            if (cleanExpanded.isBlank()) continue
+
+            val rawDisplay = u.optString("display_url").trim()
+            val displayLabel = if (rawDisplay.isNotBlank() && !rawDisplay.startsWith("http://t.co", true) && !rawDisplay.startsWith("https://t.co", true)) {
+                rawDisplay
+            } else {
+                LinkUtils.formatDisplayUrl(cleanExpanded).ifBlank { cleanExpanded }
+            }
+
+            val indices = u.optJSONArray("indices")
+            var startChar = -1
+            var endChar = -1
+            if (indices != null && indices.length() >= 2) {
+                val cpStart = indices.optInt(0, -1)
+                val cpEnd = indices.optInt(1, -1)
+                if (cpStart >= 0 && cpEnd > cpStart) {
+                    val s = codePointOffsetToCharIndex(bio, cpStart)
+                    val e = codePointOffsetToCharIndex(bio, cpEnd)
+                    if (e > s) {
+                        if (shortUrl.isBlank() || bio.substring(s, e) == shortUrl) {
+                            startChar = s
+                            endChar = e
+                        } else {
+                            // If X's indices drifted slightly due to HTML escaping in raw bio, locate shortUrl nearby.
+                            val nearIdx = bio.indexOf(shortUrl, startIndex = (s - 12).coerceAtLeast(0))
+                            if (nearIdx >= 0 && nearIdx <= s + 24) {
+                                startChar = nearIdx
+                                endChar = nearIdx + shortUrl.length
+                            } else {
+                                startChar = s
+                                endChar = e
+                            }
+                        }
+                    }
+                }
+            }
+            if (startChar < 0 && shortUrl.isNotBlank()) {
+                val idx = bio.indexOf(shortUrl, startIndex = fallbackSearchFrom)
+                    .takeIf { it >= 0 }
+                    ?: bio.indexOf(shortUrl)
+                if (idx >= 0) {
+                    startChar = idx
+                    endChar = idx + shortUrl.length
+                    fallbackSearchFrom = endChar
+                }
+            }
+            if (startChar >= 0 && endChar > startChar) {
+                spans.add(
+                    RawTextSpan(
+                        startChar = startChar,
+                        endChar = endChar,
+                        replacementText = displayLabel,
+                        url = cleanExpanded,
+                    ),
+                )
+            }
+        }
+        return rebuildTextWithLinkRanges(bio, spans, trimEdges = false)
     }
 
     internal fun hasSensitiveMediaInEntities(entities: JSONObject?): Boolean {

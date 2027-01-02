@@ -10,17 +10,20 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.DeleteSweep
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -33,23 +36,35 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.bennybar.luli_for_reddit.app
 import com.bennybar.luli_for_reddit.core.relativeTime
 import com.bennybar.luli_for_reddit.nav.LocalNavigator
-import kotlinx.coroutines.launch
+
+/** Formats a saved library entry's author line without ever producing a stray `@` when handle is blank. */
+internal fun formatSavedEntryAuthor(displayName: String, handle: String): String {
+    val cleanName = displayName.trim()
+    val cleanHandle = handle.trim().removePrefix("@")
+    return when {
+        cleanName.isNotEmpty() && cleanHandle.isNotEmpty() -> "$cleanName · @$cleanHandle"
+        cleanHandle.isNotEmpty() -> "@$cleanHandle"
+        cleanName.isNotEmpty() -> cleanName
+        else -> "Post"
+    }
+}
 
 @Composable
 fun BookmarksScreen() {
-    val controller = remember { app.feed.bookmarks() }
+    val activeAccountKey = app.session.handle.lowercase()
+    val controller = remember(activeAccountKey) { app.feed.bookmarks() }
     val state by controller.state.collectAsStateWithLifecycle()
     val overrides by app.tweetOverrides.state.collectAsStateWithLifecycle()
     val contentFilters by app.contentFilters.state.collectAsStateWithLifecycle()
@@ -71,7 +86,10 @@ fun BookmarksScreen() {
                     leadingIcon = { Icon(Icons.Rounded.Search, null) },
                     trailingIcon = if (filterQuery.isNotBlank()) {
                         {
-                            IconButton(onClick = { filterQuery = "" }) {
+                            IconButton(
+                                onClick = { filterQuery = "" },
+                                modifier = Modifier.testTag("bookmarks_clear_input_button"),
+                            ) {
                                 Icon(Icons.Rounded.Close, "Clear filter")
                             }
                         }
@@ -94,13 +112,27 @@ fun BookmarksScreen() {
                         val applied = app.tweetOverrides.applySingle(raw, ov)
                         val matches = applied.text.lowercase().contains(needle) ||
                             applied.author.handle.lowercase().contains(needle) ||
-                            applied.author.displayName.lowercase().contains(needle)
+                            applied.author.displayName.lowercase().contains(needle) ||
+                            (applied.quotedTweet?.text?.lowercase()?.contains(needle) == true)
                         if (matches) applied else null
                     }
                 }
                 if (filtered.isEmpty()) {
-                    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                        Text("No bookmarks match \"$filterQuery\".", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Column(
+                        Modifier.fillMaxSize().padding(24.dp),
+                        verticalArrangement = Arrangement.Center,
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                    ) {
+                        Text(
+                            "No bookmarks match \"$filterQuery\".",
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            textAlign = TextAlign.Center,
+                        )
+                        Spacer(Modifier.height(12.dp))
+                        FilledTonalButton(
+                            onClick = { filterQuery = "" },
+                            modifier = Modifier.testTag("bookmarks_clear_filter_button"),
+                        ) { Text("Clear filter") }
                     }
                 } else {
                     val filteredListState = rememberLazyListState()
@@ -163,8 +195,12 @@ fun HistoryScreen() {
         modifier = Modifier.collapsingHeader(collapsing),
     ) { pad ->
         if (entries.isEmpty()) {
-            Box(Modifier.fillMaxSize().padding(pad), contentAlignment = Alignment.Center) {
-                Text("Posts you open will appear here.", color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Box(Modifier.fillMaxSize().padding(pad).padding(24.dp), contentAlignment = Alignment.Center) {
+                Text(
+                    "Posts you open will appear here.",
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    textAlign = TextAlign.Center,
+                )
             }
         } else {
             LazyColumn(
@@ -182,6 +218,12 @@ fun HistoryScreen() {
                             timestampMs = entry.viewedAt,
                             tag = "history_card_${entry.id}",
                             onClick = { nav.openTweetId(entry.id, entry.authorHandle) },
+                            onRemove = {
+                                app.history.removeViewed(entry.id)
+                                nav.showSnackbar("Removed from history")
+                            },
+                            removeContentDescription = "Remove from reading history",
+                            removeTag = "history_delete_${entry.id}",
                         )
                     }
                 }
@@ -219,7 +261,6 @@ fun HistoryScreen() {
 fun OfflineScreen() {
     val saved by app.offline.state.collectAsStateWithLifecycle()
     val nav = LocalNavigator.current
-    val scope = rememberCoroutineScope()
     var showClearDialog by remember { mutableStateOf(false) }
     val listState = com.bennybar.luli_for_reddit.ui.rememberPersistentLazyListState("offline", itemCount = saved.size)
     val collapsing = rememberPageHeader(listState)
@@ -243,10 +284,11 @@ fun OfflineScreen() {
         modifier = Modifier.collapsingHeader(collapsing),
     ) { pad ->
         if (saved.isEmpty()) {
-            Box(Modifier.fillMaxSize().padding(pad), contentAlignment = Alignment.Center) {
+            Box(Modifier.fillMaxSize().padding(pad).padding(24.dp), contentAlignment = Alignment.Center) {
                 Text(
                     "Save threads from any post's ⋯ menu to read offline.",
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    textAlign = TextAlign.Center,
                 )
             }
         } else {
@@ -265,6 +307,12 @@ fun OfflineScreen() {
                             timestampMs = entry.savedAt,
                             tag = "offline_card_${entry.id}",
                             onClick = { nav.openTweetId(entry.id, entry.authorHandle) },
+                            onRemove = {
+                                app.offline.removeAsync(entry.id)
+                                nav.showSnackbar("Removed from offline")
+                            },
+                            removeContentDescription = "Remove saved offline thread",
+                            removeTag = "offline_delete_${entry.id}",
                         )
                     }
                 }
@@ -281,10 +329,8 @@ fun OfflineScreen() {
                 Button(
                     onClick = {
                         showClearDialog = false
-                        scope.launch {
-                            app.offline.clearAll()
-                            nav.showSnackbar("Offline cache cleared")
-                        }
+                        app.offline.clearAllAsync()
+                        nav.showSnackbar("Offline cache cleared")
                     },
                     colors = ButtonDefaults.buttonColors(
                         containerColor = MaterialTheme.colorScheme.error,
@@ -308,6 +354,9 @@ private fun SavedEntryCard(
     timestampMs: Long,
     tag: String,
     onClick: () -> Unit,
+    onRemove: (() -> Unit)? = null,
+    removeContentDescription: String = "Remove",
+    removeTag: String? = null,
 ) {
     val cs = MaterialTheme.colorScheme
     Surface(
@@ -316,37 +365,55 @@ private fun SavedEntryCard(
         color = cs.surfaceContainerLow,
         modifier = Modifier.fillMaxWidth().testTag(tag),
     ) {
-        Column(Modifier.padding(14.dp)) {
-            Row(
-                Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(
-                    if (displayName.isNotBlank()) "$displayName · @$handle" else "@$handle",
-                    style = MaterialTheme.typography.labelLarge,
-                    fontWeight = FontWeight.SemiBold,
-                    color = cs.primary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f),
-                )
-                if (timestampMs > 0L) {
+        Row(
+            Modifier.fillMaxWidth().padding(start = 14.dp, top = 12.dp, bottom = 12.dp, end = if (onRemove != null) 4.dp else 14.dp),
+            verticalAlignment = Alignment.Top,
+        ) {
+            Column(Modifier.weight(1f)) {
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
                     Text(
-                        relativeTime(timestampMs / 1000.0),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = cs.onSurfaceVariant,
+                        formatSavedEntryAuthor(displayName, handle),
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.SemiBold,
+                        color = cs.primary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                    if (timestampMs > 0L) {
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            relativeTime(timestampMs / 1000.0),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = cs.onSurfaceVariant,
+                        )
+                    }
+                }
+                if (snippet.isNotBlank()) {
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        snippet,
+                        style = MaterialTheme.typography.bodyMedium,
+                        maxLines = 3,
+                        overflow = TextOverflow.Ellipsis,
                     )
                 }
             }
-            if (snippet.isNotBlank()) {
-                Spacer(Modifier.height(6.dp))
-                Text(
-                    snippet,
-                    style = MaterialTheme.typography.bodyMedium,
-                    maxLines = 3,
-                    overflow = TextOverflow.Ellipsis,
-                )
+            if (onRemove != null) {
+                IconButton(
+                    onClick = onRemove,
+                    modifier = if (removeTag != null) Modifier.testTag(removeTag) else Modifier,
+                ) {
+                    Icon(
+                        Icons.Rounded.DeleteOutline,
+                        contentDescription = removeContentDescription,
+                        tint = cs.onSurfaceVariant,
+                    )
+                }
             }
         }
     }

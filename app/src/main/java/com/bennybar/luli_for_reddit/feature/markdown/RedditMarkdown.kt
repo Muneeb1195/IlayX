@@ -1,12 +1,5 @@
 package com.bennybar.luli_for_reddit.feature.markdown
 
-import androidx.compose.foundation.gestures.awaitEachGesture
-import androidx.compose.foundation.gestures.awaitFirstDown
-import androidx.compose.ui.input.pointer.PointerEventPass
-import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.hapticfeedback.HapticFeedbackType
-import androidx.compose.ui.platform.LocalHapticFeedback
-import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -24,37 +17,31 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.collection.MutableObjectList
-import androidx.compose.foundation.text.contextmenu.builder.TextContextMenuBuilderScope
-import androidx.compose.foundation.text.contextmenu.builder.item
-import androidx.compose.foundation.text.contextmenu.data.TextContextMenuItem
-import androidx.compose.foundation.text.contextmenu.data.TextContextMenuKeys
-import androidx.compose.foundation.text.contextmenu.modifier.appendTextContextMenuComponents
-import androidx.compose.foundation.text.contextmenu.modifier.filterTextContextMenuComponents
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.setValue
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.takeOrElse
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.LinkAnnotation
 import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextLinkStyles
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
@@ -63,23 +50,17 @@ import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.BaselineShift
 import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.text.style.TextDirection
-import androidx.compose.ui.unit.LayoutDirection
-import androidx.compose.ui.platform.ClipEntry
-import androidx.compose.ui.platform.Clipboard
-import androidx.compose.ui.platform.LocalClipboard
-import androidx.compose.ui.platform.LocalLayoutDirection
-import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.text.style.TextDirection
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withLink
 import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
 import coil3.compose.AsyncImage
-import com.bennybar.luli_for_reddit.app
 import com.bennybar.luli_for_reddit.core.LinkUtils
 import com.bennybar.luli_for_reddit.feature.media.MediaSources
 import com.bennybar.luli_for_reddit.feature.media.mediaSource
@@ -165,82 +146,6 @@ fun RedditMarkdown(
     }
 }
 
-/**
- * A selection whose menu has "Quote" beside Copy (#337). Compose doesn't hand
- * out the selected text, so Quote runs the menu's own Copy into a stand-in
- * clipboard that passes the text to [onQuote] instead (the real clipboard is
- * left alone); Copy itself still copies.
- */
-@Composable
-private fun QuotableSelection(modifier: Modifier, onQuote: (String) -> Unit, content: @Composable () -> Unit) {
-    val real = LocalClipboard.current
-    val latest by rememberUpdatedState(onQuote)
-    val quoting = remember(real) { QuoteClipboard(real) }
-    CompositionLocalProvider(LocalClipboard provides quoting) {
-        SelectionContainer(
-            modifier
-                .appendTextContextMenuComponents {
-                    quoting.copyItem = null // found again by the filter below, on every showing
-                    item(QuoteMenuKey, "Quote") {
-                        val copy = quoting.copyItem
-                        if (copy != null) {
-                            quoting.onText = { latest(it) }
-                            copy.onClick(this)
-                            quoting.onText = null
-                        }
-                        close()
-                    }
-                    moveLastToFront()
-                }
-                // Filters run after every builder: the place to find this showing's Copy.
-                .filterTextContextMenuComponents { c ->
-                    if (c.key === TextContextMenuKeys.CopyKey && c is TextContextMenuItem) quoting.copyItem = c
-                    true
-                },
-        ) { content() }
-    }
-}
-
-private object QuoteMenuKey
-
-/**
- * Quote first in the menu, before Copy (#363). Compose only appends: the selection's own
- * items (Copy, Select all, Ask Gemini…) are already in the list when this builder runs, and
- * the menu shows them in list order. So the item just added moves to the front of the
- * builder's list, found by its contents rather than its (minified) field name. If that
- * ever fails, Quote simply stays last.
- */
-private fun TextContextMenuBuilderScope.moveLastToFront() {
-    runCatching {
-        for (field in javaClass.declaredFields) {
-            field.isAccessible = true
-            val list = field.get(this) as? MutableObjectList<*> ?: continue
-            if (list.isEmpty() || list.last() !is TextContextMenuItem) continue
-            @Suppress("UNCHECKED_CAST")
-            val items = list as MutableObjectList<Any?>
-            items.add(0, items.removeAt(items.lastIndex))
-            return
-        }
-    }
-}
-
-/** The clipboard, except while Quote runs Copy: then the text goes to [onText]. */
-private class QuoteClipboard(private val real: Clipboard) : Clipboard {
-    var copyItem: TextContextMenuItem? = null
-    var onText: ((String) -> Unit)? = null
-
-    override suspend fun getClipEntry(): ClipEntry? = real.getClipEntry()
-
-    override suspend fun setClipEntry(clipEntry: ClipEntry?) {
-        val to = onText ?: return real.setClipEntry(clipEntry)
-        onText = null
-        val data = clipEntry?.clipData ?: return
-        if (data.itemCount > 0) data.getItemAt(0).text?.toString()?.let(to)
-    }
-
-    override val nativeClipboard get() = real.nativeClipboard
-}
-
 /** More right-to-left letters (Hebrew, Arabic…) than left-to-right ones. */
 internal fun isMostlyRtl(text: String): Boolean {
     var rtl = 0
@@ -255,7 +160,7 @@ internal fun isMostlyRtl(text: String): Boolean {
 }
 
 @Immutable
-private class MdContext(
+internal class MdContext(
     val base: TextStyle,
     val fontSize: TextUnit,
     val textColor: Color,
@@ -289,7 +194,7 @@ private class MdContext(
             if (r.has(MdStyle.SUP)) s = s.merge(SpanStyle(fontSize = size * 0.75f, baselineShift = BaselineShift.Superscript))
             val hiddenSpoiler = r.spoiler >= 0 && r.spoiler !in revealed
             // A spoiler's box is drawn behind the text, rounded ([spoilerBoxes]), not as a span background.
-            if (r.spoiler >= 0) pushStringAnnotation(SPOILER_BOX, if (hiddenSpoiler) HIDDEN else SHOWN)
+            if (r.spoiler >= 0) pushStringAnnotation(SPOILER_BOX, if (hiddenSpoiler) SPOILER_HIDDEN else SPOILER_SHOWN)
             when {
                 // Invisible text on a solid box until tapped. Transparent rather than the box's
                 // colour: colour emojis ignore a text colour, but not its alpha (#517).
@@ -309,9 +214,13 @@ private class MdContext(
                     } else {
                         r.text
                     }
-                    withLink(
-                        LinkAnnotation.Clickable(href, TextLinkStyles(SpanStyle(color = link))) { onLink(href) },
-                    ) { withStyle(s) { append(label) } }
+                    if (RedditMarkdownParser.isSafeMarkdownLinkUrl(href)) {
+                        withLink(
+                            LinkAnnotation.Clickable(href, TextLinkStyles(SpanStyle(color = link))) { onLink(href) },
+                        ) { withStyle(s) { append(label) } }
+                    } else {
+                        withStyle(s) { append(label) }
+                    }
                 }
                 else -> withStyle(s) { append(r.text) }
             }
@@ -340,8 +249,6 @@ private fun Block(b: MdBlock, ctx: MdContext) {
             MdText(s, ctx, style)
         }
         is MdBlock.Quote -> {
-            // Reddit-style blockquote: left accent bar + subtle background,
-            // readable text (the old light-blue box was low-contrast in dark mode).
             val bar = ctx.quoteBar
             Box(
                 Modifier
@@ -385,15 +292,13 @@ private fun Block(b: MdBlock, ctx: MdContext) {
         }
         is MdBlock.Table -> Table(b, ctx)
         is MdBlock.ImageBlock -> {
-            if (b.url.startsWith("http")) {
-                // At its own size, one image pixel per dp like Flutter's Image (an
-                // emote stays small), shrunk to fit the width.
+            if (RedditMarkdownParser.isSafeMarkdownImageUrl(b.url)) {
                 var size by remember(b.url) { mutableStateOf<Size?>(null) }
                 val sz = size
                 val pauseWhileScrolling = rememberPauseWhileScrolling()
                 AsyncImage(
                     model = b.url,
-                    contentDescription = b.alt,
+                    contentDescription = b.alt.ifBlank { "Embedded image" },
                     contentScale = ContentScale.Fit,
                     onSuccess = { size = it.painter.intrinsicSize; pauseWhileScrolling(it) },
                     modifier = Modifier
@@ -408,7 +313,6 @@ private fun Block(b: MdBlock, ctx: MdContext) {
                                 Modifier.fillMaxWidth().heightIn(max = 400.dp)
                             },
                         )
-                        // Its link opens it full screen, growing out of here (#319); not a GIF's.
                         .mediaSource(
                             MediaSources.urlKey(b.url).takeIf { !b.url.substringBefore('?').lowercase().endsWith(".gif") && "giphy" !in b.url },
                             RoundedCornerShape(12.dp),
@@ -458,120 +362,6 @@ private fun Cell(inlines: List<MdInline>, ctx: MdContext, header: Boolean, align
             .padding(horizontal = 10.dp, vertical = 6.dp),
         softWrap = false,
     )
-}
-
-/**
- * A block's text. On a link the press is the link's own (#451): a tap opens it as
- * before, a long press offers Copy / Share / Open in browser (the address is often
- * hidden behind its words) instead of starting a text selection.
- */
-@Composable
-private fun MdText(s: AnnotatedString, ctx: MdContext, style: TextStyle, modifier: Modifier = Modifier, softWrap: Boolean = true) {
-    val hasLinks = remember(s) { s.getLinkAnnotations(0, s.length).any { it.hrefTag() != null } }
-    var layout by remember { mutableStateOf<TextLayoutResult?>(null) }
-    if (!hasLinks) {
-        Text(s, modifier.spoilerBoxes(s, ctx) { layout }, style = style, softWrap = softWrap, onTextLayout = { layout = it })
-        return
-    }
-    val latest by rememberUpdatedState(s)
-    val onLink by rememberUpdatedState(ctx.onLink)
-    val haptic = LocalHapticFeedback.current
-    Text(
-        s,
-        modifier.spoilerBoxes(s, ctx) { layout }.pointerInput(Unit) {
-            awaitEachGesture {
-                // Before the text's own link and selection handling see it.
-                val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
-                val href = layout?.let { linkAt(latest, it, down.position) } ?: return@awaitEachGesture
-                down.consume()
-                var tapped = false
-                val held = withTimeoutOrNull(viewConfiguration.longPressTimeoutMillis) {
-                    while (true) {
-                        val c = awaitPointerEvent(PointerEventPass.Initial).changes.firstOrNull { it.id == down.id } ?: break
-                        if (!c.pressed) {
-                            c.consume()
-                            tapped = true
-                            break
-                        }
-                        // A scroll or a swipe starting on the link: let it go. The moves before that
-                        // aren't taken either: the row's swipe gave up at the first taken one (#546).
-                        if ((c.position - down.position).getDistance() > viewConfiguration.touchSlop) break
-                    }
-                } == null
-                when {
-                    tapped -> onLink(href)
-                    held -> {
-                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                        app.navigatorOrNull?.showLinkActionsSheet(href)
-                        // The rest of this press is the sheet's opening, not a tap on the link.
-                        do {
-                            val e = awaitPointerEvent(PointerEventPass.Initial)
-                            e.changes.forEach { it.consume() }
-                        } while (e.changes.any { it.pressed })
-                    }
-                }
-            }
-        },
-        style = style,
-        softWrap = softWrap,
-        onTextLayout = { layout = it },
-    )
-}
-
-private const val SPOILER_BOX = "spoilerBox"
-private const val HIDDEN = "hidden"
-private const val SHOWN = "shown"
-
-/**
- * Spoilers' boxes behind [s]'s text, one rounded box per line a spoiler covers (#517):
- * solid until tapped, a light tint once shown.
- */
-private fun Modifier.spoilerBoxes(s: AnnotatedString, ctx: MdContext, layout: () -> TextLayoutResult?): Modifier {
-    val spans = s.getStringAnnotations(SPOILER_BOX, 0, s.length)
-    if (spans.isEmpty()) return this
-    // A spoiler split into runs (a bold word, a link) is one box.
-    val merged = mutableListOf<AnnotatedString.Range<String>>()
-    for (r in spans) {
-        val last = merged.lastOrNull()
-        if (last != null && last.item == r.item && last.end == r.start) merged[merged.lastIndex] = last.copy(end = r.end)
-        else merged.add(r)
-    }
-    return drawBehind {
-        val l = layout() ?: return@drawBehind
-        val radius = CornerRadius(5.dp.toPx())
-        val inset = 1.dp.toPx()
-        for (r in merged) {
-            val color = if (r.item == HIDDEN) ctx.spoiler else ctx.revealedBg
-            val first = l.getLineForOffset(r.start)
-            val last = l.getLineForOffset((r.end - 1).coerceAtLeast(r.start))
-            for (line in first..minOf(last, l.lineCount - 1)) {
-                val from = maxOf(r.start, l.getLineStart(line))
-                val to = minOf(r.end, l.getLineEnd(line, visibleEnd = true))
-                if (to <= from) continue
-                val box = l.getPathForRange(from, to).getBounds()
-                if (box.width <= 0f) continue
-                drawRoundRect(
-                    color,
-                    topLeft = Offset(box.left - inset, box.top + inset),
-                    size = Size(box.width + 2 * inset, box.height - 2 * inset),
-                    cornerRadius = radius,
-                )
-            }
-        }
-    }
-}
-
-/** A link's address (not a spoiler's tap target). */
-private fun AnnotatedString.Range<LinkAnnotation>.hrefTag(): String? =
-    (item as? LinkAnnotation.Clickable)?.tag?.takeUnless { it.startsWith("spoiler") }
-
-/** The link under [pos] in [l], if any (not past a line's end). */
-private fun linkAt(s: AnnotatedString, l: TextLayoutResult, pos: Offset): String? {
-    if (pos.y < 0f || pos.y > l.size.height) return null
-    val line = l.getLineForVerticalPosition(pos.y)
-    if (pos.x < l.getLineLeft(line) || pos.x > l.getLineRight(line)) return null
-    val o = l.getOffsetForPosition(pos)
-    return s.getLinkAnnotations(o, o + 1).firstNotNullOfOrNull { it.hrefTag() }
 }
 
 /** All inline runs, blocks separated by newlines (for maxLines previews). */

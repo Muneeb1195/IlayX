@@ -15,6 +15,7 @@ data class XUser(
     val avatarUrl: String = "",
     val bannerUrl: String = "",
     val bio: String = "",
+    val bioLinks: List<ArticleLinkRange> = emptyList(),
     val location: String = "",
     val websiteUrl: String = "",
     val isVerified: Boolean = false,
@@ -170,7 +171,15 @@ data class CommunityNote(
     val title: String = "Readers added context",
     val summary: String,
     val destinationUrl: String = "",
-)
+    val links: List<ArticleLinkRange> = emptyList(),
+    val footerText: String = "",
+) {
+    /** Best external URL to view the full note on X (falls back to Birdwatch URL when [id] is known). */
+    val resolvedDestinationUrl: String
+        get() = destinationUrl.ifBlank {
+            if (id.isNotBlank()) "https://x.com/i/birdwatch/n/$id" else ""
+        }
+}
 
 @Immutable
 @Serializable
@@ -216,7 +225,37 @@ data class QuotedTweet(
     val media: List<MediaAttachment> = emptyList(),
     val isUnavailable: Boolean = false,
     val unavailableReason: String = "",
+    val metrics: TweetMetrics = TweetMetrics(),
+    val viewerState: ViewerState = ViewerState(),
+    val poll: Poll? = null,
+    val linkPreview: LinkPreview? = null,
+    val article: XArticle? = null,
+    val communityNote: CommunityNote? = null,
+    val isSensitive: Boolean = false,
+    val lang: String = "",
 ) {
+    /** Converts an already-loaded quoted tweet into a full [Tweet] snapshot for instant zero-flash opening. */
+    fun toTweet(): Tweet? {
+        val u = author ?: return null
+        if (id.isBlank() || isUnavailable) return null
+        return Tweet(
+            id = id,
+            conversationId = id,
+            author = u,
+            text = text,
+            createdAtEpochMs = createdAtEpochMs,
+            media = media,
+            poll = poll,
+            linkPreview = linkPreview,
+            article = article,
+            communityNote = communityNote,
+            metrics = metrics,
+            viewerState = viewerState,
+            isSensitive = isSensitive,
+            lang = lang,
+        )
+    }
+
     companion object {
         fun fromTweet(t: Tweet) = QuotedTweet(
             id = t.id,
@@ -224,6 +263,14 @@ data class QuotedTweet(
             text = t.text,
             createdAtEpochMs = t.createdAtEpochMs,
             media = t.media,
+            metrics = t.metrics,
+            viewerState = t.viewerState,
+            poll = t.poll,
+            linkPreview = t.linkPreview,
+            article = t.article,
+            communityNote = t.communityNote,
+            isSensitive = t.isSensitive,
+            lang = t.lang,
         )
 
         fun unavailable(id: String, reason: String = "This post is unavailable.") = QuotedTweet(
@@ -391,9 +438,18 @@ data class DmMessage(
     val text: String,
     val timestampMs: Long = 0L,
     val imageUrl: String = "",
+    val media: MediaAttachment? = null,
     val linkPreview: LinkPreview? = null,
+    val sharedTweetId: String = "",
+    val sharedTweetUrl: String = "",
+    val sharedTweetAuthorHandle: String = "",
+    val sharedTweetText: String = "",
 ) {
-    val mediaUrl: String get() = imageUrl
+    val mediaUrl: String get() = media?.previewUrl?.ifBlank { imageUrl } ?: imageUrl
+    val resolvedMedia: MediaAttachment?
+        get() = media ?: imageUrl.takeIf { it.isNotBlank() }?.let { url ->
+            MediaAttachment(id = "dm_img_$id", type = MediaType.PHOTO, url = url, thumbnailUrl = url)
+        }
 }
 
 @Immutable

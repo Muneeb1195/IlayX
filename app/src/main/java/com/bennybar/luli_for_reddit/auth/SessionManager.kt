@@ -3,9 +3,11 @@ package com.bennybar.luli_for_reddit.auth
 import com.bennybar.luli_for_reddit.core.net.WebSessionCookies
 import com.bennybar.luli_for_reddit.core.net.XClient
 import com.bennybar.luli_for_reddit.core.net.XHiddenBrowser
+import com.bennybar.luli_for_reddit.core.net.runCatchingCancellable
 import com.bennybar.luli_for_reddit.core.storage.Prefs
 import com.bennybar.luli_for_reddit.core.storage.SecureStore
 import com.bennybar.luli_for_reddit.core.storage.XAccountSession
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -67,7 +69,7 @@ class SessionManager(
     private fun setHasAccount(v: Boolean) = prefs.setBool(HAS_ACCOUNT, v)
 
     private suspend fun refreshSavedAccountsCache() {
-        cachedAccounts = runCatching { store.accounts() }.getOrDefault(emptyList())
+        cachedAccounts = runCatchingCancellable { store.accounts() }.getOrDefault(emptyList())
     }
 
     fun savedAccounts(): List<XAccountSession> = cachedAccounts
@@ -97,7 +99,7 @@ class SessionManager(
                 if (acct != null && prev == null) {
                     xClient.registry.scheduleLaunchSync(acct.cookieHeader)
                     scope.launch(Dispatchers.IO) {
-                        runCatching { xClient.txIdProvider.ensureInitialized(acct.cookieHeader, allowBrowserFallback = true) }
+                        runCatchingCancellable { xClient.txIdProvider.ensureInitialized(acct.cookieHeader, allowBrowserFallback = true) }
                     }
                 }
             }
@@ -106,10 +108,10 @@ class SessionManager(
 
     private suspend fun <T> readRetry(read: suspend () -> T?): T? {
         repeat(3) {
-            runCatching { read() }.getOrNull()?.let { return it }
+            runCatchingCancellable { read() }.getOrNull()?.let { return it }
             delay(150)
         }
-        return runCatching { read() }.getOrNull()
+        return runCatchingCancellable { read() }.getOrNull()
     }
 
     private suspend fun load(): SessionState {
@@ -118,12 +120,16 @@ class SessionManager(
             if (active == null) {
                 try {
                     if (!store.hasActiveAccount()) setHasAccount(false)
+                } catch (e: CancellationException) {
+                    throw e
                 } catch (_: Exception) { /* transient keystore error */ }
                 SessionState.LoggedOut
             } else {
                 setHasAccount(true)
                 SessionState.LoggedIn(AuthSession(active))
             }
+        } catch (e: CancellationException) {
+            throw e
         } catch (_: Exception) {
             SessionState.LoggedOut
         }
@@ -140,7 +146,7 @@ class SessionManager(
             _accountsVersion.value++
             xClient.registry.scheduleLaunchSync(verified.cookieHeader)
             scope.launch(Dispatchers.IO) {
-                runCatching { xClient.txIdProvider.ensureInitialized(verified.cookieHeader, allowBrowserFallback = true) }
+                runCatchingCancellable { xClient.txIdProvider.ensureInitialized(verified.cookieHeader, allowBrowserFallback = true) }
             }
         }
         return verified
@@ -193,7 +199,7 @@ class SessionManager(
             hiddenBrowser.destroy()
             xClient.setActiveAccount(null)
             setHasAccount(false)
-            runCatching { onSignedOut?.invoke() }
+            runCatchingCancellable { onSignedOut?.invoke() }
             _state.value = SessionState.LoggedOut
         } else {
             val next = store.activateAccount(remaining.first().handle)
@@ -204,7 +210,7 @@ class SessionManager(
             } else {
                 xClient.setActiveAccount(null)
                 setHasAccount(false)
-                runCatching { onSignedOut?.invoke() }
+                runCatchingCancellable { onSignedOut?.invoke() }
                 _state.value = SessionState.LoggedOut
             }
         }
@@ -219,13 +225,13 @@ class SessionManager(
         xClient.setActiveAccount(null)
         setHasAccount(false)
         cachedAccounts = emptyList()
-        runCatching { onSignedOut?.invoke() }
+        runCatchingCancellable { onSignedOut?.invoke() }
         _state.value = SessionState.LoggedOut
         _accountsVersion.value++
     }
 
-    suspend fun accounts(): List<String> = runCatching { store.accountHandles() }.getOrDefault(emptyList())
-    suspend fun accountSessions(): List<XAccountSession> = runCatching { store.accounts() }.getOrDefault(emptyList())
+    suspend fun accounts(): List<String> = runCatchingCancellable { store.accountHandles() }.getOrDefault(emptyList())
+    suspend fun accountSessions(): List<XAccountSession> = runCatchingCancellable { store.accounts() }.getOrDefault(emptyList())
 
     companion object {
         const val HAS_ACCOUNT = "has_x_account"

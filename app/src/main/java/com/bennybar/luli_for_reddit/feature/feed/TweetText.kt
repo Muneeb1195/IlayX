@@ -32,7 +32,7 @@ import com.bennybar.luli_for_reddit.core.LinkUtils
 import com.bennybar.luli_for_reddit.model.ArticleLinkRange
 
 private val ENTITY_REGEX = Regex(
-    """((?:https?://|www\.)[^\s<>"]+)|((?<![A-Za-z0-9_.])@[A-Za-z0-9_]{1,20}\b)|((?<![A-Za-z0-9_\p{L}])#[A-Za-z0-9_\p{L}]{1,64})|((?<![A-Za-z0-9_.])\$[A-Za-z]{1,6}\b)""",
+    """((?:https?://|(?<![A-Za-z0-9_])www\.)[A-Za-z0-9\-._~:/?#\[\]@!$&'()*+,;=%]+)|((?<![A-Za-z0-9_.])@[A-Za-z0-9_]{1,20}\b)|((?<![A-Za-z0-9_\p{L}])#[A-Za-z0-9_\p{L}]{1,64})|((?<![A-Za-z0-9_.])\$[A-Za-z]{1,6}\b)""",
 )
 
 private const val TAG_URL = "url"
@@ -81,6 +81,7 @@ fun TweetRichText(
     onUrlClick: (String) -> Unit,
     onUrlLongClick: ((String) -> Unit)? = null,
     onBodyClick: (() -> Unit)? = null,
+    onTextLayout: ((TextLayoutResult) -> Unit)? = null,
 ) {
     val annotated = remember(text, linkColor, underlineLinks, explicitLinks) {
         buildTweetAnnotatedString(
@@ -104,6 +105,10 @@ fun TweetRichText(
             style = style.copy(color = color),
             maxLines = maxLines,
             overflow = overflow,
+            onTextLayout = {
+                layout = it
+                onTextLayout?.invoke(it)
+            },
         )
         return
     }
@@ -161,7 +166,10 @@ fun TweetRichText(
         style = style.copy(color = color),
         maxLines = maxLines,
         overflow = overflow,
-        onTextLayout = { layout = it },
+        onTextLayout = {
+            layout = it
+            onTextLayout?.invoke(it)
+        },
     )
 }
 

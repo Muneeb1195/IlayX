@@ -12,6 +12,7 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.size
 import androidx.compose.material.icons.Icons
@@ -24,6 +25,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.bennybar.luli_for_reddit.core.AppLock
@@ -35,17 +37,25 @@ fun Activity.askToUnlock(
     signal: CancellationSignal = CancellationSignal(),
     onResult: (Boolean) -> Unit,
 ): CancellationSignal {
-    BiometricPrompt.Builder(this)
-        .setTitle(title)
-        .setAllowedAuthenticators(Authenticators.BIOMETRIC_WEAK or Authenticators.DEVICE_CREDENTIAL)
-        .build()
-        .authenticate(
-            signal, mainExecutor,
-            object : BiometricPrompt.AuthenticationCallback() {
-                override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult?) = onResult(true)
-                override fun onAuthenticationError(errorCode: Int, errString: CharSequence?) = onResult(false)
-            },
-        )
+    try {
+        BiometricPrompt.Builder(this)
+            .setTitle(title)
+            .setAllowedAuthenticators(Authenticators.BIOMETRIC_WEAK or Authenticators.DEVICE_CREDENTIAL)
+            .build()
+            .authenticate(
+                signal, mainExecutor,
+                object : BiometricPrompt.AuthenticationCallback() {
+                    override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult?) = onResult(true)
+                    override fun onAuthenticationError(errorCode: Int, errString: CharSequence?) = onResult(false)
+                },
+            )
+    } catch (_: SecurityException) {
+        onResult(false)
+    } catch (_: IllegalStateException) {
+        onResult(false)
+    } catch (_: IllegalArgumentException) {
+        onResult(false)
+    }
     return signal
 }
 
@@ -77,7 +87,12 @@ class LockActivity : ComponentActivity() {
                     ) {
                         Icon(Icons.Rounded.Lock, null, Modifier.size(48.dp), tint = MaterialTheme.colorScheme.primary)
                         Text("Ilay is locked", style = MaterialTheme.typography.titleLarge)
-                        Button(onClick = ::ask) { Text("Unlock") }
+                        Button(
+                            onClick = ::ask,
+                            modifier = Modifier
+                                .defaultMinSize(minHeight = 48.dp)
+                                .testTag("app_lock_unlock_button"),
+                        ) { Text("Unlock") }
                     }
                 }
             }

@@ -59,6 +59,8 @@ class XRepository(
     private val listsCache = BoundedTtlCache<String, List<XList>>(maxEntries = 4, ttlMs = 5 * 60 * 1000L)
     private val communitiesHubCache = BoundedTtlCache<String, CommunitiesHubData>(maxEntries = 4, ttlMs = 3 * 60 * 1000L)
     private val tweetSnapshotCache = BoundedTtlCache<String, Tweet>(maxEntries = 256, ttlMs = 15 * 60 * 1000L)
+    private val userPreviewCache = BoundedTtlCache<String, XUser>(maxEntries = 256, ttlMs = 15 * 60 * 1000L)
+    private val dmConversationCache = BoundedTtlCache<String, List<DmMessage>>(maxEntries = 24, ttlMs = 60 * 1000L)
 
     private val timelineCoalescer = RequestCoalescer<String, TimelinePage>()
     private val tweetCoalescer = RequestCoalescer<String, ThreadConversation>()
@@ -70,12 +72,48 @@ class XRepository(
     private fun requireAccount(): XAccountSession =
         session.account ?: error("Sign in to X to continue.")
 
+    fun rememberUserSnapshot(user: XUser?) {
+        if (user == null) return
+        val k = user.handle.trim().removePrefix("@").lowercase()
+        if (k.isBlank()) return
+        val existing = userPreviewCache.get(k)
+        // Prefer richer user records (e.g. ones with bio/banner/followers) over sparse stubs.
+        if (existing == null || userRichnessScore(user) >= userRichnessScore(existing)) {
+            userPreviewCache.put(k, user)
+        }
+    }
+
+    fun rememberUserSnapshots(users: List<XUser>) {
+        for (u in users) rememberUserSnapshot(u)
+    }
+
+    /** Returns the freshest cached user snapshot from full profile cache or timeline/search preview cache. */
+    fun cachedUserSnapshot(handle: String): XUser? {
+        val clean = handle.trim().removePrefix("@").lowercase()
+        if (clean.isBlank()) return null
+        val acct = session.account
+        if (acct != null) {
+            userCache.get("user_${acct.userId}_$clean")?.let { return it }
+        }
+        return userPreviewCache.get(clean)
+    }
+
     fun rememberTweetSnapshot(tweet: Tweet) {
         tweetSnapshotCache.put(tweet.id, tweet)
+        rememberUserSnapshot(tweet.author)
+        tweet.quotedTweet?.let { quoted ->
+            rememberUserSnapshot(quoted.author)
+            quoted.toTweet()?.let { qt ->
+                val existing = tweetSnapshotCache.get(qt.id)
+                if (existing == null) {
+                    tweetSnapshotCache.put(qt.id, qt)
+                }
+            }
+        }
     }
 
     fun rememberTweetSnapshots(tweets: List<Tweet>) {
-        for (t in tweets) tweetSnapshotCache.put(t.id, t)
+        for (t in tweets) rememberTweetSnapshot(t)
     }
 
     fun cachedTweetSnapshot(tweetId: String): Tweet? = tweetSnapshotCache.get(tweetId)
@@ -89,6 +127,8 @@ class XRepository(
         listsCache.clear()
         communitiesHubCache.clear()
         tweetSnapshotCache.clear()
+        userPreviewCache.clear()
+        dmConversationCache.clear()
     }
 
     override fun onUserChanged(username: String) {
@@ -432,20 +472,54 @@ class XRepository(
 
     suspend fun loadBookmarks(cursor: String? = null, forceRefresh: Boolean = false): Result<TimelinePage> {
         val acct = runCatching { requireAccount() }.getOrElse { return Result.failure(it) }
+        val isFirstPage = cursor.isNullOrBlank()
         val key = bookmarksCacheKey(acct.userId, cursor)
-        if (!forceRefresh && cursor.isNullOrBlank()) timelineCache.get(key)?.let { return Result.success(it) }
+        if (!forceRefresh && isFirstPage) timelineCache.get(key)?.let { return Result.success(it) }
         return timelineCoalescer.run(key) {
-            val res = client.fetchBookmarks(acct, cursor).mapCatchingCancellable { raw ->
-                withContext(Dispatchers.Default) { XGraphqlParser.parseTimelinePage(raw) }
+            val wasVerifiedBefore = client.registry.isOperationVerified("Bookmarks")
+            val primary = client.fetchBookmarks(
+                account = acct,
+                cursor = cursor,
+                forceNetwork = forceRefresh,
+                allowBrowserHeal = true,
+            ).mapCatchingCancellable { raw ->
+                withContext(Dispatchers.Default) {
+                    sanitizeNextCursor(XGraphqlParser.parseTimelinePage(raw), cursor)
+                }
             }
+            val parsedCount = primary.getOrNull()?.tweets?.size ?: 0
+            val isVerifiedNow = wasVerifiedBefore || client.registry.isOperationVerified("Bookmarks")
+
+            // Layer 3 safety net (page 1 only): captures live Bookmarks response AND learns live queryId/features
+            // so page 2+ and future loads run directly over fast OkHttp GraphQL.
+            val res = if (shouldEscalateToLiveCapture(
+                    isFirstPage = isFirstPage,
+                    isOperationVerified = isVerifiedNow,
+                    primarySucceeded = primary.isSuccess,
+                    parsedCount = parsedCount,
+                )
+            ) {
+                val bookmarksUrl = "${com.bennybar.luli_for_reddit.core.XConstants.BASE_URL}/i/bookmarks"
+                val captured = client.fetchOperationViaBrowserFallback(acct, "Bookmarks", bookmarksUrl)
+                    .mapCatchingCancellable { raw ->
+                        withContext(Dispatchers.Default) {
+                            sanitizeNextCursor(XGraphqlParser.parseTimelinePage(raw), cursor)
+                        }
+                    }
+                val capturedTweets = captured.getOrNull()?.tweets
+                if (captured.isSuccess && (!capturedTweets.isNullOrEmpty() || primary.isFailure)) captured else primary
+            } else {
+                primary
+            }
+
             res.onSuccess { page ->
                 rememberTweetSnapshots(page.tweets)
-                if (cursor.isNullOrBlank()) {
+                if (isFirstPage) {
                     if (page.tweets.isNotEmpty()) timelineCache.put(key, page)
                     diskCache.write(key, AppJson.encodeToString(page))
                 }
             }.recoverCatchingCancellable { err ->
-                if (cursor.isNullOrBlank()) {
+                if (isFirstPage) {
                     readCachedBookmarks()?.let { return@recoverCatchingCancellable it }
                 }
                 throw err
@@ -492,10 +566,12 @@ class XRepository(
     suspend fun searchTweets(query: String, tab: SearchTab, cursor: String? = null): Result<TimelinePage> {
         val acct = runCatching { requireAccount() }.getOrElse { return Result.failure(it) }
 
-        // If paginating from a legacy REST cursor, stay on REST directly.
+        // If paginating from a legacy REST cursor, stay on REST directly (never mix GraphQL and REST cursors).
         if (cursor != null && cursor.startsWith(REST_SEARCH_CURSOR_PREFIX)) {
             val rawCursor = cursor.removePrefix(REST_SEARCH_CURSOR_PREFIX)
-            return fetchAdaptiveSearchTweets(acct, query, tab, rawCursor)
+            return fetchAdaptiveSearchTweets(acct, query, tab, rawCursor).onSuccess { page ->
+                rememberTweetSnapshots(page.tweets)
+            }
         }
 
         val isFirstPage = cursor.isNullOrBlank()
@@ -505,15 +581,18 @@ class XRepository(
         }
         return timelineCoalescer.run(searchKey) {
             val wasVerifiedBefore = client.registry.isOperationVerified("SearchTimeline")
-            // Layer 1 + Layer 2: Fast manifest-backed GraphQL with automatic OkHttp 404 manifest + txId resync.
-            val primary = client.searchTimeline(acct, query, tab.product, cursor, allowBrowserHeal = false).mapCatchingCancellable { raw ->
-                withContext(Dispatchers.Default) { XGraphqlParser.parseTimelinePage(raw) }
+            // Layer 1 + Layer 2: Fast manifest-backed GraphQL. Allow one-time live browser heal if 404 persists
+            // so BOTH page 1 and page 2+ pagination run over fast direct OkHttp GraphQL instead of failing past ~25 items.
+            val primary = client.searchTimeline(acct, query, tab.product, cursor, allowBrowserHeal = true).mapCatchingCancellable { raw ->
+                withContext(Dispatchers.Default) {
+                    sanitizeNextCursor(XGraphqlParser.parseTimelinePage(raw), cursor)
+                }
             }
 
             val parsedCount = primary.getOrNull()?.tweets?.size ?: 0
             val isVerifiedNow = wasVerifiedBefore || client.registry.isOperationVerified("SearchTimeline")
-            // Layer 3 safety net (page 1 only): single-pass live capture returns real tweets AND caches live SearchTimeline schema.
-            val finalRes = if (shouldEscalateToLiveCapture(
+            // Layer 3 safety net (page 1 only): single-pass live capture returns real tweets AND learns live SearchTimeline schema.
+            val afterCapture = if (shouldEscalateToLiveCapture(
                     isFirstPage = isFirstPage,
                     isOperationVerified = isVerifiedNow,
                     primarySucceeded = primary.isSuccess,
@@ -522,13 +601,24 @@ class XRepository(
             ) {
                 val searchUrl = com.bennybar.luli_for_reddit.core.net.XClient.searchPageUrl(query, tab.product)
                 val captured = client.fetchOperationViaBrowserFallback(acct, "SearchTimeline", searchUrl).mapCatchingCancellable { raw ->
-                    withContext(Dispatchers.Default) { XGraphqlParser.parseTimelinePage(raw) }
+                    withContext(Dispatchers.Default) {
+                        sanitizeNextCursor(XGraphqlParser.parseTimelinePage(raw), cursor)
+                    }
                 }
                 val capturedTweets = captured.getOrNull()?.tweets
                 if (captured.isSuccess && (!capturedTweets.isNullOrEmpty() || primary.isFailure)) captured else primary
             } else {
                 primary
             }
+
+            // Layer 4 fast REST fallback (page 1 only) if GraphQL + capture failed completely.
+            val finalRes = if (isFirstPage && afterCapture.isFailure) {
+                val adaptive = fetchAdaptiveSearchTweets(acct, query, tab, cursor = null)
+                if (adaptive.isSuccess) adaptive else afterCapture
+            } else {
+                afterCapture
+            }
+
             finalRes.onSuccess { page ->
                 rememberTweetSnapshots(page.tweets)
                 if (isFirstPage && page.tweets.isNotEmpty()) searchCache.put(searchKey, page)
@@ -542,19 +632,23 @@ class XRepository(
         tab: SearchTab,
         cursor: String?,
     ): Result<TimelinePage> = client.searchAdaptiveFallback(acct, query, tab.product, cursor).mapCatchingCancellable { raw ->
-        val page = withContext(Dispatchers.Default) { XGraphqlParser.parseAdaptiveSearch(raw).first }
-        page.copy(bottomCursor = page.bottomCursor?.takeIf { it.isNotBlank() }?.let { "$REST_SEARCH_CURSOR_PREFIX$it" })
+        val parsed = withContext(Dispatchers.Default) { XGraphqlParser.parseAdaptiveSearch(raw).first }
+        val nextRaw = parsed.bottomCursor?.takeIf { it.isNotBlank() && it != cursor }
+        parsed.copy(bottomCursor = nextRaw?.let { "$REST_SEARCH_CURSOR_PREFIX$it" })
     }
 
     suspend fun searchUsers(query: String, cursor: String? = null): Result<List<XUser>> {
         val acct = runCatching { requireAccount() }.getOrElse { return Result.failure(it) }
         val isFirstPage = cursor.isNullOrBlank()
         val wasVerifiedBefore = client.registry.isOperationVerified("SearchTimeline")
-        val primary = client.searchTimeline(acct, query, "People", cursor, allowBrowserHeal = false).mapCatchingCancellable { raw ->
+        val primary = client.searchTimeline(acct, query, "People", cursor, allowBrowserHeal = true).mapCatchingCancellable { raw ->
             withContext(Dispatchers.Default) { XGraphqlParser.parseUsersTimeline(raw) }
         }
         val primaryUsers = primary.getOrNull().orEmpty()
-        if (primary.isSuccess && primaryUsers.isNotEmpty()) return primary
+        if (primary.isSuccess && primaryUsers.isNotEmpty()) {
+            rememberUserSnapshots(primaryUsers)
+            return primary
+        }
 
         val isVerifiedNow = wasVerifiedBefore || client.registry.isOperationVerified("SearchTimeline")
         if (shouldEscalateToLiveCapture(
@@ -568,12 +662,16 @@ class XRepository(
             val captured = client.fetchOperationViaBrowserFallback(acct, "SearchTimeline", searchUrl).mapCatchingCancellable { raw ->
                 withContext(Dispatchers.Default) { XGraphqlParser.parseUsersTimeline(raw) }
             }
-            if (captured.isSuccess && captured.getOrNull().orEmpty().isNotEmpty()) return captured
+            if (captured.isSuccess && captured.getOrNull().orEmpty().isNotEmpty()) {
+                rememberUserSnapshots(captured.getOrThrow())
+                return captured
+            }
         }
 
         val typeahead = client.fetchTypeahead(acct, query).mapCatchingCancellable { raw ->
             withContext(Dispatchers.Default) { XGraphqlParser.parseTypeahead(raw).users }
         }
+        typeahead.getOrNull()?.let { rememberUserSnapshots(it) }
         return if (typeahead.isSuccess && typeahead.getOrNull().orEmpty().isNotEmpty()) typeahead
         else if (primary.isSuccess) primary
         else typeahead
@@ -584,6 +682,8 @@ class XRepository(
         if (query.isBlank()) return Result.success(UniversalSearchSuggestions())
         return client.fetchTypeahead(acct, query).mapCatchingCancellable { raw ->
             withContext(Dispatchers.Default) { XGraphqlParser.parseTypeahead(raw) }
+        }.onSuccess { suggestions ->
+            rememberUserSnapshots(suggestions.users)
         }
     }
 
@@ -858,6 +958,11 @@ class XRepository(
         val acct = runCatching { requireAccount() }.getOrElse { return Result.failure(it) }
         return client.fetchNotifications(acct, tab, cursor).mapCatchingCancellable { raw ->
             withContext(Dispatchers.Default) { XGraphqlParser.parseNotifications(raw) }
+        }.onSuccess { (items, _) ->
+            items.forEach { n ->
+                rememberUserSnapshots(n.actors)
+                n.targetTweet?.let { rememberTweetSnapshot(it) }
+            }
         }
     }
 
@@ -865,19 +970,44 @@ class XRepository(
         val acct = runCatching { requireAccount() }.getOrElse { return Result.failure(it) }
         return client.fetchDmInbox(acct).mapCatchingCancellable { raw ->
             withContext(Dispatchers.Default) { XGraphqlParser.parseDmInbox(raw, acct.userId) }
+        }.onSuccess { convs ->
+            convs.forEach { rememberUserSnapshots(it.participants) }
         }
     }
 
-    suspend fun loadDmConversation(conversationId: String, maxId: String? = null): Result<List<DmMessage>> {
+    fun readCachedDmConversation(conversationId: String): List<DmMessage>? {
+        val acct = session.account ?: return null
+        return dmConversationCache.get("dm_${acct.userId}_$conversationId")
+    }
+
+    suspend fun loadDmConversation(
+        conversationId: String,
+        maxId: String? = null,
+        forceRefresh: Boolean = false,
+    ): Result<List<DmMessage>> {
         val acct = runCatching { requireAccount() }.getOrElse { return Result.failure(it) }
+        val cacheKey = "dm_${acct.userId}_$conversationId"
+        if (!forceRefresh && maxId.isNullOrBlank()) {
+            dmConversationCache.get(cacheKey)?.let { return Result.success(it) }
+        }
         return client.fetchDmConversation(acct, conversationId, maxId).mapCatchingCancellable { raw ->
-            withContext(Dispatchers.Default) { XGraphqlParser.parseDmConversationMessages(raw) }
+            withContext(Dispatchers.Default) {
+                val (msgs, users) = XGraphqlSocialParser.parseDmConversationWithUsers(raw)
+                rememberUserSnapshots(users)
+                msgs
+            }
+        }.onSuccess { msgs ->
+            if (maxId.isNullOrBlank()) {
+                dmConversationCache.put(cacheKey, msgs)
+            }
         }
     }
 
     suspend fun sendDmMessage(conversationId: String, text: String, mediaId: String? = null): Result<Unit> {
         val acct = runCatching { requireAccount() }.getOrElse { return Result.failure(it) }
-        return client.sendDmMessage(acct, conversationId, text, mediaId).map {}
+        return client.sendDmMessage(acct, conversationId, text, mediaId).onSuccess {
+            dmConversationCache.remove("dm_${acct.userId}_$conversationId")
+        }.map {}
     }
 
     suspend fun markDmRead(conversationId: String, lastEventId: String): Result<Unit> {
@@ -1097,8 +1227,8 @@ class XRepository(
 
     suspend fun dmInbox(): List<DmConversation> = loadDmInbox().getOrThrow()
 
-    suspend fun dmConversation(conversationId: String, maxId: String? = null): List<DmMessage> =
-        loadDmConversation(conversationId, maxId).getOrThrow()
+    suspend fun dmConversation(conversationId: String, maxId: String? = null, forceRefresh: Boolean = false): List<DmMessage> =
+        loadDmConversation(conversationId, maxId, forceRefresh = forceRefresh).getOrThrow()
 
     suspend fun sendDm(conversationId: String, text: String, mediaId: String? = null) {
         sendDmMessage(conversationId, text, mediaId).getOrThrow()
@@ -1120,6 +1250,32 @@ class XRepository(
             "UserMedia",
             "Likes",
         )
+
+        /** Nulls out blank, repeated, or empty-tail cursors so pagination terminates cleanly at the end of a feed. */
+        internal fun sanitizeNextCursor(page: TimelinePage, requestedCursor: String?): TimelinePage {
+            val next = page.bottomCursor?.trim().orEmpty()
+            val repeatedOrEmptyTail = !requestedCursor.isNullOrBlank() &&
+                (next == requestedCursor.trim() || page.tweets.isEmpty())
+            return if (next.isBlank() || repeatedOrEmptyTail) {
+                page.copy(bottomCursor = null)
+            } else {
+                page
+            }
+        }
+
+        /** Scores how complete a cached [XUser] object is so sparse stubs never overwrite full profiles. */
+        internal fun userRichnessScore(user: XUser): Int {
+            var score = 0
+            if (user.id.isNotBlank()) score += 2
+            if (user.displayName.isNotBlank()) score += 1
+            if (user.avatarUrl.isNotBlank()) score += 1
+            if (user.bannerUrl.isNotBlank()) score += 2
+            if (user.bio.isNotBlank()) score += 2
+            if (user.bioLinks.isNotEmpty()) score += 1
+            if (user.followersCount > 0L || user.followingCount > 0L || user.tweetsCount > 0L) score += 2
+            if (user.joinedLabel.isNotBlank()) score += 1
+            return score
+        }
 
         /**
          * Decides whether a timeline/search request should escalate to the Layer-3 single-pass

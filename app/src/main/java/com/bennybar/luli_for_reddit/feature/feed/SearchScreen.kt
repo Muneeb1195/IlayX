@@ -64,11 +64,14 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.bennybar.luli_for_reddit.app
 import com.bennybar.luli_for_reddit.core.net.runCatchingCancellable
 import com.bennybar.luli_for_reddit.model.SearchTab
+import com.bennybar.luli_for_reddit.model.TimelinePage
 import com.bennybar.luli_for_reddit.model.Tweet
 import com.bennybar.luli_for_reddit.model.UniversalSearchSuggestions
 import com.bennybar.luli_for_reddit.model.XUser
 import com.bennybar.luli_for_reddit.nav.LocalNavigator
+import com.bennybar.luli_for_reddit.nav.LocalScreenTransition
 import com.bennybar.luli_for_reddit.ui.ErrorView
+import com.bennybar.luli_for_reddit.ui.rememberPersistentLazyListState
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -109,9 +112,28 @@ fun SearchScreen(initialQuery: String = "", fromHandle: String? = null) {
     var peopleJob by remember { mutableStateOf<Job?>(null) }
     var topHeaderJob by remember { mutableStateOf<Job?>(null) }
 
+    val entryKey = LocalScreenTransition.current?.entryId ?: "search_default"
     val searchController = remember(submittedQuery, activeTab) {
         if (submittedQuery.isBlank() || activeTab == SearchTab.PEOPLE) null
         else app.feed.searchFeed(submittedQuery, activeTab)
+    }
+
+    // Keep accumulated search pages + pagination cursor in ScreenStateStore so returning from a tweet
+    // restores all loaded results immediately without re-fetching even after background memory trims.
+    LaunchedEffect(searchController, submittedQuery, activeTab) {
+        val ctrl = searchController ?: return@LaunchedEffect
+        val clean = submittedQuery.trim()
+        if (clean.isEmpty()) return@LaunchedEffect
+        app.feed.pinSearchFeed(clean, activeTab)
+        ctrl.state.collect { feedState ->
+            if (feedState.tweets.isNotEmpty()) {
+                app.screenState.updateSearch(clean) { prev ->
+                    prev.copy(
+                        tabPages = prev.tabPages + (activeTab.name to TimelinePage(feedState.tweets, feedState.cursorBottom)),
+                    )
+                }
+            }
+        }
     }
 
     fun loadPeopleTab(clean: String, force: Boolean = false) {
@@ -353,7 +375,7 @@ fun SearchScreen(initialQuery: String = "", fromHandle: String? = null) {
                                 UserRowCard(user) {
                                     focusManager.clearFocus()
                                     keyboard?.hide()
-                                    nav.openUser(user.handle)
+                                    nav.openUser(user)
                                 }
                             }
                         }
@@ -433,7 +455,12 @@ fun SearchScreen(initialQuery: String = "", fromHandle: String? = null) {
                         Text("No matching accounts found.", color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 } else {
-                    val peopleListState = key(submittedQuery) { rememberLazyListState() }
+                    val peopleListState = key(entryKey, submittedQuery) {
+                        rememberPersistentLazyListState(
+                            key = "search:$entryKey:PEOPLE:${submittedQuery.lowercase()}",
+                            itemCount = users.size,
+                        )
+                    }
                     LazyColumn(
                         state = peopleListState,
                         contentPadding = PaddingValues(12.dp),
@@ -445,14 +472,21 @@ fun SearchScreen(initialQuery: String = "", fromHandle: String? = null) {
                             key = { "${it.id}_${it.handle}" },
                             contentType = { "user_row" },
                         ) { user ->
-                            UserRowCard(user) { nav.openUser(user.handle) }
+                            UserRowCard(user) { nav.openUser(user) }
                         }
                     }
                 }
             }
 
             searchController != null -> {
-                val searchListState = key(submittedQuery, activeTab) { rememberLazyListState() }
+                val searchFeedState by searchController.state.collectAsStateWithLifecycle()
+                val headerCount = if (activeTab == SearchTab.TOP && peopleHeader.isNotEmpty()) 1 else 0
+                val searchListState = key(entryKey, submittedQuery, activeTab) {
+                    rememberPersistentLazyListState(
+                        key = "search:$entryKey:${activeTab.name}:${submittedQuery.lowercase()}",
+                        itemCount = searchFeedState.tweets.size + headerCount,
+                    )
+                }
                 TweetListView(
                     controller = searchController,
                     listState = searchListState,
@@ -472,7 +506,7 @@ fun SearchScreen(initialQuery: String = "", fromHandle: String? = null) {
                                     modifier = Modifier.padding(horizontal = 4.dp),
                                 )
                                 peopleHeader.forEach { person ->
-                                    UserRowCard(person) { nav.openUser(person.handle) }
+                                    UserRowCard(person) { nav.openUser(person) }
                                 }
                             }
                         }

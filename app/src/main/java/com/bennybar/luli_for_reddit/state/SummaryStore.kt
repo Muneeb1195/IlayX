@@ -3,6 +3,7 @@ package com.bennybar.luli_for_reddit.state
 import android.content.Context
 import com.bennybar.luli_for_reddit.core.AppJson
 import com.bennybar.luli_for_reddit.core.SafeFiles
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -31,15 +32,23 @@ data class SavedSummary(
     val savedAt: Long get() = createdAt
 }
 
-class SummaryStore(private val context: Context) : UserScoped {
-    private val io = CoroutineScope(SupervisorJob() + Dispatchers.IO.limitedParallelism(1))
+class SummaryStore internal constructor(
+    private val filesDir: File,
+    ioDispatcher: CoroutineDispatcher = Dispatchers.IO.limitedParallelism(1),
+) : UserScoped {
+    constructor(context: Context) : this(context.filesDir)
+
+    private val io = CoroutineScope(SupervisorJob() + ioDispatcher)
+    private val lock = Any()
     private var file = fileFor("")
+    private var loaded = false
+    private var earlyCleared = false
+    private val early = mutableListOf<SavedSummary>()
+    private val earlyRemoved = mutableSetOf<String>()
+
     private val _items = MutableStateFlow<List<SavedSummary>>(emptyList())
     val items: StateFlow<List<SavedSummary>> = _items
     val entries: StateFlow<List<SavedSummary>> get() = _items
-    @Volatile private var loaded = false
-    private val early = mutableListOf<SavedSummary>()
-    private val earlyRemoved = mutableSetOf<String>()
 
     fun get(tweetId: String): SavedSummary? = _items.value.firstOrNull { it.postId == tweetId }
 
@@ -59,73 +68,107 @@ class SummaryStore(private val context: Context) : UserScoped {
     }
 
     fun add(s: SavedSummary) {
-        _items.value = (listOf(s) + _items.value.filter { it.postId != s.postId }).take(MAX)
-        synchronized(early) {
+        val snap = synchronized(lock) {
+            val next = (listOf(s) + _items.value.filter { it.postId != s.postId }).take(MAX)
+            _items.value = next
             if (!loaded) {
                 earlyRemoved.remove(s.postId)
+                early.removeAll { it.postId == s.postId }
                 early.add(s)
-                return
+                null
+            } else {
+                file to next
             }
         }
-        save()
+        if (snap != null) saveSnapshot(snap.first, snap.second)
     }
 
     fun delete(postId: String) = remove(postId)
     fun remove(postId: String) = removeAll(setOf(postId))
 
     fun removeAll(postIds: Set<String>) {
-        _items.value = _items.value.filter { it.postId !in postIds }
-        synchronized(early) {
+        if (postIds.isEmpty()) return
+        val snap = synchronized(lock) {
+            val next = _items.value.filter { it.postId !in postIds }
+            _items.value = next
             if (!loaded) {
                 early.removeAll { it.postId in postIds }
                 earlyRemoved.addAll(postIds)
-                return
+                null
+            } else {
+                file to next
             }
         }
-        save()
+        if (snap != null) saveSnapshot(snap.first, snap.second)
     }
 
-    private fun save() {
-        val f = file
-        val list = _items.value
+    fun clearAll() {
+        val snap = synchronized(lock) {
+            _items.value = emptyList()
+            if (!loaded) {
+                early.clear()
+                earlyRemoved.clear()
+                earlyCleared = true
+                null
+            } else {
+                file to emptyList<SavedSummary>()
+            }
+        }
+        if (snap != null) saveSnapshot(snap.first, snap.second)
+    }
+
+    private fun saveSnapshot(target: File, list: List<SavedSummary>) {
         io.launch {
             runCatching {
-                val tmp = File(f.parentFile, f.name + ".tmp")
-                tmp.writeText(AppJson.encodeToString(ListSerializer(SavedSummary.serializer()), list))
-                if (!tmp.renameTo(f)) {
-                    f.delete()
-                    tmp.renameTo(f)
-                }
+                val encoded = AppJson.encodeToString(ListSerializer(SavedSummary.serializer()), list)
+                OfflineStore.writeFileAtomically(target, encoded)
             }
         }
     }
 
     override fun onUserChanged(username: String) {
-        file = fileFor(username)
-        _items.value = emptyList()
-        synchronized(early) {
+        val targetFile = synchronized(lock) {
+            val nextFile = fileFor(username)
+            file = nextFile
             loaded = false
+            earlyCleared = false
             early.clear()
             earlyRemoved.clear()
+            _items.value = emptyList()
+            nextFile
         }
-        val f = file
         io.launch {
-            val list = runCatching {
-                if (f.exists()) AppJson.decodeFromString(ListSerializer(SavedSummary.serializer()), f.readText()) else emptyList()
+            val diskList = runCatching {
+                if (targetFile.exists()) {
+                    AppJson.decodeFromString(ListSerializer(SavedSummary.serializer()), targetFile.readText())
+                } else {
+                    emptyList()
+                }
             }.getOrDefault(emptyList())
-            if (file != f) return@launch
-            val (pendingAdds, pendingDels) = synchronized(early) {
+
+            val toPersist = synchronized(lock) {
+                if (file != targetFile) return@launch
                 loaded = true
-                val adds = early.toList()
-                val dels = earlyRemoved.toSet()
+                val hadPending = earlyCleared || early.isNotEmpty() || earlyRemoved.isNotEmpty()
+                var merged = if (earlyCleared) emptyList() else diskList
+                if (earlyRemoved.isNotEmpty()) {
+                    merged = merged.filter { it.postId !in earlyRemoved }
+                }
+                for (s in early) {
+                    merged = (listOf(s) + merged.filter { it.postId != s.postId }).take(MAX)
+                }
+                earlyCleared = false
                 early.clear()
                 earlyRemoved.clear()
-                adds to dels
+                _items.value = merged
+                if (hadPending) targetFile to merged else null
             }
-            var merged = if (pendingDels.isEmpty()) list else list.filter { it.postId !in pendingDels }
-            for (s in pendingAdds) merged = (listOf(s) + merged.filter { it.postId != s.postId }).take(MAX)
-            _items.value = merged
-            if (pendingAdds.isNotEmpty() || pendingDels.isNotEmpty()) save()
+            if (toPersist != null) {
+                runCatching {
+                    val encoded = AppJson.encodeToString(ListSerializer(SavedSummary.serializer()), toPersist.second)
+                    OfflineStore.writeFileAtomically(toPersist.first, encoded)
+                }
+            }
         }
     }
 
@@ -135,7 +178,7 @@ class SummaryStore(private val context: Context) : UserScoped {
         } else {
             "x_summaries_" + SafeFiles.safePathSegment(username.lowercase(), fallback = "user")
         }
-        return SafeFiles.childFile(context.filesDir, seg, ".json", fallback = "x_summaries")
+        return SafeFiles.childFile(filesDir, seg, ".json", fallback = "x_summaries")
     }
 
     private companion object {

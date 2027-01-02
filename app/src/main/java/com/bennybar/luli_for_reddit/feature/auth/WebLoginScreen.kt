@@ -18,52 +18,30 @@ import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
-import androidx.compose.foundation.horizontalScroll
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.BugReport
 import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.DesktopWindows
-import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.RestartAlt
-import androidx.compose.material.icons.rounded.Smartphone
-import androidx.compose.material.icons.rounded.VerifiedUser
-import androidx.compose.material.icons.rounded.WarningAmber
-import androidx.compose.material3.AssistChip
-import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilledTonalButton
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.PrimaryTabRow
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Tab
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -71,14 +49,13 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import com.bennybar.luli_for_reddit.app
@@ -99,7 +76,7 @@ import kotlinx.coroutines.withTimeoutOrNull
  * 1. **Web Login**: Embedded WebView loading `x.com` directly with real-Chromium UA alignment,
  *    emulator-safe rendering, popup routing, Desktop/Mobile toggle, live diagnostics, DOM
  *    hydration stall detection, and continuous `CookieManager` polling for `auth_token` + `ct0`.
- * 2. **Import Cookies**: Direct paste of a full `Cookie:` header or `auth_token` + `ct0` pair.
+ * 2. **Import Cookies**: Masked paste of a full `Cookie:` header or `auth_token` + `ct0` pair.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -115,7 +92,7 @@ fun WebLoginScreen(
     val isEmulator = remember { XWebViewSupport.isEmulatorDevice() }
     val chromiumVersion = remember(context) { XWebViewSupport.detectChromiumVersion(context) }
 
-    var selectedTab by remember { mutableIntStateOf(if (startOnImport) 1 else 0) }
+    var selectedTab by rememberSaveable { mutableIntStateOf(if (startOnImport) 1 else 0) }
     var ready by remember { mutableStateOf(false) }
     var done by remember { mutableStateOf(false) }
     var signingIn by remember { mutableStateOf(false) }
@@ -123,9 +100,9 @@ fun WebLoginScreen(
     var web by remember { mutableStateOf<WebView?>(null) }
 
     // WebView mode, progress, and diagnostics state
-    var useDesktopMode by remember { mutableStateOf(false) }
-    var useSoftwareLayer by remember { mutableStateOf(false) }
-    var targetUrl by remember { mutableStateOf(XConstants.LOGIN_URL) }
+    var useDesktopMode by rememberSaveable { mutableStateOf(false) }
+    var useSoftwareLayer by rememberSaveable { mutableStateOf(false) }
+    var targetUrl by rememberSaveable { mutableStateOf(XConstants.LOGIN_URL) }
     var currentUrl by remember { mutableStateOf(XConstants.LOGIN_URL) }
     var loadProgress by remember { mutableIntStateOf(0) }
     var pageFinishedToken by remember { mutableIntStateOf(0) }
@@ -139,7 +116,7 @@ fun WebLoginScreen(
     var renderCrashCount by remember { mutableIntStateOf(0) }
     var canGoBack by remember { mutableStateOf(false) }
 
-    BackHandler(enabled = selectedTab == 0 && canGoBack) {
+    BackHandler(enabled = selectedTab == 0 && canGoBack && !signingIn) {
         val view = web
         if (view != null && view.canGoBack()) {
             view.goBack()
@@ -149,7 +126,7 @@ fun WebLoginScreen(
         }
     }
 
-    // Import tab state
+    // Import tab state (cleared immediately on successful login)
     var rawCookieInput by remember { mutableStateOf("") }
     var authTokenInput by remember { mutableStateOf("") }
     var ct0Input by remember { mutableStateOf("") }
@@ -162,6 +139,25 @@ fun WebLoginScreen(
         ready = true
     }
 
+    // If the user opened "Add X Account" (clearFirst = true) and backed out without signing in,
+    // restore the currently active signed-in account's cookies into Android's WebView cookie jar.
+    DisposableEffect(clearFirst) {
+        onDispose {
+            val activeCookie = app.session.account?.cookieHeader
+            if (shouldRestoreActiveWebCookiesOnExit(clearFirst, done, activeCookie) && activeCookie != null) {
+                app.scope.launch {
+                    WebSessionCookies.loadIntoWebView(activeCookie)
+                }
+            }
+        }
+    }
+
+    fun isCurrentWebView(candidate: WebView?): Boolean =
+        shouldAcceptWebLoginCallback(
+            callbackViewIdentity = candidate?.let(System::identityHashCode),
+            activeViewIdentity = web?.let(System::identityHashCode),
+        )
+
     fun resetNavigationDiagnostics(nextUrl: String = targetUrl) {
         currentUrl = nextUrl
         loadProgress = 0
@@ -173,7 +169,7 @@ fun WebLoginScreen(
     }
 
     fun checkWebCookies(manual: Boolean = false) {
-        if (done || selectedTab != 0) return
+        if (done || signingIn || selectedTab != 0) return
         val fullCookie = WebSessionCookies.readWebViewCookies()
         val auth = WebSessionCookies.cookieValue(fullCookie, "auth_token")
         val ct0 = WebSessionCookies.cookieValue(fullCookie, "ct0")
@@ -202,6 +198,8 @@ fun WebLoginScreen(
                 app.session.loginWithWebSession(fullCookie)
                 if (clearFirst) nav.pop()
             } catch (e: CancellationException) {
+                done = false
+                signingIn = false
                 throw e
             } catch (e: Exception) {
                 val msg = (e.message ?: e.toString()).removePrefix("Exception: ")
@@ -216,6 +214,7 @@ fun WebLoginScreen(
     }
 
     fun switchDesktopMode(nextDesktop: Boolean) {
+        if (signingIn) return
         useDesktopMode = nextDesktop
         renderCrashCount = 0
         consoleErrors = emptyList()
@@ -235,6 +234,7 @@ fun WebLoginScreen(
     }
 
     fun clearAndReload(nextUrl: String = targetUrl) {
+        if (signingIn) return
         targetUrl = nextUrl
         renderCrashCount = 0
         consoleErrors = emptyList()
@@ -247,9 +247,9 @@ fun WebLoginScreen(
     }
 
     // Continuous 700ms polling catches XHR / SPA sign-ins without a full page reload
-    LaunchedEffect(ready, selectedTab) {
-        if (!ready || selectedTab != 0) return@LaunchedEffect
-        while (true) {
+    LaunchedEffect(ready, selectedTab, signingIn, done) {
+        if (!ready || selectedTab != 0 || signingIn || done) return@LaunchedEffect
+        while (!done && !signingIn) {
             checkWebCookies(manual = false)
             delay(700)
         }
@@ -318,12 +318,14 @@ fun WebLoginScreen(
                 actions = {
                     if (selectedTab == 0) {
                         IconButton(
+                            enabled = !signingIn,
                             onClick = { clearAndReload(targetUrl) },
                             modifier = Modifier.testTag("web_login_reset_reload"),
                         ) {
                             Icon(Icons.Rounded.RestartAlt, contentDescription = "Clear cookies and reload")
                         }
                         IconButton(
+                            enabled = !signingIn,
                             onClick = {
                                 resetNavigationDiagnostics(currentUrl)
                                 web?.reload() ?: run { page++ }
@@ -346,12 +348,14 @@ fun WebLoginScreen(
             PrimaryTabRow(selectedTabIndex = selectedTab) {
                 Tab(
                     selected = selectedTab == 0,
+                    enabled = !signingIn,
                     onClick = { selectedTab = 0 },
                     text = { Text("Sign in on x.com") },
                     modifier = Modifier.testTag("login_tab_web"),
                 )
                 Tab(
                     selected = selectedTab == 1,
+                    enabled = !signingIn,
                     onClick = { selectedTab = 1 },
                     text = { Text("Import Cookies") },
                     modifier = Modifier.testTag("login_tab_import"),
@@ -363,6 +367,7 @@ fun WebLoginScreen(
                     useDesktopMode = useDesktopMode,
                     diagnosticsActive = showDiagnosticBanner,
                     hasWarning = stallDetected || lastError != null,
+                    controlsEnabled = !signingIn,
                     onToggleDesktop = { switchDesktopMode(!useDesktopMode) },
                     onVerifySession = { checkWebCookies(manual = true) },
                     onToggleDiagnostics = {
@@ -404,15 +409,18 @@ fun WebLoginScreen(
                         lastError = lastError,
                         consoleErrors = consoleErrors,
                         targetUrl = targetUrl,
+                        controlsEnabled = !signingIn,
                         onDismiss = {
                             diagnosticsExpanded = false
                             bannerDismissed = true
                         },
                         onTryAlternateMode = { switchDesktopMode(!useDesktopMode) },
                         onToggleSoftwareLayer = {
-                            useSoftwareLayer = !useSoftwareLayer
-                            resetNavigationDiagnostics(targetUrl)
-                            page++
+                            if (!signingIn) {
+                                useSoftwareLayer = !useSoftwareLayer
+                                resetNavigationDiagnostics(targetUrl)
+                                page++
+                            }
                         },
                         onResetAlternateUrl = {
                             val next = if (targetUrl == XConstants.LOGIN_URL) {
@@ -422,7 +430,7 @@ fun WebLoginScreen(
                             }
                             clearAndReload(next)
                         },
-                        onSwitchToImport = { selectedTab = 1 },
+                        onSwitchToImport = { if (!signingIn) selectedTab = 1 },
                     )
                 }
             }
@@ -458,6 +466,7 @@ fun WebLoginScreen(
                                         }
                                         webChromeClient = object : WebChromeClient() {
                                             override fun onProgressChanged(view: WebView?, newProgress: Int) {
+                                                if (!isCurrentWebView(view)) return
                                                 loadProgress = newProgress
                                                 if (newProgress >= 100) {
                                                     checkWebCookies(manual = false)
@@ -471,6 +480,7 @@ fun WebLoginScreen(
                                                 resultMsg: Message?,
                                             ): Boolean {
                                                 val parent = view ?: return false
+                                                if (!isCurrentWebView(parent)) return false
                                                 return XWebViewSupport.handlePopupWindow(
                                                     parentView = parent,
                                                     resultMsg = resultMsg,
@@ -494,6 +504,7 @@ fun WebLoginScreen(
                                                 url: String?,
                                                 favicon: android.graphics.Bitmap?,
                                             ) {
+                                                if (!isCurrentWebView(view)) return
                                                 if (!url.isNullOrBlank()) currentUrl = url
                                                 canGoBack = view?.canGoBack() == true
                                                 hydrated = false
@@ -505,6 +516,7 @@ fun WebLoginScreen(
                                                 view: WebView?,
                                                 request: WebResourceRequest?,
                                             ): Boolean {
+                                                if (!isCurrentWebView(view)) return true
                                                 checkWebCookies(manual = false)
                                                 val target = request?.url ?: return true
                                                 if (XWebViewSupport.shouldBlockExternalScheme(target.scheme)) return true
@@ -519,6 +531,7 @@ fun WebLoginScreen(
                                             }
 
                                             override fun onPageFinished(view: WebView?, url: String?) {
+                                                if (!isCurrentWebView(view)) return
                                                 if (!url.isNullOrBlank()) currentUrl = url
                                                 loadProgress = 100
                                                 canGoBack = view?.canGoBack() == true
@@ -531,6 +544,7 @@ fun WebLoginScreen(
                                                 request: WebResourceRequest?,
                                                 error: WebResourceError?,
                                             ) {
+                                                if (!isCurrentWebView(view)) return
                                                 if (request?.isForMainFrame == true) {
                                                     lastError = "Network error (${error?.errorCode}): ${error?.description}"
                                                     bannerDismissed = false
@@ -542,6 +556,7 @@ fun WebLoginScreen(
                                                 request: WebResourceRequest?,
                                                 errorResponse: WebResourceResponse?,
                                             ) {
+                                                if (!isCurrentWebView(view)) return
                                                 if (request?.isForMainFrame == true && errorResponse != null && errorResponse.statusCode >= 400) {
                                                     lastError = "HTTP ${errorResponse.statusCode} ${errorResponse.reasonPhrase.orEmpty()}".trim()
                                                     bannerDismissed = false
@@ -554,6 +569,7 @@ fun WebLoginScreen(
                                                 error: SslError?,
                                             ) {
                                                 handler?.cancel()
+                                                if (!isCurrentWebView(view)) return
                                                 lastError = "TLS/SSL verification error (${error?.primaryError})"
                                                 bannerDismissed = false
                                             }
@@ -562,6 +578,7 @@ fun WebLoginScreen(
                                                 view: WebView,
                                                 detail: RenderProcessGoneDetail,
                                             ): Boolean {
+                                                if (!isCurrentWebView(view)) return true
                                                 renderCrashCount++
                                                 if (renderCrashCount <= 2) {
                                                     useSoftwareLayer = true
@@ -587,345 +604,46 @@ fun WebLoginScreen(
                         }
                     }
                 } else {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .imePadding()
-                            .verticalScroll(rememberScrollState())
-                            .padding(20.dp),
-                        verticalArrangement = Arrangement.spacedBy(14.dp),
-                    ) {
-                        Text(
-                            "Paste your browser's full Cookie header from x.com, or enter auth_token and ct0 below. All credentials are stored encrypted on this device.",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-
-                        OutlinedTextField(
-                            value = rawCookieInput,
-                            onValueChange = { rawCookieInput = it; importError = null },
-                            label = { Text("Full Cookie header (optional)") },
-                            placeholder = { Text("auth_token=...; ct0=...; twid=u%3D...") },
-                            minLines = 3,
-                            maxLines = 5,
-                            modifier = Modifier.fillMaxWidth().testTag("import_cookie_header_field"),
-                        )
-
-                        OutlinedTextField(
-                            value = authTokenInput,
-                            onValueChange = { authTokenInput = it; importError = null },
-                            label = { Text("auth_token") },
-                            singleLine = true,
-                            modifier = Modifier.fillMaxWidth().testTag("import_auth_token_field"),
-                        )
-
-                        OutlinedTextField(
-                            value = ct0Input,
-                            onValueChange = { ct0Input = it; importError = null },
-                            label = { Text("ct0 (CSRF token)") },
-                            singleLine = true,
-                            modifier = Modifier.fillMaxWidth().testTag("import_ct0_field"),
-                        )
-
-                        if (!importError.isNullOrBlank()) {
-                            Text(
-                                importError!!,
-                                color = MaterialTheme.colorScheme.error,
-                                style = MaterialTheme.typography.bodySmall,
-                            )
-                        }
-
-                        Spacer(Modifier.height(4.dp))
-
-                        Button(
-                            enabled = !signingIn,
-                            onClick = {
-                                importError = null
-                                signingIn = true
-                                scope.launch {
-                                    try {
-                                        app.session.importCookies(rawCookieInput, authTokenInput, ct0Input)
-                                        if (clearFirst) nav.pop()
-                                    } catch (e: CancellationException) {
-                                        throw e
-                                    } catch (e: Exception) {
-                                        importError = (e.message ?: "Could not verify X cookies")
-                                        signingIn = false
-                                    }
+                    ImportCookiesForm(
+                        rawCookieInput = rawCookieInput,
+                        authTokenInput = authTokenInput,
+                        ct0Input = ct0Input,
+                        importError = importError,
+                        signingIn = signingIn,
+                        onRawCookieChange = { rawCookieInput = it; importError = null },
+                        onAuthTokenChange = { authTokenInput = it; importError = null },
+                        onCt0Change = { ct0Input = it; importError = null },
+                        onSubmit = {
+                            if (done || signingIn) return@ImportCookiesForm
+                            importError = null
+                            done = true
+                            signingIn = true
+                            val rawSnap = rawCookieInput
+                            val authSnap = authTokenInput
+                            val ct0Snap = ct0Input
+                            scope.launch {
+                                try {
+                                    app.session.importCookies(rawSnap, authSnap, ct0Snap)
+                                    rawCookieInput = ""
+                                    authTokenInput = ""
+                                    ct0Input = ""
+                                    if (clearFirst) nav.pop()
+                                } catch (e: CancellationException) {
+                                    done = false
+                                    signingIn = false
+                                    throw e
+                                } catch (e: Exception) {
+                                    importError = e.message ?: "Could not verify X cookies"
+                                    done = false
+                                    signingIn = false
                                 }
-                            },
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .defaultMinSize(minHeight = 52.dp)
-                                .testTag("import_cookies_submit"),
-                        ) {
-                            Text("Verify & Sign In")
-                        }
-                    }
+                            }
+                        },
+                    )
                 }
 
                 if (!ready || signingIn) {
                     Loading(Modifier.align(Alignment.Center))
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun WebLoginControlStrip(
-    useDesktopMode: Boolean,
-    diagnosticsActive: Boolean,
-    hasWarning: Boolean,
-    onToggleDesktop: () -> Unit,
-    onVerifySession: () -> Unit,
-    onToggleDiagnostics: () -> Unit,
-) {
-    Surface(
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
-        tonalElevation = 1.dp,
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .horizontalScroll(rememberScrollState())
-                .padding(horizontal = 12.dp, vertical = 4.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            FilterChip(
-                selected = useDesktopMode,
-                onClick = onToggleDesktop,
-                label = { Text(if (useDesktopMode) "Desktop" else "Mobile") },
-                leadingIcon = {
-                    Icon(
-                        imageVector = if (useDesktopMode) Icons.Rounded.DesktopWindows else Icons.Rounded.Smartphone,
-                        contentDescription = null,
-                        modifier = Modifier.size(18.dp),
-                    )
-                },
-                modifier = Modifier
-                    .defaultMinSize(minHeight = 48.dp)
-                    .testTag("web_login_desktop_toggle"),
-            )
-
-            AssistChip(
-                onClick = onVerifySession,
-                label = { Text("Verify Session") },
-                leadingIcon = {
-                    Icon(
-                        imageVector = Icons.Rounded.VerifiedUser,
-                        contentDescription = null,
-                        modifier = Modifier.size(18.dp),
-                    )
-                },
-                modifier = Modifier
-                    .defaultMinSize(minHeight = 48.dp)
-                    .testTag("web_login_verify_session"),
-            )
-
-            FilterChip(
-                selected = diagnosticsActive,
-                onClick = onToggleDiagnostics,
-                label = { Text(if (hasWarning) "Issue Detected" else "Diagnostics") },
-                leadingIcon = {
-                    Icon(
-                        imageVector = if (hasWarning) Icons.Rounded.WarningAmber else Icons.Rounded.BugReport,
-                        contentDescription = null,
-                        modifier = Modifier.size(18.dp),
-                    )
-                },
-                modifier = Modifier
-                    .defaultMinSize(minHeight = 48.dp)
-                    .testTag("web_login_diagnostics_toggle"),
-            )
-        }
-    }
-}
-
-@Composable
-private fun WebLoginDiagnosticsCard(
-    chromiumVersion: String,
-    useDesktopMode: Boolean,
-    useSoftwareLayer: Boolean,
-    isEmulator: Boolean,
-    currentUrl: String,
-    loadProgress: Int,
-    hydrated: Boolean,
-    stallDetected: Boolean,
-    probeSnapshot: HydrationProbeSnapshot?,
-    lastError: String?,
-    consoleErrors: List<String>,
-    targetUrl: String,
-    onDismiss: () -> Unit,
-    onTryAlternateMode: () -> Unit,
-    onToggleSoftwareLayer: () -> Unit,
-    onResetAlternateUrl: () -> Unit,
-    onSwitchToImport: () -> Unit,
-) {
-    val isErrorState = lastError != null
-    val containerColor = if (isErrorState) {
-        MaterialTheme.colorScheme.errorContainer
-    } else {
-        MaterialTheme.colorScheme.surfaceContainerHigh
-    }
-    val contentColor = if (isErrorState) {
-        MaterialTheme.colorScheme.onErrorContainer
-    } else {
-        MaterialTheme.colorScheme.onSurface
-    }
-
-    Surface(
-        color = containerColor,
-        contentColor = contentColor,
-        shape = RoundedCornerShape(20.dp),
-        tonalElevation = 2.dp,
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 12.dp, vertical = 8.dp)
-            .testTag("web_login_diagnostics_card"),
-    ) {
-        Column(
-            modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                Icon(
-                    imageVector = when {
-                        isErrorState -> Icons.Rounded.ErrorOutline
-                        stallDetected -> Icons.Rounded.WarningAmber
-                        else -> Icons.Rounded.BugReport
-                    },
-                    contentDescription = null,
-                    modifier = Modifier.size(20.dp),
-                )
-                Text(
-                    text = when {
-                        isErrorState -> "Sign-in page error"
-                        stallDetected -> "X.com is still on the logo screen"
-                        else -> "WebView sign-in diagnostics"
-                    },
-                    style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.SemiBold,
-                    modifier = Modifier.weight(1f),
-                )
-                IconButton(
-                    onClick = onDismiss,
-                    modifier = Modifier.testTag("web_login_diagnostics_dismiss"),
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Close,
-                        contentDescription = "Hide diagnostics",
-                        modifier = Modifier.size(18.dp),
-                    )
-                }
-            }
-
-            if (lastError != null) {
-                Text(
-                    text = lastError,
-                    style = MaterialTheme.typography.bodySmall,
-                )
-            } else if (stallDetected) {
-                Text(
-                    text = "The X login script has not rendered form inputs yet. Try Desktop mode, reset to /login, or use Import Cookies.",
-                    style = MaterialTheme.typography.bodySmall,
-                )
-            }
-
-            Surface(
-                color = MaterialTheme.colorScheme.surfaceContainerLowest.copy(alpha = 0.85f),
-                contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                shape = RoundedCornerShape(12.dp),
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Column(
-                    modifier = Modifier.padding(10.dp),
-                    verticalArrangement = Arrangement.spacedBy(2.dp),
-                ) {
-                    val modeTag = if (useDesktopMode) "Desktop UA" else "Mobile UA"
-                    val layerTag = if (useSoftwareLayer) " • Software layer" else ""
-                    val envTag = if (isEmulator) " • Emulator" else ""
-                    Text(
-                        text = "Engine: Chromium $chromiumVersion • $modeTag$layerTag$envTag",
-                        style = MaterialTheme.typography.labelSmall,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    val domStatus = when {
-                        hydrated -> "Mounted (${probeSnapshot?.inputCount ?: 0} inputs, ${probeSnapshot?.interactiveCount ?: 0} controls)"
-                        stallDetected -> "Logo splash only (${probeSnapshot?.scriptCount ?: 0} scripts, state=${probeSnapshot?.readyState ?: "?"})"
-                        else -> "Loading ($loadProgress%)"
-                    }
-                    Text(
-                        text = "DOM: $domStatus",
-                        style = MaterialTheme.typography.labelSmall,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    Text(
-                        text = "URL: ${XWebViewSupport.sanitizeUrlForDisplay(currentUrl)}",
-                        style = MaterialTheme.typography.labelSmall,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    if (consoleErrors.isNotEmpty()) {
-                        Text(
-                            text = "JS Error: ${consoleErrors.last()}",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.error,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                }
-            }
-
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                FilledTonalButton(
-                    onClick = onTryAlternateMode,
-                    modifier = Modifier
-                        .defaultMinSize(minHeight = 48.dp)
-                        .testTag("web_login_try_alt_mode"),
-                ) {
-                    Text(if (useDesktopMode) "Try Mobile" else "Try Desktop")
-                }
-
-                OutlinedButton(
-                    onClick = onResetAlternateUrl,
-                    modifier = Modifier
-                        .defaultMinSize(minHeight = 48.dp)
-                        .testTag("web_login_reset_alt_url"),
-                ) {
-                    Text(if (targetUrl == XConstants.LOGIN_URL) "Reset & Try /login" else "Reset & Reload")
-                }
-
-                OutlinedButton(
-                    onClick = onToggleSoftwareLayer,
-                    modifier = Modifier
-                        .defaultMinSize(minHeight = 48.dp)
-                        .testTag("web_login_toggle_sw_layer"),
-                ) {
-                    Text(if (useSoftwareLayer) "Standard Render" else "Safe SW Render")
-                }
-
-                TextButton(
-                    onClick = onSwitchToImport,
-                    modifier = Modifier
-                        .defaultMinSize(minHeight = 48.dp)
-                        .testTag("web_login_switch_import"),
-                ) {
-                    Text("Import Cookies")
                 }
             }
         }

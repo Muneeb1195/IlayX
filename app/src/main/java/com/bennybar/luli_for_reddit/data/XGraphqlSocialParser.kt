@@ -172,7 +172,15 @@ internal object XGraphqlSocialParser {
                     participantIds = partIds,
                     participants = others,
                     isGroup = isGroup,
-                    lastMessageText = lastMsg?.text.orEmpty().ifBlank { if (lastMsg?.imageUrl?.isNotBlank() == true) "Sent an image" else "" },
+                    lastMessageText = lastMsg?.text.orEmpty().ifBlank {
+                        when {
+                            lastMsg?.resolvedMedia?.type == com.bennybar.luli_for_reddit.model.MediaType.VIDEO -> "Sent a video"
+                            lastMsg?.resolvedMedia?.type == com.bennybar.luli_for_reddit.model.MediaType.GIF -> "Sent a GIF"
+                            lastMsg?.resolvedMedia != null || lastMsg?.imageUrl?.isNotBlank() == true -> "Sent a photo"
+                            lastMsg?.sharedTweetId?.isNotBlank() == true -> "Shared a post"
+                            else -> ""
+                        }
+                    },
                     lastActivityMs = c.optString("sort_timestamp").toLongOrNull() ?: lastMsg?.timestampMs ?: 0L,
                     lastReadEventId = lastRead,
                     lastEventId = lastEvent,
@@ -184,15 +192,26 @@ internal object XGraphqlSocialParser {
         return conversations.sortedByDescending { it.lastActivityMs }
     }
 
-    fun parseDmConversationMessages(rawJson: String): List<DmMessage> {
-        val root = runCatching { JSONObject(rawJson) }.getOrNull() ?: return emptyList()
+    fun parseDmConversationMessages(rawJson: String): List<DmMessage> =
+        parseDmConversationWithUsers(rawJson).first
+
+    fun parseDmConversationWithUsers(rawJson: String): Pair<List<DmMessage>, List<XUser>> {
+        val root = runCatching { JSONObject(rawJson) }.getOrNull() ?: return emptyList<DmMessage>() to emptyList()
         val timeline = root.optJSONObject("conversation_timeline") ?: root
-        val entries = timeline.optJSONArray("entries") ?: return emptyList()
+        val users = mutableListOf<XUser>()
+        timeline.optJSONObject("users")?.let { uObj ->
+            val keys = uObj.keys()
+            while (keys.hasNext()) {
+                val uid = keys.next()
+                uObj.optJSONObject(uid)?.let { users.add(XGraphqlParser.parseLegacyUser(it)) }
+            }
+        }
+        val entries = timeline.optJSONArray("entries") ?: return emptyList<DmMessage>() to users
         val out = mutableListOf<DmMessage>()
         for (i in 0 until entries.length()) {
             parseDmEntry(entries.optJSONObject(i))?.let { out.add(it) }
         }
-        return out.sortedBy { it.timestampMs }
+        return out.sortedBy { it.timestampMs } to users
     }
 
     fun parseNativeTranslation(rawJson: String): Pair<String, String>? {
@@ -254,27 +273,172 @@ internal object XGraphqlSocialParser {
         val id = msg.optString("id").ifBlank { data.optString("id") }
         val convId = msg.optString("conversation_id")
         if (id.isBlank() || convId.isBlank()) return null
-        val photo = data.optJSONObject("attachment")?.optJSONObject("photo")?.optString("media_url_https").orEmpty()
+
+        val attachment = data.optJSONObject("attachment")
+        val mediaPair = parseDmAttachmentMedia(attachment, id)
+        val media = mediaPair?.first
+        val urlsToStrip = LinkedHashSet<String>()
+        mediaPair?.second?.forEach { if (it.isNotBlank()) urlsToStrip.add(it) }
+
+        val tweetAttach = attachment?.optJSONObject("tweet")
+        val sharedTweetId = tweetAttach?.optString("id")
+            ?.ifBlank { tweetAttach.optJSONObject("status")?.optString("id_str").orEmpty() }
+            .orEmpty()
+        val sharedTweetUrl = tweetAttach?.optString("expanded_url")
+            ?.ifBlank { tweetAttach.optString("url") }
+            .orEmpty()
+        val sharedTweetStatus = tweetAttach?.optJSONObject("status")
+        val sharedTweetAuthorHandle = sharedTweetStatus?.optJSONObject("user")?.optString("screen_name").orEmpty()
+        val sharedTweetText = sharedTweetStatus?.optString("full_text")
+            ?.ifBlank { sharedTweetStatus.optString("text") }
+            .orEmpty()
+        if (tweetAttach != null) {
+            listOf(
+                tweetAttach.optString("url"),
+                tweetAttach.optString("expanded_url"),
+                tweetAttach.optString("display_url"),
+            ).filter { it.isNotBlank() }.forEach { urlsToStrip.add(it) }
+        }
+
         val entities = data.optJSONObject("entities")
         val rawText = data.optString("text")
-        val expandedText = XGraphqlParser.expandUrls(rawText, entities, quotedShortUrl = "")
-        val cardObj = data.optJSONObject("attachment")?.optJSONObject("card")
+        val preStripped = stripAttachmentTokens(rawText, urlsToStrip)
+        val expandedRaw = XGraphqlParser.expandUrls(preStripped, entities, quotedShortUrl = "")
+        val cleanedText = stripAttachmentTokens(expandedRaw, urlsToStrip)
+            .replace(DM_MEDIA_LINK_REGEX, "")
+            .replace(Regex("[ \\t]{2,}"), " ")
+            .trim()
+
+        val cardObj = attachment?.optJSONObject("card")
         val (parsedPreview, _) = XGraphqlParser.parseLinkPreview(cardObj, entities, quotedShortUrl = "")
-        val linkPreview = parsedPreview ?: LinkUtils.extractFirstExternalUrl(expandedText)?.let { url ->
-            LinkPreview(
-                url = url,
-                displayUrl = LinkUtils.formatDisplayUrl(url),
-                domain = LinkUtils.extractHost(url),
-            )
+        val fallbackPreview = if (media == null && sharedTweetId.isBlank()) {
+            LinkUtils.extractFirstExternalUrl(cleanedText)?.let { url ->
+                LinkPreview(
+                    url = url,
+                    displayUrl = LinkUtils.formatDisplayUrl(url),
+                    domain = LinkUtils.extractHost(url),
+                )
+            }
+        } else null
+        val linkPreview = (parsedPreview ?: fallbackPreview)?.takeUnless { prev ->
+            isInternalDmMediaUrl(prev.url) || (sharedTweetId.isNotBlank() && prev.url.contains("/status/$sharedTweetId"))
         }
+
         return DmMessage(
             id = id,
             conversationId = convId,
             senderId = data.optString("sender_id"),
-            text = expandedText,
+            text = cleanedText,
             timestampMs = data.optString("time").toLongOrNull() ?: msg.optString("time").toLongOrNull() ?: 0L,
-            imageUrl = photo,
+            imageUrl = media?.previewUrl.orEmpty(),
+            media = media,
             linkPreview = linkPreview,
+            sharedTweetId = sharedTweetId,
+            sharedTweetUrl = sharedTweetUrl,
+            sharedTweetAuthorHandle = sharedTweetAuthorHandle,
+            sharedTweetText = sharedTweetText,
         )
     }
+
+    private fun parseDmAttachmentMedia(
+        attachment: JSONObject?,
+        messageId: String,
+    ): Pair<com.bennybar.luli_for_reddit.model.MediaAttachment, List<String>>? {
+        if (attachment == null) return null
+        val photoObj = attachment.optJSONObject("photo")
+        val gifObj = attachment.optJSONObject("animated_gif")
+        val videoObj = attachment.optJSONObject("video")
+        val (mediaObj, mediaType) = when {
+            videoObj != null -> videoObj to com.bennybar.luli_for_reddit.model.MediaType.VIDEO
+            gifObj != null -> gifObj to com.bennybar.luli_for_reddit.model.MediaType.GIF
+            photoObj != null -> photoObj to com.bennybar.luli_for_reddit.model.MediaType.PHOTO
+            else -> return null
+        }
+
+        val mediaUrl = mediaObj.optString("media_url_https")
+            .ifBlank { mediaObj.optString("media_url") }
+        val origInfo = mediaObj.optJSONObject("original_info")
+        val largeSize = mediaObj.optJSONObject("sizes")?.optJSONObject("large")
+        val w = origInfo?.optInt("width", 0)?.takeIf { it > 0 }
+            ?: largeSize?.optInt("w", 0)?.takeIf { it > 0 }
+            ?: 1200
+        val h = origInfo?.optInt("height", 0)?.takeIf { it > 0 }
+            ?: largeSize?.optInt("h", 0)?.takeIf { it > 0 }
+            ?: 675
+        val alt = mediaObj.optString("ext_alt_text")
+
+        var bestVideo = ""
+        var lowMp4 = ""
+        var durationMs = 0L
+        if (mediaType == com.bennybar.luli_for_reddit.model.MediaType.VIDEO ||
+            mediaType == com.bennybar.luli_for_reddit.model.MediaType.GIF
+        ) {
+            val vInfo = mediaObj.optJSONObject("video_info")
+            durationMs = vInfo?.optLong("duration_millis", 0L) ?: 0L
+            val variants = vInfo?.optJSONArray("variants")
+            val mp4s = mutableListOf<Pair<Int, String>>()
+            var hls = ""
+            if (variants != null) {
+                for (i in 0 until variants.length()) {
+                    val v = variants.optJSONObject(i) ?: continue
+                    val vUrl = v.optString("url")
+                    if (vUrl.isBlank()) continue
+                    val ct = v.optString("content_type")
+                    when {
+                        ct.contains("mp4", ignoreCase = true) -> mp4s.add(v.optInt("bitrate", 0) to vUrl)
+                        ct.contains("mpegURL", ignoreCase = true) && hls.isBlank() -> hls = vUrl
+                    }
+                }
+            }
+            val sortedMp4 = mp4s.sortedBy { it.first }
+            lowMp4 = sortedMp4.firstOrNull()?.second.orEmpty()
+            bestVideo = sortedMp4.lastOrNull()?.second?.ifBlank { hls } ?: hls
+        }
+
+        if (mediaUrl.isBlank() && bestVideo.isBlank()) return null
+
+        val att = com.bennybar.luli_for_reddit.model.MediaAttachment(
+            id = mediaObj.optString("id_str").ifBlank { "dm_media_$messageId" },
+            type = mediaType,
+            url = mediaUrl.ifBlank { bestVideo },
+            thumbnailUrl = mediaUrl,
+            videoUrl = bestVideo,
+            dataSaverVideoUrl = lowMp4.ifBlank { bestVideo },
+            width = w,
+            height = h,
+            altText = alt,
+            durationMs = durationMs,
+        )
+        val tokens = listOf(
+            mediaObj.optString("url"),
+            mediaObj.optString("expanded_url"),
+            mediaObj.optString("display_url"),
+        ).filter { it.isNotBlank() }
+        return att to tokens
+    }
+
+    private fun stripAttachmentTokens(text: String, tokens: Set<String>): String {
+        if (text.isBlank() || tokens.isEmpty()) return text
+        var out = text
+        for (tok in tokens) {
+            if (tok.isNotBlank()) {
+                out = out.replace(tok, "")
+            }
+        }
+        return out.trim()
+    }
+
+    private fun isInternalDmMediaUrl(url: String): Boolean {
+        val lower = url.lowercase()
+        return lower.contains("ton.twitter.com/") ||
+            lower.contains("ton.x.com/") ||
+            lower.contains("pic.twitter.com/") ||
+            lower.contains("pic.x.com/") ||
+            lower.contains("/messages/media/")
+    }
+
+    private val DM_MEDIA_LINK_REGEX = Regex(
+        """https?://(?:(?:www\.)?(?:x|twitter)\.com/messages/media/\S+|pic\.(?:twitter|x)\.com/\S+|ton\.(?:twitter|x)\.com/\S+)""",
+        RegexOption.IGNORE_CASE,
+    )
 }

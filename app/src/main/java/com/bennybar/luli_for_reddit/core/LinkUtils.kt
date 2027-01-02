@@ -20,10 +20,12 @@ object LinkUtils {
         "s", "t", "cxt", "cn", "ref_src", "ref_url",
     )
 
-    private val TRAILING_PUNCTUATION = setOf('.', ',', ';', ':', '!', '?', '\'', '"', '”', '’', '»')
+    private val TRAILING_PUNCTUATION = setOf(
+        '.', ',', ';', ':', '!', '?', '\'', '"', '”', '’', '»', '|', '•', '·', '—', '–', '`',
+    )
 
     private val URL_CANDIDATE_REGEX = Regex(
-        """(?:https?://|www\.)[^\s<>"]+""",
+        """(?:https?://|(?<![A-Za-z0-9_])www\.)[A-Za-z0-9\-._~:/?#\[\]@!$&'()*+,;=%]+""",
         RegexOption.IGNORE_CASE,
     )
 

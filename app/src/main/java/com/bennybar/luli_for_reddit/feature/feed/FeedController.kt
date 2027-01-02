@@ -234,11 +234,12 @@ class FeedController private constructor(
                     _state.update { cur ->
                         val existingIds = cur.tweets.mapTo(HashSet()) { it.id }
                         val added = filterTweets(page.tweets).filter { it.id !in existingIds }
+                        val nextCursor = page.bottomCursor?.takeIf { it.isNotBlank() && it != cursor }
                         cur.copy(
                             tweets = cur.tweets + added,
                             loadingMore = false,
                             loadMoreError = null,
-                            cursorBottom = if (added.isEmpty()) null else page.bottomCursor,
+                            cursorBottom = if (added.isEmpty()) null else nextCursor,
                         )
                     }
                 } catch (e: CancellationException) {
@@ -375,14 +376,38 @@ class FeedModule(private val app: AppContainer) : UserScoped {
         app.repository.communityTimeline(communityId, cursor = cursor, forceRefresh = force)
     }
 
+    private val pinnedSearchKeys = LinkedHashSet<String>()
+
+    /** Marks a search feed key as actively hosted on the back stack so memory trims don't wipe it mid-tweet. */
+    fun pinSearchFeed(query: String, tab: SearchTab) {
+        val key = searchFeedKey(query, tab)
+        synchronized(lock) { pinnedSearchKeys.add(key) }
+    }
+
+    fun unpinSearchFeed(query: String, tab: SearchTab) {
+        val key = searchFeedKey(query, tab)
+        synchronized(lock) { pinnedSearchKeys.remove(key) }
+    }
+
     /** Bounded LRU search feed cache so opening a search result and pressing Back restores loaded tweets & cursor. */
     fun searchFeed(query: String, tab: SearchTab): FeedController {
         val clean = query.trim()
-        val key = "search:${tab.name}:${clean.lowercase()}"
+        val key = searchFeedKey(clean, tab)
         return synchronized(lock) {
             searchControllers.getOrPut(key) {
-                FeedController(app) { cursor ->
-                    app.repository.searchTweets(clean, tab, cursor).getOrThrow()
+                FeedController.withForceRefresh(
+                    app = app,
+                    cacheProvider = {
+                        app.screenState.getSearch(clean)?.tabPages?.get(tab.name)
+                    },
+                ) { cursor, _ ->
+                    val page = app.repository.searchTweets(clean, tab, cursor).getOrThrow()
+                    if (cursor.isNullOrBlank() && page.tweets.isNotEmpty()) {
+                        app.screenState.updateSearch(clean) { prev ->
+                            prev.copy(tabPages = prev.tabPages + (tab.name to page))
+                        }
+                    }
+                    page
                 }
             }
         }
@@ -408,16 +433,27 @@ class FeedModule(private val app: AppContainer) : UserScoped {
         }
     }
 
-    /** Drops non-core cached controllers under OS memory pressure without disrupting core Home tabs. */
+    /** Drops non-core cached controllers under OS memory pressure without disrupting core Home tabs or active Search. */
     fun trimNonCoreCaches() {
         val evicted = synchronized(lock) {
-            val all = dynamicControllers.values.toList() + searchControllers.values.toList()
+            val dynamicEvicted = dynamicControllers.values.toList()
             dynamicControllers.clear()
-            searchControllers.clear()
-            all
+            val searchEvicted = mutableListOf<FeedController>()
+            val it = searchControllers.entries.iterator()
+            while (it.hasNext()) {
+                val entry = it.next()
+                if (entry.key !in pinnedSearchKeys) {
+                    searchEvicted.add(entry.value)
+                    it.remove()
+                }
+            }
+            dynamicEvicted + searchEvicted
         }
         evicted.forEach { it.clear() }
     }
+
+    private fun searchFeedKey(query: String, tab: SearchTab): String =
+        "search:${tab.name}:${query.trim().lowercase()}"
 
     override fun onUserChanged(username: String) {
         val all = synchronized(lock) {
@@ -427,6 +463,7 @@ class FeedModule(private val app: AppContainer) : UserScoped {
             coreControllers.clear()
             dynamicControllers.clear()
             searchControllers.clear()
+            pinnedSearchKeys.clear()
             list
         }
         all.forEach { it.clear() }

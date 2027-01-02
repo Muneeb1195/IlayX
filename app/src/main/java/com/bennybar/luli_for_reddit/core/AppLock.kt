@@ -15,28 +15,48 @@ import com.bennybar.luli_for_reddit.app
 object AppLock {
     const val AWAY_MS = 60_000L
 
+    private val stateLock = Any()
+    @Volatile
     private var unlocked = false
+    @Volatile
     private var leftAt: Long? = null
 
     /** Whether being away since [leftAt] is long enough to lock again. */
     fun expired(leftAt: Long?, now: Long): Boolean = leftAt != null && now - leftAt >= AWAY_MS
 
+    /** Pure evaluation of whether the app should present the lock gate at [now]. */
+    internal fun shouldLock(
+        appLockEnabled: Boolean,
+        isUnlocked: Boolean,
+        deviceSecure: Boolean,
+        leftAt: Long?,
+        now: Long,
+    ): Boolean {
+        if (!appLockEnabled || !deviceSecure) return false
+        val stillUnlocked = isUnlocked && !expired(leftAt, now)
+        return !stillUnlocked
+    }
+
     fun start() {
         ProcessLifecycleOwner.get().lifecycle.addObserver(object : DefaultLifecycleObserver {
             // After the activity's own onStart, which asks [locked] itself.
             override fun onStart(owner: LifecycleOwner) {
-                relockIfAway()
-                leftAt = null
+                synchronized(stateLock) {
+                    relockIfAwayLocked(SystemClock.elapsedRealtime())
+                    leftAt = null
+                }
             }
 
             override fun onStop(owner: LifecycleOwner) {
-                leftAt = SystemClock.elapsedRealtime()
+                synchronized(stateLock) {
+                    leftAt = SystemClock.elapsedRealtime()
+                }
             }
         })
     }
 
-    private fun relockIfAway() {
-        if (expired(leftAt, SystemClock.elapsedRealtime())) unlocked = false
+    private fun relockIfAwayLocked(now: Long) {
+        if (expired(leftAt, now)) unlocked = false
     }
 
     /** A phone without a screen lock has nothing to ask for: Ilay stays open. */
@@ -44,12 +64,31 @@ object AppLock {
 
     val locked: Boolean
         get() {
-            relockIfAway()
-            return app.settings.value.appLock && !unlocked && available
+            val now = SystemClock.elapsedRealtime()
+            val currentlyUnlocked = synchronized(stateLock) {
+                relockIfAwayLocked(now)
+                unlocked
+            }
+            return app.settings.value.appLock && !currentlyUnlocked && available
         }
 
     /** Unlocked, or just turned on by someone who unlocked for it. */
     fun unlock() {
-        unlocked = true
+        synchronized(stateLock) {
+            unlocked = true
+            leftAt = null
+        }
+    }
+
+    /** Test-only helper to inspect or reset internal state deterministically. */
+    internal fun resetForTest(isUnlocked: Boolean = false, leftAtMs: Long? = null) {
+        synchronized(stateLock) {
+            unlocked = isUnlocked
+            leftAt = leftAtMs
+        }
+    }
+
+    internal fun snapshotStateForTest(): Pair<Boolean, Long?> = synchronized(stateLock) {
+        unlocked to leftAt
     }
 }

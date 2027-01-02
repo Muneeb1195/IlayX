@@ -260,16 +260,20 @@ class XClient(
         account: XAccountSession,
         cursor: String? = null,
         count: Int = 20,
+        forceNetwork: Boolean = false,
+        allowBrowserHeal: Boolean = true,
     ): Result<String> {
         val vars = JSONObject()
             .put("count", count)
-            .put("includePromotedContent", false)
+            .put("includePromotedContent", true)
         if (!cursor.isNullOrBlank()) vars.put("cursor", cursor)
         return transport.executeGraphqlGet(
             operationName = "Bookmarks",
             variables = vars,
             account = account,
             refererOverride = "${XConstants.BASE_URL}/i/bookmarks",
+            forceNetwork = forceNetwork,
+            allowBrowserHeal = allowBrowserHeal,
         )
     }
 
@@ -283,7 +287,7 @@ class XClient(
         product: String = "Top",
         cursor: String? = null,
         count: Int = 20,
-        allowBrowserHeal: Boolean = false,
+        allowBrowserHeal: Boolean = true,
     ): Result<String> {
         val vars = JSONObject()
             .put("rawQuery", query)
@@ -582,10 +586,13 @@ class XClient(
         val params = linkedMapOf(
             "context" to "FETCH_DM_CONVERSATION",
             "include_profile_interstitial_type" to "1",
+            "include_ext_media_color" to "true",
             "supports_reactions" to "true",
             "cards_platform" to "Web-12",
             "include_cards" to "1",
+            "dm_users" to "true",
             "tweet_mode" to "extended",
+            "ext" to "mediaColor,altText,voiceInfo",
         )
         if (!maxId.isNullOrBlank()) params["max_id"] = maxId
         return transport.executeRestGet("/i/api/1.1/dm/conversation/$conversationId.json", params, account)

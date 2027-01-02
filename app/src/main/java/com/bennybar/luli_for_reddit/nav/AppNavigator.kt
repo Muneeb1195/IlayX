@@ -69,6 +69,7 @@ import com.bennybar.luli_for_reddit.model.XArticle
 import com.bennybar.luli_for_reddit.ui.Overlays
 import com.bennybar.luli_for_reddit.ui.friendlyError
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 
 val LocalNavigator = staticCompositionLocalOf<AppNavigator> { error("No navigator") }
@@ -89,6 +90,7 @@ class AppNavigator(
 ) {
     val snackbar = SnackbarHostState()
     var snackbarBottomPadding: Dp by mutableStateOf(0.dp)
+    private var snackbarJob: Job? = null
 
     fun push(route: Route) {
         viewers.clear()
@@ -111,6 +113,7 @@ class AppNavigator(
     }
 
     fun openTabFromSideBar(index: Int) {
+        viewers.clear()
         app.feed.openTab.value = index
         controller.popBackStack<Route.Home>(inclusive = false)
     }
@@ -129,11 +132,32 @@ class AppNavigator(
 
     fun openTweet(tweet: Tweet) {
         NavCache.putTweet(tweet)
+        app.repository.rememberTweetSnapshot(tweet)
         app.history.record(tweet)
         push(Route.Thread(tweet.id, tweet.author.handle))
     }
 
+    fun openQuotedTweet(quoted: com.bennybar.luli_for_reddit.model.QuotedTweet) {
+        if (quoted.id.isBlank()) return
+        val asTweet = quoted.toTweet()
+        if (asTweet != null) {
+            NavCache.putTweet(asTweet)
+            app.repository.rememberTweetSnapshot(asTweet)
+            app.history.record(asTweet)
+        }
+        push(Route.Thread(quoted.id, quoted.author?.handle.orEmpty()))
+    }
+
     fun openTweetId(tweetId: String, authorHandle: String = "") = push(Route.Thread(tweetId, authorHandle))
+
+    fun openUser(user: com.bennybar.luli_for_reddit.model.XUser) {
+        val clean = user.handle.trim().removePrefix("@")
+        if (clean.isNotEmpty()) {
+            NavCache.putUser(user)
+            app.repository.rememberUserSnapshot(user)
+            push(Route.User(clean))
+        }
+    }
 
     fun openUser(handle: String) {
         val clean = handle.trim().removePrefix("@")
@@ -152,8 +176,8 @@ class AppNavigator(
         push(Route.Article(tweetId, article?.title.orEmpty()))
     }
 
-    fun openDm(conversationId: String, title: String = "") =
-        push(Route.DmThread(conversationId, title))
+    fun openDm(conversationId: String, title: String = "", peerHandle: String = "") =
+        push(Route.DmThread(conversationId, title, peerHandle.trim().removePrefix("@")))
 
     fun openComposer(
         replyToTweetId: String? = null,
@@ -491,7 +515,8 @@ class AppNavigator(
         duration: SnackbarDuration = SnackbarDuration.Short,
         onAction: (() -> Unit)? = null,
     ) {
-        scope.launch {
+        snackbarJob?.cancel()
+        snackbarJob = scope.launch {
             snackbar.currentSnackbarData?.dismiss()
             val r = snackbar.showSnackbar(message, actionLabel, withDismissAction = false, duration = duration)
             if (r == SnackbarResult.ActionPerformed) onAction?.invoke()

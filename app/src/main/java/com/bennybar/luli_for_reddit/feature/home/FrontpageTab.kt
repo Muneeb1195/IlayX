@@ -61,13 +61,14 @@ import com.bennybar.luli_for_reddit.ui.Overlays
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.key
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import com.bennybar.luli_for_reddit.core.net.runCatchingCancellable
 import com.bennybar.luli_for_reddit.ui.rememberPersistentLazyListState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -89,12 +90,27 @@ import com.bennybar.luli_for_reddit.nav.LocalNavigator
 import com.bennybar.luli_for_reddit.nav.Route
 import kotlinx.coroutines.launch
 
-private sealed class HomeFeedChoice(val label: String, val tag: String, val feedKey: String) {
+internal sealed class HomeFeedChoice(val label: String, val tag: String, val feedKey: String) {
     data object IlayMix : HomeFeedChoice("Ilay Mix", "feed_tab_ilay_mix", "ilay_mix")
     data object ForYou : HomeFeedChoice("For You", "feed_tab_for_you", "for_you")
     data object Following : HomeFeedChoice("Following", "feed_tab_following", "following")
     data class PinnedList(val id: String, val name: String) : HomeFeedChoice(name, "feed_tab_list_$id", "list:$id")
     data class PinnedCommunity(val id: String, val name: String) : HomeFeedChoice(name, "feed_tab_comm_$id", "community:$id")
+}
+
+/**
+ * Resolves the active Frontpage timeline by stable [selectedFeedKey] so unpinning or reordering
+ * another pinned List/Community never silently shifts the user to a different feed.
+ */
+internal fun resolveFrontpageFeedKey(
+    availableKeys: List<String>,
+    selectedFeedKey: String,
+    defaultFeedKey: String,
+): String {
+    if (availableKeys.isEmpty()) return defaultFeedKey
+    if (selectedFeedKey in availableKeys) return selectedFeedKey
+    if (defaultFeedKey in availableKeys) return defaultFeedKey
+    return availableKeys.first()
 }
 
 /**
@@ -128,9 +144,17 @@ fun FrontpageTab(bottomBarSpace: Dp) {
         }
     }
 
-    var selectedIdx by rememberSaveable { mutableIntStateOf(if (settings.defaultHomeFollowing) 2 else 0) }
-    val safeIdx = selectedIdx.coerceIn(0, choices.lastIndex)
-    val active = choices[safeIdx]
+    val defaultFeedKey = if (settings.defaultHomeFollowing) HomeFeedChoice.Following.feedKey else HomeFeedChoice.IlayMix.feedKey
+    var selectedFeedKey by rememberSaveable { mutableStateOf(defaultFeedKey) }
+    val resolvedFeedKey = resolveFrontpageFeedKey(
+        availableKeys = choices.map { it.feedKey },
+        selectedFeedKey = selectedFeedKey,
+        defaultFeedKey = defaultFeedKey,
+    )
+    LaunchedEffect(resolvedFeedKey) {
+        if (selectedFeedKey != resolvedFeedKey) selectedFeedKey = resolvedFeedKey
+    }
+    val active = choices.firstOrNull { it.feedKey == resolvedFeedKey } ?: choices.first()
 
     val controller = remember(active) {
         when (active) {
@@ -191,15 +215,20 @@ fun FrontpageTab(bottomBarSpace: Dp) {
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 modifier = Modifier.fillMaxWidth(),
             ) {
-                itemsIndexed(choices, key = { _, c -> c.feedKey }) { idx, item ->
+                itemsIndexed(
+                    choices,
+                    key = { _, c -> c.feedKey },
+                    contentType = { _, _ -> "timeline_pill" },
+                ) { _, item ->
+                    val isSelected = item.feedKey == active.feedKey
                     ExpressiveTimelinePill(
                         label = item.label,
-                        selected = idx == safeIdx,
+                        selected = isSelected,
                         tag = item.tag,
                         onClick = {
-                            if (idx != safeIdx) {
+                            if (!isSelected) {
                                 Haptics.selection(view)
-                                selectedIdx = idx
+                                selectedFeedKey = item.feedKey
                                 resetBottomBar?.invoke()
                             }
                         },
@@ -311,10 +340,11 @@ private fun showHomeQuickMenu(nav: com.bennybar.luli_for_reddit.nav.AppNavigator
         Overlays.show<Unit> { done ->
             val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
             val scope = rememberCoroutineScope()
-            val close: () -> Unit = {
+            val closeAndThen: ((() -> Unit)?) -> Unit = { after ->
                 scope.launch {
-                    runCatching { sheetState.hide() }
+                    runCatchingCancellable { sheetState.hide() }
                     done(null)
+                    after?.invoke()
                 }
             }
             ModalBottomSheet(onDismissRequest = { done(null) }, sheetState = sheetState) {
@@ -385,8 +415,7 @@ private fun showHomeQuickMenu(nav: com.bennybar.luli_for_reddit.nav.AppNavigator
                     }
                     MenuGroup {
                         item("Browse media", Icons.Outlined.VideoLibrary) {
-                            close()
-                            nav.push(Route.MediaBrowser(feedKey))
+                            closeAndThen { nav.push(Route.MediaBrowser(feedKey)) }
                         }
                         item("Autoplay media", Icons.Outlined.PlayCircleOutline, trailing = {
                             Switch(checked = s.autoplayMedia, onCheckedChange = null)
@@ -398,8 +427,7 @@ private fun showHomeQuickMenu(nav: com.bennybar.luli_for_reddit.nav.AppNavigator
                             Switch(checked = s.hideReadPosts, onCheckedChange = null)
                         }) { app.settings.setHideReadPosts(!s.hideReadPosts) }
                         item("Settings", Icons.Rounded.Settings) {
-                            close()
-                            nav.push(Route.Settings)
+                            closeAndThen { nav.push(Route.Settings) }
                         }
                     }
                 }

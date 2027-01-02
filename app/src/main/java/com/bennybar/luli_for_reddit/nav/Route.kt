@@ -44,7 +44,11 @@ sealed interface Route {
 
     /** Notifications & Direct Messages Inbox + individual DM chat thread. */
     @Serializable data class Inbox(val initialTab: Int = 0) : Route
-    @Serializable data class DmThread(val conversationId: String, val title: String) : Route
+    @Serializable data class DmThread(
+        val conversationId: String,
+        val title: String,
+        val peerHandle: String = "",
+    ) : Route
 
     /** Bookmarks, Reading History, Offline Read Later, Drafts, Daily Digest, AI Summaries, Browse Media. */
     @Serializable data object Bookmarks : Route

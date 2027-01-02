@@ -1,6 +1,7 @@
 package com.bennybar.luli_for_reddit.feature.foryou
 
 import com.bennybar.luli_for_reddit.AppContainer
+import com.bennybar.luli_for_reddit.core.net.XApiException
 import com.bennybar.luli_for_reddit.core.net.runCatchingCancellable
 import com.bennybar.luli_for_reddit.model.TimelinePage
 import com.bennybar.luli_for_reddit.model.Tweet
@@ -14,6 +15,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import java.net.SocketTimeoutException
 
 /**
  * On-device "For You" engine (Ilay Mix) for X.
@@ -56,6 +58,7 @@ class ForYouModule(private val c: AppContainer) : UserScoped {
         typeStats.clear()
         impressions.clear()
         _meta.value = emptyMap()
+        learner.resetSession()
     }
 
     fun reasonFor(tweetId: String): String? = _meta.value[tweetId]?.reason
@@ -100,12 +103,14 @@ class ForYouModule(private val c: AppContainer) : UserScoped {
         forceRefresh: Boolean = false,
         onPartial: (TimelinePage) -> Unit = {},
     ): TimelinePage = coroutineScope {
-        val pinnedListId = c.settings.value.pinnedListIds.firstOrNull()
+        val pinnedListId = c.settings.value.pinnedListIds.firstOrNull()?.takeIf { it.isNotBlank() }
+        val totalSources = if (pinnedListId != null) 3 else 2
         val lock = Mutex()
         var forYouPage: TimelinePage? = null
         var followingPage: TimelinePage? = null
         var listPage: TimelinePage? = null
         var emittedPartial = false
+        var completedSources = 0
 
         suspend fun buildRankedPage(mergeMeta: Boolean): TimelinePage {
             val (fySnap, flSnap, lsSnap) = lock.withLock {
@@ -126,57 +131,74 @@ class ForYouModule(private val c: AppContainer) : UserScoped {
             return TimelinePage(tweets = result.ranked, bottomCursor = cursor)
         }
 
+        suspend fun fetchSource(timeoutMs: Long, block: suspend () -> TimelinePage): Result<TimelinePage> =
+            kotlinx.coroutines.withTimeoutOrNull(timeoutMs) {
+                runCatchingCancellable { block() }
+            } ?: Result.failure(SocketTimeoutException("Timed out loading Ilay Mix source"))
+
         val forYouJob = async {
-            val page = kotlinx.coroutines.withTimeoutOrNull(PRIMARY_SOURCE_TIMEOUT_MS) {
-                runCatchingCancellable { c.repository.homeTimeline(forYou = true, forceRefresh = forceRefresh) }.getOrNull()
+            val res = fetchSource(PRIMARY_SOURCE_TIMEOUT_MS) {
+                c.repository.homeTimeline(forYou = true, forceRefresh = forceRefresh)
             }
-            if (page != null && page.tweets.isNotEmpty()) {
-                val partial = lock.withLock {
+            val page = res.getOrNull()
+            val shouldEmitPartial = lock.withLock {
+                completedSources++
+                if (page != null && page.tweets.isNotEmpty()) {
                     forYouPage = page
-                    if (!emittedPartial) {
+                    if (!emittedPartial && completedSources < totalSources) {
                         emittedPartial = true
                         true
                     } else false
-                }
-                if (partial) onPartial(buildRankedPage(mergeMeta = true))
+                } else false
             }
-            page
+            if (shouldEmitPartial) onPartial(buildRankedPage(mergeMeta = true))
+            res
         }
 
         val followingJob = async {
-            val page = kotlinx.coroutines.withTimeoutOrNull(SECONDARY_SOURCE_TIMEOUT_MS) {
-                runCatchingCancellable { c.repository.homeTimeline(forYou = false, forceRefresh = forceRefresh) }.getOrNull()
+            val res = fetchSource(SECONDARY_SOURCE_TIMEOUT_MS) {
+                c.repository.homeTimeline(forYou = false, forceRefresh = forceRefresh)
             }
-            if (page != null && page.tweets.isNotEmpty()) {
-                val partial = lock.withLock {
+            val page = res.getOrNull()
+            val shouldEmitPartial = lock.withLock {
+                completedSources++
+                if (page != null && page.tweets.isNotEmpty()) {
                     followingPage = page
-                    if (!emittedPartial) {
+                    if (!emittedPartial && completedSources < totalSources) {
                         emittedPartial = true
                         true
                     } else false
-                }
-                if (partial) onPartial(buildRankedPage(mergeMeta = true))
+                } else false
             }
-            page
+            if (shouldEmitPartial) onPartial(buildRankedPage(mergeMeta = true))
+            res
         }
 
         val listJob = async {
-            if (pinnedListId.isNullOrBlank()) null
-            else kotlinx.coroutines.withTimeoutOrNull(SECONDARY_SOURCE_TIMEOUT_MS) {
-                runCatchingCancellable { c.repository.listTimeline(pinnedListId, forceRefresh = forceRefresh) }.getOrNull()
-            }?.also { page ->
-                if (page.tweets.isNotEmpty()) {
-                    lock.withLock { listPage = page }
+            if (pinnedListId == null) null
+            else {
+                val res = fetchSource(SECONDARY_SOURCE_TIMEOUT_MS) {
+                    c.repository.listTimeline(pinnedListId, forceRefresh = forceRefresh)
                 }
+                val page = res.getOrNull()
+                lock.withLock {
+                    completedSources++
+                    if (page != null && page.tweets.isNotEmpty()) listPage = page
+                }
+                res
             }
         }
 
-        forYouJob.await()
-        followingJob.await()
-        listJob.await()
+        val sourceResults = listOfNotNull(forYouJob.await(), followingJob.await(), listJob.await())
 
         val finalPage = buildRankedPage(mergeMeta = false)
-        if (finalPage.tweets.isNotEmpty()) finalPage else loadCachedIlayMix() ?: TimelinePage(emptyList())
+        if (finalPage.tweets.isNotEmpty()) return@coroutineScope finalPage
+
+        val cached = loadCachedIlayMix()
+        if (cached != null && cached.tweets.isNotEmpty()) return@coroutineScope cached
+
+        resolveIlayMixFailure(sourceResults)?.let { throw it }
+        TimelinePage(emptyList())
     }
 
     /** Paginates Ilay Mix using a composite cursor emitted by [loadIlayMixProgressive]. */
@@ -258,6 +280,19 @@ class ForYouModule(private val c: AppContainer) : UserScoped {
                 if (idx++ >= drop) out[k] = v
             }
             return out
+        }
+
+        /**
+         * Returns the highest-priority failure to surface when ALL attempted Ilay Mix sources failed
+         * and no cached posts exist. Returns `null` if at least one source succeeded cleanly.
+         */
+        internal fun resolveIlayMixFailure(results: List<Result<TimelinePage>>): Throwable? {
+            if (results.isEmpty() || results.any { it.isSuccess }) return null
+            val errors = results.mapNotNull { it.exceptionOrNull() }
+            if (errors.isEmpty()) return null
+            return errors.firstOrNull { it is XApiException.AuthOrChallengeError }
+                ?: errors.firstOrNull { it is XApiException.RateLimited }
+                ?: errors.first()
         }
     }
 }

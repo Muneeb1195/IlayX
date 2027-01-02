@@ -52,6 +52,7 @@ private const val DOWNLOAD_UA =
 private val downloadClient by lazy {
     Http.client.newBuilder()
         .dns(LinkPreviewResolver.SafePublicDns)
+        .addInterceptor(com.bennybar.luli_for_reddit.core.net.XMediaAuth.interceptor { app.session.account })
         .readTimeout(90, TimeUnit.SECONDS)
         .build()
 }

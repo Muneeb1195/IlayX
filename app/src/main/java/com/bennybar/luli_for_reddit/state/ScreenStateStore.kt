@@ -11,6 +11,9 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
+import com.bennybar.luli_for_reddit.model.DmMessage
+import com.bennybar.luli_for_reddit.model.TimelinePage
+
 /** Saved vertical scroll anchor for any LazyColumn/LazyList. */
 data class ScrollAnchor(
     val index: Int = 0,
@@ -34,12 +37,20 @@ data class ThreadSnapshot(
     val fetchedAtMs: Long = 0L,
 )
 
-/** In-memory per-query search side data (people header, People tab users, typeahead suggestions). */
+/** In-memory per-query search side data (people header, People tab users, typeahead suggestions, tab feeds). */
 data class SearchQuerySnapshot(
     val peopleHeader: List<XUser> = emptyList(),
     val peopleUsers: List<XUser> = emptyList(),
     val suggestions: UniversalSearchSuggestions = UniversalSearchSuggestions(),
     val suggestionsQuery: String = "",
+    val tabPages: Map<String, TimelinePage> = emptyMap(),
+)
+
+/** In-memory DM conversation snapshot so returning from a contact profile restores messages instantly. */
+data class DmThreadSnapshot(
+    val messages: List<DmMessage> = emptyList(),
+    val peer: XUser? = null,
+    val fetchedAtMs: Long = 0L,
 )
 
 /**
@@ -64,6 +75,7 @@ class ScreenStateStore(
     private val profiles = lruMap<String, ProfileSnapshot>(maxProfiles)
     private val threads = lruMap<String, ThreadSnapshot>(maxThreads)
     private val searchQueries = lruMap<String, SearchQuerySnapshot>(maxSearchQueries)
+    private val dmThreads = lruMap<String, DmThreadSnapshot>(24)
 
     private var cachedTrends: List<TrendItem> = emptyList()
     private var trendsFetchedAtMs: Long = 0L
@@ -161,6 +173,31 @@ class ScreenStateStore(
         searchQueries[k] = next
     }
 
+    // ── DM Conversations ─────────────────────────────────────────────────────────
+
+    fun getDmThread(conversationId: String): DmThreadSnapshot? = synchronized(lock) {
+        if (conversationId.isBlank()) null else dmThreads[conversationId]
+    }
+
+    fun putDmThread(
+        conversationId: String,
+        messages: List<DmMessage>,
+        peer: XUser? = null,
+        nowMs: Long = System.currentTimeMillis(),
+    ) = synchronized(lock) {
+        if (conversationId.isBlank()) return@synchronized
+        val prev = dmThreads[conversationId]
+        dmThreads[conversationId] = DmThreadSnapshot(
+            messages = messages,
+            peer = peer ?: prev?.peer,
+            fetchedAtMs = nowMs,
+        )
+    }
+
+    fun invalidateDmThread(conversationId: String) = synchronized(lock) {
+        if (conversationId.isNotBlank()) dmThreads.remove(conversationId)
+    }
+
     // ── Explore trends ───────────────────────────────────────────────────────────
 
     fun getTrends(): Pair<List<TrendItem>, Long> = synchronized(lock) {
@@ -226,6 +263,7 @@ class ScreenStateStore(
         profiles.clear()
         threads.clear()
         searchQueries.clear()
+        dmThreads.clear()
         cachedTrends = emptyList()
         trendsFetchedAtMs = 0L
         cachedLists = emptyList()

@@ -98,13 +98,67 @@ object RedditMarkdownParser {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, MdDocument>?) = size > 600
     }
 
+    internal const val MAX_CACHED_INPUT_LENGTH = 20_000
+
+    private val mentionLinkRe = Regex("""^/?[ru]/[A-Za-z0-9_][A-Za-z0-9_-]+$""")
+
+    /** True only for safe http/https URLs with a non-blank host (used for embedded markdown images). */
+    internal fun isSafeMarkdownImageUrl(rawUrl: String?): Boolean {
+        val trimmed = rawUrl?.trim().orEmpty()
+        if (trimmed.isEmpty()) return false
+        val colon = trimmed.indexOf(':')
+        if (colon <= 0) return false
+        val scheme = trimmed.substring(0, colon).lowercase()
+        if (scheme != "https" && scheme != "http") return false
+        val uri = runCatching { java.net.URI(trimmed) }.getOrNull() ?: return false
+        return !uri.host.isNullOrBlank()
+    }
+
+    /**
+     * Defense-in-depth scheme gate for clickable markdown links. Allows safe external links
+     * (`https`, `http`, `mailto` with a valid host/recipient) and relative `r/` / `u/` mentions,
+     * rejecting `javascript:`, `data:`, `file:`, `intent:`, and malformed URLs.
+     */
+    internal fun isSafeMarkdownLinkUrl(rawUrl: String?): Boolean {
+        val trimmed = rawUrl?.trim().orEmpty()
+        if (trimmed.isEmpty()) return false
+        if (mentionLinkRe.matches(trimmed)) return true
+        return com.bennybar.luli_for_reddit.core.XDeepLinks.isSafeExternalUrl(trimmed)
+    }
+
+    /**
+     * Clamps a spoiler span `[start, end)` to `[0, textLength]` so stale `TextLayoutResult`
+     * measurements can never throw `IndexOutOfBoundsException` during drawing.
+     * Returns `(fromInclusive, toExclusive)` with `0 <= fromInclusive < toExclusive <= textLength`,
+     * or `null` if empty.
+     */
+    internal fun clampSpoilerRange(start: Int, end: Int, textLength: Int): Pair<Int, Int>? {
+        if (textLength <= 0) return null
+        val from = start.coerceIn(0, textLength)
+        val to = end.coerceIn(from, textLength)
+        return if (to > from) from to to else null
+    }
+
+    /**
+     * Validates a tapped character offset against [textLength] before querying
+     * `AnnotatedString.getLinkAnnotations(o, o + 1)`.
+     */
+    internal fun clampLinkTapOffset(offset: Int, textLength: Int): Int? =
+        if (textLength > 0 && offset in 0 until textLength) offset else null
+
     /** Parses (or returns the cached parse of) [text]. Thread-safe. */
     fun parse(text: String): MdDocument {
-        synchronized(cache) { cache[text]?.let { return it } }
+        if (text.length <= MAX_CACHED_INPUT_LENGTH) {
+            synchronized(cache) { cache[text]?.let { return it } }
+        }
         val doc = parseUncached(text)
-        synchronized(cache) { cache[text] = doc }
+        if (text.length <= MAX_CACHED_INPUT_LENGTH) {
+            synchronized(cache) { cache[text] = doc }
+        }
         return doc
     }
+
+    internal fun isCachedForTest(text: String): Boolean = synchronized(cache) { cache.containsKey(text) }
 
     fun parseUncached(text: String): MdDocument {
         val src = if (text.contains(">!")) spoilerRe.replace(text) { "$OPEN${it.groupValues[1]}$CLOSE" } else text

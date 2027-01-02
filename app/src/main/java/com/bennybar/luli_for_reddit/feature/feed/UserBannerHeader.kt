@@ -86,7 +86,7 @@ fun UserBannerHeader(
             XAvatar(
                 user = user,
                 size = 72.dp,
-                onClick = { user.avatarUrl?.let(onOpenAvatar) },
+                onClick = user.avatarUrl.takeIf { it.isNotBlank() }?.let { url -> { onOpenAvatar(url) } },
             )
         }
     }

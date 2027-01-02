@@ -753,6 +753,7 @@ class XEndpointRegistry(
             "HomeTimeline",
             "TweetDetail",
             "SearchTimeline",
+            "Bookmarks",
             "UserTweets",
             "UserTweetsAndReplies",
             "UserHighlightsTweets",
@@ -847,6 +848,7 @@ class XEndpointRegistry(
             val keywords = domainKeywordsFor(targetOperation)
             val mainAndCore = mutableListOf<String>()
             val domainPriority = mutableListOf<String>()
+            val criticalLazy = mutableListOf<String>()
             val secondary = mutableListOf<String>()
             for (url in urls) {
                 val lower = url.substringAfterLast('/').lowercase()
@@ -856,10 +858,12 @@ class XEndpointRegistry(
                         mainAndCore.add(url)
                     keywords.any { lower.contains(it) } ->
                         domainPriority.add(url)
-                    lower.contains("search") || lower.contains("profile") ||
+                    lower.contains("search") || lower.contains("bookmark") ->
+                        criticalLazy.add(url)
+                    lower.contains("profile") ||
                         lower.contains("highlight") || lower.contains("replies") ||
                         lower.contains("likes") || lower.contains("media") ||
-                        lower.contains("bookmark") || lower.contains("list") ||
+                        lower.contains("list") ||
                         lower.contains("communit") || lower.contains("tweetdetail") ||
                         lower.contains("compose") || lower.contains("home") ||
                         lower.contains("bundle.") || lower.contains("shared~") ->
@@ -869,6 +873,7 @@ class XEndpointRegistry(
             val ordered = LinkedHashSet<String>()
             ordered.addAll(mainAndCore)
             ordered.addAll(domainPriority)
+            ordered.addAll(criticalLazy)
             ordered.addAll(secondary)
             return ordered.take(maxChunks)
         }

@@ -573,10 +573,10 @@ internal fun TweetStandardBody(
         XAvatar(
             user = effective.author,
             size = if (isFocal) 46.dp else 40.dp,
-            onClick = { nav.openUser(effective.author.handle) },
+            onClick = { nav.openUser(effective.author) },
         )
         Spacer(Modifier.width(10.dp))
-        Column(Modifier.weight(1f).clickable { nav.openUser(effective.author.handle) }) {
+        Column(Modifier.weight(1f).clickable { nav.openUser(effective.author) }) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
                     effective.author.displayName.ifBlank { effective.author.handle },
@@ -703,7 +703,7 @@ internal fun TweetStandardBody(
     effective.quotedTweet?.let { quoted ->
         Spacer(Modifier.height(10.dp))
         QuotedTweetCard(quoted) {
-            if (quoted.id.isNotBlank()) nav.openTweetId(quoted.id, quoted.author?.handle.orEmpty())
+            if (quoted.id.isNotBlank()) nav.openQuotedTweet(quoted)
         }
     }
 

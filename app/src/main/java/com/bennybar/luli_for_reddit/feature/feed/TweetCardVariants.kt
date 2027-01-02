@@ -183,7 +183,7 @@ internal fun MiniTweetCard(
     ) {
         Column(Modifier.padding(horizontal = 14.dp, vertical = 12.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                XAvatar(effective.author, size = 24.dp, onClick = { nav.openUser(effective.author.handle) })
+                XAvatar(effective.author, size = 24.dp, onClick = { nav.openUser(effective.author) })
                 Spacer(Modifier.width(8.dp))
                 Text(
                     effective.author.displayName.ifBlank { effective.author.handle },
@@ -288,9 +288,9 @@ internal fun CompactCardsTweetCard(
     ) {
         Column(Modifier.padding(start = 14.dp, top = 14.dp, end = 14.dp, bottom = 10.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                XAvatar(effective.author, size = 36.dp, onClick = { nav.openUser(effective.author.handle) })
+                XAvatar(effective.author, size = 36.dp, onClick = { nav.openUser(effective.author) })
                 Spacer(Modifier.width(10.dp))
-                Column(Modifier.weight(1f).clickable { nav.openUser(effective.author.handle) }) {
+                Column(Modifier.weight(1f).clickable { nav.openUser(effective.author) }) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text(
                             effective.author.displayName.ifBlank { effective.author.handle },

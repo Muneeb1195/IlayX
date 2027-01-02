@@ -65,8 +65,8 @@ import com.bennybar.luli_for_reddit.auth.SessionState
 import com.bennybar.luli_for_reddit.core.Analytics
 import com.bennybar.luli_for_reddit.core.AppLock
 import com.bennybar.luli_for_reddit.core.LauncherShortcuts
+import com.bennybar.luli_for_reddit.core.XDeepLinks
 import com.bennybar.luli_for_reddit.core.isTcoLink
-import com.bennybar.luli_for_reddit.core.isXHost
 import com.bennybar.luli_for_reddit.core.resolveTcoLink
 import com.bennybar.luli_for_reddit.core.routeForXUrl
 import com.bennybar.luli_for_reddit.core.xUrlInText
@@ -171,7 +171,7 @@ class IlayActivity : ComponentActivity() {
             return
         }
         if (!shared && intent.action != Intent.ACTION_VIEW) return
-        if (!isXHost(rawUri.host) && !isTcoLink(rawUri)) return
+        if (!XDeepLinks.isAllowedIncomingXIntentUri(rawUri.scheme, rawUri.host)) return
         val uri = if (rawUri.scheme.equals("http", ignoreCase = true)) {
             rawUri.buildUpon().scheme("https").build()
         } else {
@@ -200,6 +200,9 @@ class IlayActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
+        // Restore content visibility after LockActivity unlocks even in multi-window / foldable
+        // modes where onStop/onStart may not run on the underlying activity.
+        findViewById<View>(android.R.id.content).visibility = if (AppLock.locked) View.INVISIBLE else View.VISIBLE
         app.session.reloadIfNeeded()
         app.updater.onResumeRecheckPermission()
         val now = System.currentTimeMillis()
@@ -237,8 +240,8 @@ private fun AppRoot(pendingLink: MutableStateFlow<Uri?>) {
     val start: Route = remember { if (showHome) Route.Home else Route.Login }
 
     LaunchedEffect(showHome) {
-        val route = controller.currentDestination?.route.orEmpty()
-        val atLogin = route.contains("Login")
+        val dest = controller.currentDestination
+        val atLogin = dest?.hasRoute<Route.Login>() == true || dest?.hasRoute<Route.WebLogin>() == true
         if (showHome && atLogin) navigator.resetTo(Route.Home)
         if (!showHome && !atLogin) navigator.resetTo(Route.Login)
     }
@@ -255,12 +258,10 @@ private fun AppRoot(pendingLink: MutableStateFlow<Uri?>) {
             navigator.push(Route.Compose())
             return@LaunchedEffect
         }
-        navigator.scope.launch {
-            val target = if (isTcoLink(uri)) resolveTcoLink(uri) ?: uri else uri
-            val route = routeForXUrl(target)
-            if (route != null) navigator.pushFromLink(route)
-            else navigator.openInBrowser(target)
-        }
+        val target = if (isTcoLink(uri)) resolveTcoLink(uri) ?: uri else uri
+        val route = routeForXUrl(target)
+        if (route != null) navigator.pushFromLink(route)
+        else navigator.openInBrowser(target)
     }
 
     CompositionLocalProvider(LocalNavigator provides navigator) {
@@ -352,7 +353,7 @@ private fun AppRoot(pendingLink: MutableStateFlow<Uri?>) {
                             }
                             screen<Route.DmThread> {
                                 val r = it.toRoute<Route.DmThread>()
-                                DmThreadScreen(r.conversationId, r.title)
+                                DmThreadScreen(r.conversationId, r.title, r.peerHandle)
                             }
                             screen<Route.Bookmarks> { BookmarksScreen() }
                             screen<Route.History> { HistoryScreen() }

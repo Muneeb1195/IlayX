@@ -73,6 +73,17 @@ object XDeepLinks {
         return h in X_HOSTS || matchesDomain(h, "x.com") || matchesDomain(h, "twitter.com")
     }
 
+    /**
+     * Validates an external VIEW/SEND intent URI before accepting it into Ilay's link router.
+     * Requires an explicit `http` or `https` scheme plus an allowed X/Twitter/`t.co` host so
+     * crafted `javascript://x.com`, `file://x.com`, or `intent://` URIs are always rejected.
+     */
+    fun isAllowedIncomingXIntentUri(scheme: String?, host: String?): Boolean {
+        val s = scheme?.lowercase()?.trim() ?: return false
+        if (s != "https" && s != "http") return false
+        return isXHost(host)
+    }
+
     fun isTcoShortLink(url: String?): Boolean {
         val normalized = LinkUtils.normalizeUrl(url)
         if (normalized.isEmpty()) return false

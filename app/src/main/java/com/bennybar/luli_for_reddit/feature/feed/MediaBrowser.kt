@@ -203,7 +203,7 @@ fun MediaBrowserScreen(feedKey: String = "home") {
                                         .clickable { nav.openTweet(tweet) },
                                 ) {
                                     Row(verticalAlignment = Alignment.CenterVertically) {
-                                        XAvatar(tweet.author, size = 32.dp) { nav.openUser(tweet.author.handle) }
+                                        XAvatar(tweet.author, size = 32.dp) { nav.openUser(tweet.author) }
                                         Spacer(Modifier.width(8.dp))
                                         Text(
                                             "@${tweet.author.handle}",

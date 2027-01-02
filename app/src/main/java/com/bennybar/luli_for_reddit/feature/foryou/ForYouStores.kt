@@ -70,16 +70,27 @@ class WeightedMapStore(
                 val obj = JSONObject(raw)
                 val keys = obj.keys()
                 while (keys.hasNext()) {
-                    val k = keys.next()
-                    val v = obj.optDouble(k, 0.0)
-                    if (v.isFinite() && v != 0.0) parsed[k] = v
+                    val rawKey = keys.next()
+                    val k = rawKey.trim().lowercase().removePrefix("@")
+                    val v = obj.optDouble(rawKey, 0.0)
+                    if (k.isNotBlank() && v.isFinite() && v != 0.0) {
+                        parsed[k] = v.coerceIn(-6.0, 12.0)
+                    }
                 }
             }
+        }
+        val bounded = if (parsed.size > maxEntries) {
+            parsed.entries
+                .sortedByDescending { kotlin.math.abs(it.value) }
+                .take(maxEntries)
+                .associateTo(LinkedHashMap()) { it.key to it.value }
+        } else {
+            parsed
         }
         synchronized(lock) {
             key = nextKey
             data.clear()
-            data.putAll(parsed)
+            data.putAll(bounded)
         }
     }
 
@@ -137,7 +148,13 @@ class TypeStatsStore(
                 while (keys.hasNext()) {
                     val k = keys.next()
                     val arr = obj.optJSONArray(k) ?: continue
-                    if (arr.length() >= 2) parsed[k] = arr.optDouble(0, 0.0) to arr.optDouble(1, 0.0)
+                    if (arr.length() >= 2) {
+                        val seen = arr.optDouble(0, -1.0)
+                        val engaged = arr.optDouble(1, -1.0)
+                        if (k.isNotBlank() && seen.isFinite() && engaged.isFinite() && seen >= 0.0 && engaged >= 0.0) {
+                            parsed[k] = seen to engaged
+                        }
+                    }
                 }
             }
         }
@@ -204,9 +221,16 @@ class ImpressionStore(
                 val keys = obj.keys()
                 while (keys.hasNext()) {
                     val k = keys.next()
-                    parsed[k] = obj.optInt(k, 1)
+                    val count = obj.optInt(k, 0)
+                    if (k.isNotBlank() && count > 0) {
+                        parsed[k] = count
+                    }
                 }
             }
+        }
+        while (parsed.size > maxEntries) {
+            val first = parsed.keys.firstOrNull() ?: break
+            parsed.remove(first)
         }
         synchronized(lock) {
             key = nextKey
@@ -260,8 +284,8 @@ class ExplicitPrefsStore(private val prefs: Prefs) {
         } else {
             runCatching {
                 val obj = JSONObject(raw)
-                val authors = readIntMap(obj.optJSONObject("authors"))
-                val keywords = readIntMap(obj.optJSONObject("keywords"))
+                val authors = readIntMap(obj.optJSONObject("authors"), prefixToStrip = "@")
+                val keywords = readIntMap(obj.optJSONObject("keywords"), prefixToStrip = "#")
                 ExplicitPrefs(authors, keywords)
             }.getOrDefault(ExplicitPrefs())
         }
@@ -314,14 +338,15 @@ class ExplicitPrefsStore(private val prefs: Prefs) {
         prefs.setString(targetKey, obj.toString())
     }
 
-    private fun readIntMap(obj: JSONObject?): Map<String, Int> {
+    private fun readIntMap(obj: JSONObject?, prefixToStrip: String): Map<String, Int> {
         if (obj == null) return emptyMap()
         val out = LinkedHashMap<String, Int>()
         val keys = obj.keys()
         while (keys.hasNext()) {
-            val k = keys.next()
-            val v = obj.optInt(k, 0)
-            if (v != 0) out[k] = v
+            val rawKey = keys.next()
+            val k = rawKey.trim().lowercase().removePrefix(prefixToStrip)
+            val v = obj.optInt(rawKey, 0)
+            if (k.isNotBlank() && v != 0) out[k] = v.coerceIn(-1, 1)
         }
         return out
     }

@@ -152,9 +152,16 @@ import kotlinx.coroutines.withContext
  * autoplay must never pause the user's music.
  */
 @OptIn(UnstableApi::class)
+private val videoHttpClient by lazy {
+    Http.client.newBuilder()
+        .addInterceptor(com.bennybar.luli_for_reddit.core.net.XMediaAuth.interceptor { app.session.account })
+        .build()
+}
+
+@OptIn(UnstableApi::class)
 internal fun buildPlayer(context: Context, audioFocus: Boolean): ExoPlayer {
     val ua = runCatching { app.browserIdentity.userAgent }.getOrDefault(XConstants.DESKTOP_USER_AGENT)
-    val upstream = OkHttpDataSource.Factory(Http.client).setUserAgent(ua)
+    val upstream = OkHttpDataSource.Factory(videoHttpClient).setUserAgent(ua)
     // One disk cache for the feed and the full-screen player: opening a clip
     // that was playing in the feed reuses its playlists and chunks, and loops never re-download.
     val data = CacheDataSource.Factory()
@@ -204,7 +211,7 @@ internal suspend fun prewarmVideoPrefix(context: Context, url: String) {
     if (url.isBlank() || prewarmedVideoUrls.put(url, true) != null) return
     withContext(Dispatchers.IO) {
         val ua = runCatching { app.browserIdentity.userAgent }.getOrDefault(XConstants.DESKTOP_USER_AGENT)
-        val upstream = OkHttpDataSource.Factory(Http.client).setUserAgent(ua)
+        val upstream = OkHttpDataSource.Factory(videoHttpClient).setUserAgent(ua)
         val dataSource = CacheDataSource.Factory()
             .setCache(videoCache(context))
             .setUpstreamDataSourceFactory(upstream)

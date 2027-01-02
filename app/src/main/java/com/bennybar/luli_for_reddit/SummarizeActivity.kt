@@ -12,35 +12,48 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.bennybar.luli_for_reddit.core.AppLock
+import com.bennybar.luli_for_reddit.core.XDeepLinks
 import com.bennybar.luli_for_reddit.core.xUrlInText
 import com.bennybar.luli_for_reddit.feature.post.SharedSummarySheet
 import com.bennybar.luli_for_reddit.ui.theme.IlayTheme
+import kotlinx.coroutines.flow.MutableStateFlow
 
 /** "Summarize with Ilay" in the Android share sheet for X links. */
 class SummarizeActivity : ComponentActivity() {
+    private val sharedLink = MutableStateFlow<String?>(null)
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge(
             statusBarStyle = SystemBarStyle.auto(android.graphics.Color.TRANSPARENT, android.graphics.Color.TRANSPARENT),
             navigationBarStyle = SystemBarStyle.auto(android.graphics.Color.TRANSPARENT, android.graphics.Color.TRANSPARENT),
         )
-        val link = xUrlInText(intent.getStringExtra(Intent.EXTRA_TEXT))
+        sharedLink.value = xUrlInText(intent.getStringExtra(Intent.EXTRA_TEXT))
         setContent {
             val settings by app.settings.state.collectAsStateWithLifecycle()
+            val link by sharedLink.collectAsStateWithLifecycle()
             LaunchedEffect(settings.appLock) { setRecentsScreenshotEnabled(!settings.appLock) }
             IlayTheme(settings) {
                 SharedSummarySheet(
                     link = link,
                     onOpen = { tweet ->
-                        startActivity(
-                            Intent(Intent.ACTION_VIEW, Uri.parse(tweet.permalink), this, IlayActivity::class.java),
-                        )
+                        if (XDeepLinks.isSafeExternalUrl(tweet.permalink)) {
+                            startActivity(
+                                Intent(Intent.ACTION_VIEW, Uri.parse(tweet.permalink), this, IlayActivity::class.java),
+                            )
+                        }
                         finish()
                     },
                     done = ::finish,
                 )
             }
         }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        sharedLink.value = xUrlInText(intent.getStringExtra(Intent.EXTRA_TEXT))
     }
 
     override fun onStart() {
@@ -50,5 +63,10 @@ class SummarizeActivity : ComponentActivity() {
         if (locked) {
             startActivity(Intent(this, LockActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NO_ANIMATION))
         }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        findViewById<View>(android.R.id.content).visibility = if (AppLock.locked) View.INVISIBLE else View.VISIBLE
     }
 }
